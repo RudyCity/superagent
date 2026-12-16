@@ -11,7 +11,10 @@ pub(crate) fn tool_schemas() -> Value {
                 "description": "Run a shell command in the session workspace and return its output.",
                 "parameters": {
                     "type": "object",
-                    "properties": {"command": {"type": "string"}},
+                    "properties": {
+                        "command": {"type": "string"},
+                        "cwd": {"type": "string"}
+                    },
                     "required": ["command"]
                 }
             }

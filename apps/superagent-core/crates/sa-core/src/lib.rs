@@ -46,6 +46,7 @@ pub mod rune_natives;
 pub mod selfdev_tools;
 pub mod service_tools;
 pub mod shared_tools;
+pub mod shell_delete_guard;
 mod skill_tools;
 pub mod studio_surface_prompt;
 pub mod studio_tools;

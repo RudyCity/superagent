@@ -1492,6 +1492,19 @@ contracts below, captured from source and live responses:
   0.64, named-owner 0.45 MB. All <=25 MB target;
   named-launcher manifest regenerated, bundle 5/5,
   tray staging installs trimmed binaries.
+- **C183 Native shell delete guard** (slice 179): port of
+  `shellDeleteGuard.ts` + `pathContainment.ts` into new
+  `shell_delete_guard.rs` (tokenizer/segment classifier for
+  rm/Remove-Item/rmdir/robocopy, glob literal-base extraction,
+  deepest-existing-ancestor canonicalization with Windows
+  junction/symlink/8.3 alias handling, gitdir/commondir/worktree
+  resolution, workspace/volume-root containment). `run_command`
+  (now honors optional `cwd` like TS) and
+  `run_background_process` refuse destructive targets before
+  permission/execution with the TS message `Error: Blocked
+  destructive command: ...`; dynamic targets are appended to
+  `<config>/logs/shell-delete-audit.jsonl`; SSH workspaces stay
+  out of the local guard like TS.
 - **C182 Fast release profile** (slice 178): release profile
   switched from fat LTO (`lto = true`, codegen-units = 1)
   to `lto = false` with codegen-units = 16 for both
@@ -1697,6 +1710,18 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U284 Shell delete guard limits (slice 179)**: guard is a
+  preflight heuristic over literal shell segments (same
+  approximation as TS): quoted/escaped segments split on
+  `|| && ; |` newline, command substitution inside double
+  quotes not re-parsed, dynamic targets (variables, globs
+  without safe literal base, empty operand list) audited rather
+  than blocked; audit log write failures never block execution;
+  native `run_command` still runs `cmd /C` on Windows (TS picks
+  PowerShell/Git Bash) so TS-only syntax like `Remove-Item` is
+  blocked by guard when dangerous but not executable as an
+  ordinary command; SSH workspace commands skip local path
+  containment as in TS.
 - **U283 LTO tradeoff note (slice 178)**: lto=false grows
   release binaries ~1.6 MB (core 20.35 -> 21.96 MB,
   anchors 0.64 -> 2.06 MB) in exchange for a ~2x faster
@@ -4122,6 +4147,17 @@ Slice 176 (measured 2026-12-16):
 | Launch delegation | Ink-only | PTY bun cli.tsx --workspace-ssh -> native attach banner | ✓ |
 | HTTP race fix | socket inherit nonblocking | handler forced blocking; aborts gone | ✓ |
 
+Slice 179 (measured 2026-12-16):
+
+| Target | Baseline | Slice 179 after | Verdict |
+|:---|---:|:---|:---|
+| Resolve/containment utils | TS only | 8 unit tests: allow/workspace delete, root, `.git`+volume root, ancestor from subdir, wildcard base, chained segments, dynamic audit, audit log JSONL | ok |
+| run_command guard | native allowed `rm -rf .` in full mode | live Core chat + stub provider: root/`.`/git/cwd-ancestor all blocked pre-exec; marker + tree intact | ok |
+| background guard | no preflight | live run_background_process root delete blocked pre-spawn | ok |
+| Allowed + audit path | - | `rmdir /s /q dist` deleted dist; `rm -rf %TARGET_DIR%` audited; ordinary echo ran; audit log had 6 block + 1 dynamic entry | ok |
+| Suite + build | lib 79/79 | targeted 8/8; full native suite 86/86 (487s; flaky cdp_coord_flow passed on isolated + clean rerun) | ok |
+| Release + staging | core 21.96 MB | release 3m18s; core 21.99 MB (<25 MB), all bins <22 MB; manifest regenerated, bundle tests 7/7, staged core/attach/acp/daemon/wizard (mcp exe locked by production PID, untouched) | ok |
+
 Slice 178 (measured 2026-12-16):
 
 | Target | Baseline | Slice 178 after | Verdict |
@@ -4196,7 +4232,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–178 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–179 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,

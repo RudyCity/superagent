@@ -70,11 +70,6 @@ pub(crate) fn execute_run_background(
             true,
         );
     }
-    if shell_policy(req, &command) == Policy::Prompt
-        && !ask_permission(req, tc, args, description, command_refs_protected(&command))
-    {
-        return ("Permission denied by user".to_string(), true);
-    }
     let cwd_arg = args
         .get("cwd")
         .and_then(|v| v.as_str())
@@ -85,6 +80,18 @@ pub(crate) fn execute_run_background(
     } else {
         resolve_against_workspace(&req.workspace, &cwd_arg)
     };
+    if let Some(blocked) = crate::shell_delete_guard::blocked_shell_delete_message(
+        &command,
+        &cwd,
+        &req.workspace,
+    ) {
+        return (blocked, true);
+    }
+    if shell_policy(req, &command) == Policy::Prompt
+        && !ask_permission(req, tc, args, description, command_refs_protected(&command))
+    {
+        return ("Permission denied by user".to_string(), true);
+    }
     let id = format!("bg_{}", rand_hex(12));
     let logs_dir = Path::new(&current_config().config_dir).join("logs");
     if std::fs::create_dir_all(&logs_dir).is_err() {

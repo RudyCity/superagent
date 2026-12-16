@@ -1062,6 +1062,20 @@ workspaces via proxy read_bytes/write_bytes/delete_file,
 reusing local apply logic. Live proof edits remote files
 through Core chat + stub provider (diff/create/delete ok).
 
+Slice 179 (shell delete guard) evidence: native
+shell_delete_guard.rs ports TS shellDeleteGuard +
+pathContainment (rm/Remove-Item/rmdir/robocopy classifier,
+glob base, canonicalized containment incl. .git/gitdir/
+commondir/volume root, JSONL audit). run_command (with TS
+cwd arg now honored) and run_background_process block
+dangerous recursive deletes pre-execution while SSH skips
+local guard. Live Core chat proof: root/./.git/cwd-ancestor
+and background commands blocked with marker intact, dist
+delete allowed, dynamic target audited, 8/8 unit tests, full
+native suite 86/86 (487s; flaky cdp_coord_flow passed on rerun);
+release 3m18s core 21.99 MB, manifest regenerated, bundle tests
+7/7, staged (production mcp exe locked/untouched).
+
 Slice 178 (build speed) evidence: release profile now
 lto=false + codegen-units=16 (core + attach); clean
 core release 600s -> 308s, touch rebuild 165s, binaries

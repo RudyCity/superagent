@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::git_tools::{execute_git_action, execute_git_worktree};
+use crate::shell_delete_guard::blocked_shell_delete_message;
 use crate::host::{
     acquire_write_lock, ask_permission, collect_read_paths, collect_writes,
     command_refs_protected, execute_schedule, file_policy, glob_workspace,
@@ -590,12 +591,24 @@ pub(crate) fn execute_run_command(req: &TurnRequest, tc: &ToolCallAccum, args: &
     if command.trim().is_empty() {
         return ("Error: run_command requires a non-empty command".to_string(), true);
     }
+    let ssh_proxy = crate::ssh_proxy::current_for_workspace(&req.workspace);
+    let cwd_arg = get_str("cwd");
+    let target_cwd = if cwd_arg.trim().is_empty() {
+        req.workspace.clone()
+    } else {
+        resolve_against_workspace(&req.workspace, &cwd_arg)
+    };
+    if ssh_proxy.is_none() {
+        if let Some(blocked) = blocked_shell_delete_message(&command, &target_cwd, &req.workspace) {
+            return (blocked, true);
+        }
+    }
     if shell_policy(req, &command) == Policy::Prompt
         && !ask_permission(req, tc, args, description, command_refs_protected(&command))
     {
         return ("Permission denied by user".to_string(), true);
     }
-    if let Some(proxy) = crate::ssh_proxy::current_for_workspace(&req.workspace) {
+    if let Some(proxy) = ssh_proxy {
         return match proxy.exec(&command, Some("."), 120_000) {
             Ok((stdout, stderr, code)) => {
                 let mut text = stdout;
@@ -610,7 +623,7 @@ pub(crate) fn execute_run_command(req: &TurnRequest, tc: &ToolCallAccum, args: &
             Err(e) => (e, true),
         };
     }
-    run_shell_command(&req.workspace, &command)
+    run_shell_command(&target_cwd, &command)
 }
 
 pub(crate) fn execute_read_file(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description: &str) -> (String, bool) {
