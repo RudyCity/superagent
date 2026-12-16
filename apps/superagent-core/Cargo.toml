@@ -3,14 +3,13 @@ members = ["crates/sa-core", "crates/sa-bin"]
 resolver = "2"
 
 [profile.release]
-lto = true
-codegen-units = 1
+# LTO off keeps release artifacts within the <=25 MB gate while
+# building several times faster than LTO profiles.
+lto = false
+codegen-units = 16
 strip = true
 opt-level = "s"
 
-# Faster release profile for local proofs: thin LTO and parallel codegen.
-# Production distribution still uses `--release` (size-checked at cutover).
+# Alias kept for local proof scripts that pass --profile release-fast.
 [profile.release-fast]
 inherits = "release"
-lto = "thin"
-codegen-units = 16

@@ -1492,6 +1492,15 @@ contracts below, captured from source and live responses:
   0.64, named-owner 0.45 MB. All <=25 MB target;
   named-launcher manifest regenerated, bundle 5/5,
   tray staging installs trimmed binaries.
+- **C182 Fast release profile** (slice 178): release profile
+  switched from fat LTO (`lto = true`, codegen-units = 1)
+  to `lto = false` with codegen-units = 16 for both
+  superagent-core and superagent-attach (release-fast now
+  aliases release). Measured clean core release build
+  600s -> 450s (thin) -> 308s (lto=false, ~2x faster);
+  steady-state sa-core touch rebuild 165s; binaries stay
+  under the 25 MB gate (core 21.96, mcp 21.08, acp 20.81,
+  wizard 20.59, daemon 5.57, attach 5.08 MB).
 - **C181 Native SSH patch tools** (slice 177):
   replace_file_content, multi_replace_file_content
   and apply_patch over SSH workspaces reuse the local
@@ -1688,6 +1697,12 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U283 LTO tradeoff note (slice 178)**: lto=false grows
+  release binaries ~1.6 MB (core 20.35 -> 21.96 MB,
+  anchors 0.64 -> 2.06 MB) in exchange for a ~2x faster
+  release build; still within the <=25 MB gate. If a
+  smaller cutover artifact is needed, build with
+  `--config 'profile.release.lto="thin"'` (450s, 21.26 MB).
 - **U282 SSH tranche limits (slice 176)**: transport
   via system OpenSSH subprocesses (no SFTP: ops compose
   cat/base64/find/ls/stat exec), no read cache, no
@@ -4107,6 +4122,15 @@ Slice 176 (measured 2026-12-16):
 | Launch delegation | Ink-only | PTY bun cli.tsx --workspace-ssh -> native attach banner | ✓ |
 | HTTP race fix | socket inherit nonblocking | handler forced blocking; aborts gone | ✓ |
 
+Slice 178 (measured 2026-12-16):
+
+| Target | Baseline | Slice 178 after | Verdict |
+|:---|---:|:---|:---|
+| Core release build | 600s fat LTO | 308s lto=false cgu16 | ok |
+| Steady-state rebuild (sa-core touch) | - | 165s | ok |
+| Release size gate | core 20.35 MB | core 21.96 MB (<25 MB); all bins <22 MB | ok |
+| Bundle + staging + lib tests | manifest v3 | manifest regenerated, bundle 5/5, staging ok, lib 79/79 | ok |
+
 Slice 177 (measured 2026-12-16):
 
 | Target | Baseline | Slice 177 after | Verdict |
@@ -4172,7 +4196,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–177 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–178 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,

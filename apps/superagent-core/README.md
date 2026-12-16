@@ -1061,3 +1061,9 @@ multi_replace_file_content and apply_patch over SSH
 workspaces via proxy read_bytes/write_bytes/delete_file,
 reusing local apply logic. Live proof edits remote files
 through Core chat + stub provider (diff/create/delete ok).
+
+Slice 178 (build speed) evidence: release profile now
+lto=false + codegen-units=16 (core + attach); clean
+core release 600s -> 308s, touch rebuild 165s, binaries
+under 25 MB gate (core 21.96 MB); manifest regenerated,
+bundle 5/5, staging installed, lib tests 79/79.
