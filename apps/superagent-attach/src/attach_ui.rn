@@ -1,0 +1,542 @@
+// Visual layer for `superagent-attach`: palette, ANSI styling, wrapping,
+// markdown/inline rendering, banner, live footer/prompt, dialogs, and live
+// region painting. Mirrors the Ink TUI components (`banner.tsx`,
+// `status-bar.tsx`, `chat-area.tsx`, `chat-line.tsx`, `chat-thinking.tsx`,
+// `wizard-dialog.tsx`, `LoadingIndicators.tsx`, `ChatTextInput.tsx`).
+
+const ANSI_RESET = "\u{1b}[0m";
+
+const COL_RED = "31";
+const COL_GREEN = "32";
+const COL_YELLOW = "33";
+const COL_BLUE = "34";
+const COL_MAGENTA = "35";
+const COL_CYAN = "36";
+const COL_WHITE = "37";
+const COL_GRAY = "90";
+const COL_CYAN_BRIGHT = "96";
+const COL_ORANGE = "38;2;255;165;0";
+
+fn sgr(st, code, text) {
+    if !st.color || code == "" {
+        return text;
+    }
+    "\u{1b}[" + code + "m" + text + ANSI_RESET
+}
+
+fn style_dim(st, text) { sgr(st, "2", text) }
+fn style_gray(st, text) { sgr(st, COL_GRAY, text) }
+fn style_gray_dim(st, text) { sgr(st, "90;2", text) }
+fn style_gray_italic(st, text) { sgr(st, "90;3", text) }
+fn style_gray_dim_italic(st, text) { sgr(st, "90;2;3", text) }
+fn style_white(st, text) { sgr(st, COL_WHITE, text) }
+fn style_red(st, text) { sgr(st, COL_RED, text) }
+fn style_yellow(st, text) { sgr(st, COL_YELLOW, text) }
+fn style_cyan_dim(st, text) { sgr(st, "36;2", text) }
+fn style_bold_color(st, color, text) { sgr(st, "1;" + color, text) }
+fn style_bold_gray(st, text) { sgr(st, "1;90", text) }
+
+fn max_i(a, b) {
+    if a > b { a } else { b }
+}
+
+fn min_i(a, b) {
+    if a < b { a } else { b }
+}
+
+fn spaces(count) {
+    let out_text = "";
+    let i = 0;
+    while i < count {
+        out_text = out_text + " ";
+        i += 1;
+    }
+    out_text
+}
+
+fn leading_spaces(text) {
+    let n = 0;
+    let len = s_len(text);
+    while n < len && s_slice(text, n, 1) == " " {
+        n += 1;
+    }
+    n
+}
+
+fn truncate_text(text, max_chars) {
+    let limit = if max_chars < 1 { 1 } else { max_chars };
+    if s_len(text) <= limit {
+        return text;
+    }
+    if limit <= 1 {
+        return "…";
+    }
+    s_slice(text, 0, limit - 1) + "…"
+}
+
+fn wrap_hard(text, width) {
+    let w = if width < 1 { 1 } else { width };
+    if text == "" {
+        return [""];
+    }
+    let lines = [];
+    let rest = text;
+    while s_len(rest) > w {
+        lines.push(s_slice(rest, 0, w));
+        rest = s_slice(rest, w, s_len(rest) - w);
+    }
+    lines.push(rest);
+    lines
+}
+
+fn wrap_text(text, width) {
+    let w = if width < 8 { 8 } else { width };
+    if text == "" {
+        return [""];
+    }
+    if s_len(text) <= w {
+        return [text];
+    }
+    let words = s_words(text);
+    if words.len() == 0 {
+        return [""];
+    }
+    let indent_n = leading_spaces(text);
+    let indent = s_slice(text, 0, indent_n);
+    let lines = [];
+    let current = indent;
+    let has_word = false;
+    let i = 0;
+    while i < words.len() {
+        let word = words[i];
+        let sep = if has_word { " " } else { "" };
+        let candidate = current + sep + word;
+        if s_len(candidate) <= w || (!has_word && indent_n + s_len(word) <= w) {
+            current = candidate;
+            has_word = true;
+        } else {
+            if has_word {
+                lines.push(current);
+                current = indent;
+                has_word = false;
+            }
+            let rest = word;
+            let avail = w - indent_n;
+            if avail < 1 { avail = 1; }
+            while s_len(indent) + s_len(rest) > w {
+                lines.push(indent + s_slice(rest, 0, avail));
+                rest = s_slice(rest, avail, s_len(rest) - avail);
+            }
+            current = indent + rest;
+            has_word = true;
+        }
+        i += 1;
+    }
+    if has_word || lines.len() == 0 {
+        lines.push(current);
+    }
+    lines
+}
+
+fn render_link(st, label, url) {
+    if !st.color {
+        return label;
+    }
+    let osc = "\u{1b}]8;;" + url + "\u{7}" + label + "\u{1b}]8;;\u{7}";
+    sgr(st, "4;36", osc)
+}
+
+fn render_inline(st, text, base_code) {
+    if text == "" {
+        return "";
+    }
+    let result = "";
+    let rest = text;
+    let steps = 0;
+    while s_len(rest) > 0 && steps < 400 {
+        steps += 1;
+        let bold_i = s_index_of(rest, "**", 0);
+        let code_i = s_index_of(rest, "`", 0);
+        let link_i = s_index_of(rest, "[", 0);
+        if link_i >= 0 {
+            let cb = s_index_of(rest, "]", link_i + 1);
+            let ok_link = false;
+            if cb >= 0 && s_index_of(rest, "(", cb + 1) == cb + 1 {
+                if s_index_of(rest, ")", cb + 2) >= 0 {
+                    ok_link = true;
+                }
+            }
+            if !ok_link {
+                link_i = -1;
+            }
+        }
+        let http_i = s_index_of(rest, "http://", 0);
+        let https_i = s_index_of(rest, "https://", 0);
+        let file_i = s_index_of(rest, "file://", 0);
+        let url_i = -1;
+        if http_i >= 0 { url_i = http_i; }
+        if https_i >= 0 && (url_i < 0 || https_i < url_i) { url_i = https_i; }
+        if file_i >= 0 && (url_i < 0 || file_i < url_i) { url_i = file_i; }
+
+        let min_idx = -1;
+        let kind = "none";
+        if bold_i >= 0 { min_idx = bold_i; kind = "bold"; }
+        if code_i >= 0 && (min_idx < 0 || code_i < min_idx) { min_idx = code_i; kind = "code"; }
+        if link_i >= 0 && (min_idx < 0 || link_i < min_idx) { min_idx = link_i; kind = "link"; }
+        if url_i >= 0 && (min_idx < 0 || url_i < min_idx) { min_idx = url_i; kind = "url"; }
+
+        if kind == "none" || min_idx < 0 {
+            result = result + sgr(st, base_code, rest);
+            rest = "";
+            break;
+        }
+        if min_idx > 0 {
+            result = result + sgr(st, base_code, s_slice(rest, 0, min_idx));
+            rest = s_slice(rest, min_idx, s_len(rest) - min_idx);
+        }
+        if kind == "bold" {
+            let end_i = s_index_of(rest, "**", 2);
+            if end_i >= 0 {
+                result = result + style_bold_color(st, COL_YELLOW, s_slice(rest, 2, end_i - 2));
+                rest = s_slice(rest, end_i + 2, s_len(rest) - end_i - 2);
+            } else {
+                result = result + sgr(st, base_code, "**");
+                rest = s_slice(rest, 2, s_len(rest) - 2);
+            }
+        } else if kind == "code" {
+            let end_i = s_index_of(rest, "`", 1);
+            if end_i >= 0 {
+                result = result + style_bold_color(st, COL_CYAN, s_slice(rest, 1, end_i - 1));
+                rest = s_slice(rest, end_i + 1, s_len(rest) - end_i - 1);
+            } else {
+                result = result + sgr(st, base_code, "`");
+                rest = s_slice(rest, 1, s_len(rest) - 1);
+            }
+        } else if kind == "link" {
+            let cb = s_index_of(rest, "]", 1);
+            let cp = s_index_of(rest, ")", cb + 2);
+            let label = s_slice(rest, 1, cb - 1);
+            let url = s_slice(rest, cb + 2, cp - cb - 2);
+            result = result + render_link(st, label, url);
+            rest = s_slice(rest, cp + 1, s_len(rest) - cp - 1);
+        } else if kind == "url" {
+            let ulen = s_len(rest);
+            let k = 0;
+            while k < ulen {
+                let c = s_slice(rest, k, 1);
+                if c == " " || c == "\n" || c == "\t" || c == "'" || c == "\"" || c == "(" || c == ")" || c == "[" || c == "]" || c == "<" || c == ">" || c == "`" {
+                    break;
+                }
+                k += 1;
+            }
+            let raw_url = s_slice(rest, 0, k);
+            let url = raw_url;
+            while s_len(url) > 0 {
+                let last = s_slice(url, s_len(url) - 1, 1);
+                if last == "." || last == "," || last == ";" || last == ":" || last == "!" || last == "?" {
+                    url = s_slice(url, 0, s_len(url) - 1);
+                } else {
+                    break;
+                }
+            }
+            if s_len(url) == 0 {
+                url = s_slice(rest, 0, 1);
+            }
+            result = result + render_link(st, url, url);
+            rest = s_slice(rest, s_len(url), s_len(rest) - s_len(url));
+        }
+    }
+    result
+}
+
+fn list_parts(line) {
+    let trimmed = s_trim(line);
+    let sys_idx = s_index_of(line, "[SYS]", 0);
+    if sys_idx >= 0 && s_starts_with(trimmed, "[SYS]") {
+        return #{kind: "sys", prefix: s_slice(line, 0, sys_idx), text: s_slice(line, sys_idx + 5, s_len(line) - sys_idx - 5)};
+    }
+    let indent = leading_spaces(line);
+    let two = s_slice(line, indent, 2);
+    if two == "- " || two == "* " {
+        return #{kind: "bullet", prefix: s_slice(line, 0, indent) + "• ", text: s_slice(line, indent + 2, s_len(line) - indent - 2)};
+    }
+    let len = s_len(line);
+    let j = indent;
+    let digits = "";
+    while j < len {
+        let ch = s_slice(line, j, 1);
+        if s_is_digits(ch) {
+            digits = digits + ch;
+            j += 1;
+        } else {
+            break;
+        }
+    }
+    if digits != "" && s_slice(line, j, 2) == ". " {
+        return #{kind: "num", prefix: s_slice(line, 0, j + 2), text: s_slice(line, j + 2, len - j - 2)};
+    }
+    #{kind: "none", prefix: "", text: line}
+}
+
+fn render_markdown(st, content, chat_width) {
+    let width = max_i(20, chat_width);
+    let clean = s_replace_all(s_replace_all(content, "\r\n", "\n"), "\r", "");
+    let raw_lines = s_split(clean, "\n");
+    let lines = [];
+    let in_code = false;
+    let margin = "  ";
+    let inner = "     ";
+    let i = 0;
+    while i < raw_lines.len() {
+        let line = raw_lines[i];
+        let trimmed = s_trim(line);
+        if s_starts_with(trimmed, "```") {
+            in_code = !in_code;
+            let lang = s_trim(s_slice(trimmed, 3, s_len(trimmed) - 3));
+            let label = "";
+            if in_code {
+                let shown = if lang == "" { "TEXT" } else { lang };
+                label = "┌─── [ CODE: " + shown + " ]";
+            } else {
+                label = "└─── [ END CODE ]";
+            }
+            lines.push(style_gray_dim(st, margin) + style_gray_italic(st, label));
+        } else if in_code {
+            let subs = wrap_hard(line, width - s_len(inner));
+            for sub in subs {
+                lines.push(style_gray_dim(st, inner) + style_gray(st, sub));
+            }
+        } else if s_starts_with(line, "# ") {
+            let subs = wrap_text(s_slice(line, 2, s_len(line) - 2), width - 2);
+            for sub in subs {
+                lines.push(style_gray_dim(st, margin) + style_bold_color(st, COL_YELLOW, sub));
+            }
+        } else if s_starts_with(line, "## ") {
+            let subs = wrap_text(s_slice(line, 3, s_len(line) - 3), width - 2);
+            for sub in subs {
+                lines.push(style_gray_dim(st, margin) + style_bold_color(st, COL_CYAN, sub));
+            }
+        } else if s_starts_with(line, "### ") {
+            let subs = wrap_text(s_slice(line, 4, s_len(line) - 4), width - 2);
+            for sub in subs {
+                lines.push(style_gray_dim(st, margin) + style_bold_color(st, COL_ORANGE, sub));
+            }
+        } else {
+            let parts = list_parts(line);
+            let prefix = parts.prefix;
+            let rest = parts.text;
+            let prefix_len = s_len(prefix);
+            let subs = wrap_text(rest, max_i(8, width - 2 - prefix_len));
+            let first = true;
+            for sub in subs {
+                let lead = "";
+                if first {
+                    if parts.kind == "bullet" || parts.kind == "num" {
+                        lead = style_bold_color(st, COL_ORANGE, prefix);
+                    } else if parts.kind == "sys" {
+                        lead = prefix;
+                    }
+                } else {
+                    lead = spaces(prefix_len);
+                }
+                lines.push(style_gray_dim(st, margin) + lead + render_inline(st, sub, COL_WHITE));
+                first = false;
+            }
+        }
+        i += 1;
+    }
+    lines
+}
+
+fn render_reasoning_preview(st, reasoning, chat_width) {
+    let clean = s_trim(s_replace_all(s_replace_all(reasoning, "\r\n", "\n"), "\r", "\n"));
+    if clean == "" {
+        return [];
+    }
+    let rows = s_split(clean, "\n");
+    let parts = [];
+    let count = 0;
+    for row in rows {
+        let flat = collapse_ws(row);
+        if flat != "" {
+            count += 1;
+            parts.push(flat);
+        }
+    }
+    if count == 0 {
+        return [];
+    }
+    let joined = s_join(parts, " » ");
+    let suffix = format!(" ({} line{})", count, if count == 1 { "" } else { "s" });
+    let max_chars = max_i(12, chat_width - 2 - 4 - s_len(suffix) - 1);
+    let preview = truncate_text(joined, max_chars);
+    let preview_lines = [
+        style_gray_dim(st, "  ") + style_cyan_dim(st, "[R] ") + style_gray_dim_italic(st, preview + suffix),
+    ];
+    preview_lines
+}
+
+fn render_thinking_live(st, reasoning, chat_width, budget) {
+    let clean = s_trim(s_replace_all(s_replace_all(reasoning, "\r\n", "\n"), "\r", "\n"));
+    if clean == "" {
+        return [];
+    }
+    let rows = s_split(clean, "\n");
+    let start = if rows.len() > 3 { rows.len() - 3 } else { 0 };
+    while rows.len() - start > 1 && s_trim(rows[start]) == "" {
+        start += 1;
+    }
+    let result = [];
+    let first = true;
+    let i = start;
+    while i < rows.len() {
+        let subs = wrap_text(rows[i], chat_width - 2 - 4);
+        for sub in subs {
+            let mark = if first { style_cyan_dim(st, "[R] ") } else { style_dim(st, "    ") };
+            let shown = if sub == "" { " " } else { sub };
+            result.push(style_gray_dim(st, "  ") + mark + style_gray_dim_italic(st, shown));
+            first = false;
+        }
+        i += 1;
+    }
+    result.push(style_gray_dim(st, "  "));
+    if result.len() > budget {
+        let trimmed = [];
+        let from = result.len() - budget;
+        let j = from;
+        while j < result.len() {
+            trimmed.push(result[j]);
+            j += 1;
+        }
+        return trimmed;
+    }
+    result
+}
+
+fn braille_frame(now_ms) {
+    let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    let idx = (now_ms / 80) % 10;
+    frames[idx]
+}
+
+fn r_pulse_color(now_ms) {
+    let colors = [COL_CYAN, COL_CYAN_BRIGHT, COL_YELLOW, COL_WHITE, COL_MAGENTA, COL_YELLOW];
+    let idx = (now_ms / 240) % 6;
+    colors[idx]
+}
+
+fn thinking_col_at(step, width) {
+    let norm = ((step % 8) + 8) % 8;
+    let offset = if norm <= 4 { norm } else { 8 - norm };
+    let max_off = width - 8;
+    if max_off < 0 { max_off = 0; }
+    if offset > max_off { max_off } else { offset }
+}
+
+fn thinking_word_line(st, r_col, now_ms) {
+    let width = 12;
+    let word = "THINKING";
+    let step = ((now_ms / 240) % 8 + 8) % 8;
+    let pos = thinking_col_at(step, width);
+    let chars = [];
+    let bright = [];
+    let col = 0;
+    while col < width {
+        chars.push(" ");
+        bright.push(false);
+        col += 1;
+    }
+    let highlight = if 5 < width { 5 } else { width - 1 };
+    let wi = 0;
+    while wi < s_len(word) {
+        let c = pos + wi;
+        if c >= 0 && c < width {
+            chars[c] = s_slice(word, wi, 1);
+            bright[c] = c == highlight;
+        }
+        wi += 1;
+    }
+    let current_col = pos;
+    let age = 0;
+    while age < 2 {
+        let prev = thinking_col_at(step - age - 1, width);
+        let vacated = if current_col > prev { current_col - 1 } else { current_col + s_len(word) };
+        current_col = prev;
+        if vacated >= 0 && vacated < width && chars[vacated] == " " {
+            chars[vacated] = if age == 0 { ":" } else { "." };
+        }
+        age += 1;
+    }
+    let out_text = "";
+    col = 0;
+    while col < width {
+        let ch = chars[col];
+        if bright[col] {
+            out_text = out_text + style_bold_color(st, r_col, ch);
+        } else if ch == " " {
+            out_text = out_text + " ";
+        } else {
+            out_text = out_text + style_gray_dim(st, ch);
+        }
+        col += 1;
+    }
+    out_text
+}
+
+fn format_compact_number(n) {
+    if n < 1000 {
+        return format!("{}", n);
+    }
+    if n < 1000000 {
+        let tenths = (n * 10 + 500) / 1000;
+        let whole = tenths / 10;
+        let frac = tenths % 10;
+        if frac == 0 {
+            return format!("{}K", whole);
+        }
+        return format!("{}.{}K", whole, frac);
+    }
+    if n < 1000000000 {
+        let tenths = (n * 10 + 500000) / 1000000;
+        let whole = tenths / 10;
+        let frac = tenths % 10;
+        if frac == 0 {
+            return format!("{}M", whole);
+        }
+        return format!("{}.{}M", whole, frac);
+    }
+    let tenths = (n * 10 + 500000000) / 1000000000;
+    let whole = tenths / 10;
+    let frac = tenths % 10;
+    if frac == 0 {
+        return format!("{}B", whole);
+    }
+    format!("{}.{}B", whole, frac)
+}
+
+fn fmt_pct(used, limit) {
+    if limit <= 0 || used <= 0 {
+        return "0";
+    }
+    let h = (used * 10000 + limit / 2) / limit;
+    let whole = h / 100;
+    let frac = h % 100;
+    if frac == 0 {
+        return format!("{}", whole);
+    }
+    if frac % 10 == 0 {
+        return format!("{}.{}", whole, frac / 10);
+    }
+    if frac < 10 {
+        return format!("{}.0{}", whole, frac);
+    }
+    format!("{}.{}", whole, frac)
+}
+
+fn current_width(st) {
+    if st.width >= 20 {
+        return st.width;
+    }
+    let w = sa_term_width();
+    if w < 20 { 100 } else { w }
+}

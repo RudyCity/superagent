@@ -1492,6 +1492,26 @@ contracts below, captured from source and live responses:
   0.64, named-owner 0.45 MB. All <=25 MB target;
   named-launcher manifest regenerated, bundle 5/5,
   tray staging installs trimmed binaries.
+- **C184 Native attach visual parity** (slice 180): ported the
+  Ink TUI chrome into the Rune attach script while keeping Rust
+  host-only. Added host primitives `sa_term_width` /
+  `sa_term_height` (Windows console API + Unix TIOCGWINSZ,
+  env fallback) and `sa_git_branch` (walks `.git`, handles
+  worktree `gitdir:` files, detached short hash) plus
+  `s_index_of` (char-safe search). Banner (`S U P E R  A G E N T
+  R ● v{version}`, `/help` subtitle, non-git warning, attach
+  contract line), two-line footer (`READY`/braille `RUNNING`,
+  model/preset/branch/tokens/cache/speed, `Turn/Step/Proc/Sub/
+  Mem` + right-aligned `Ctx`), `│ ❯` input prompt with cursor
+  movement/Home/End/Delete/Ctrl+A/E/K/U/W, assistant markdown
+  (headings, bold, inline code, OSC8 links, bullets/numbers,
+  fenced code frames), live reasoning `[R]` thinking word and
+  streaming header, tool live/done rows, permission/question
+  dialogs (arrows/Enter + y/n/s + digits). Core `/api/config`
+  feeds version/model/preset/context limit; history replay
+  preserves newlines (12k cap). Split into five <1000-line Rune
+  fragments (`attach.rn`, `attach_input.rn`, `attach_core.rn`,
+  `attach_ui.rn`, `attach_chrome.rn`) concatenated by host.rs.
 - **C183 Native shell delete guard** (slice 179): port of
   `shellDeleteGuard.ts` + `pathContainment.ts` into new
   `shell_delete_guard.rs` (tokenizer/segment classifier for
@@ -4157,6 +4177,16 @@ Slice 179 (measured 2026-12-16):
 | Allowed + audit path | - | `rmdir /s /q dist` deleted dist; `rm -rf %TARGET_DIR%` audited; ordinary echo ran; audit log had 6 block + 1 dynamic entry | ok |
 | Suite + build | lib 79/79 | targeted 8/8; full native suite 86/86 (487s; flaky cdp_coord_flow passed on isolated + clean rerun) | ok |
 | Release + staging | core 21.96 MB | release 3m18s; core 21.99 MB (<25 MB), all bins <22 MB; manifest regenerated, bundle tests 7/7, staged core/attach/acp/daemon/wizard (mcp exe locked by production PID, untouched) | ok |
+
+Slice 180 (measured 2026-12-16):
+
+| Target | Baseline | Slice 180 after | Verdict |
+|:---|---:|:---|:---|
+| Ink banner/footer parity | plain `superagent attach` line + prompt | ConPTY 112x34 and 80x24: banner `S U P E R A G E N T R ● v...`, model/preset/branch/tokens/cache footer, right-aligned Ctx, `│ ❯` prompt | ok |
+| Transcript + live regions | single-style lines | streaming header/reasoning `[R]`/markdown code frames, tool live+done, permission & question dialogs, input cursor editing; no wide-line wraps | ok |
+| Contracts | y/n/s + number selectors + local slash commands | permission arrow+Enter -> `{"approval":"session"}`; question `2` -> `production`; free-text answer; `/help` `/sessions` `/resume` replay; `--list-sessions`; Ctrl+C exit 0 | ok |
+| Real isolated Core | stub only | temp profile + ephemeral loopback port: real `/api/config` version/model/preset + git branch footer, `/help`+`/sessions`, exit 0; production PIDs/listeners untouched | ok |
+| Suite + files | attach.rn 1324 lines | cargo test 6/6; 5 Rune fragments 784/255/562/544/514 lines, host.rs/main.rs updated | ok |
 
 Slice 178 (measured 2026-12-16):
 

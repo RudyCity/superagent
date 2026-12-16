@@ -1,0 +1,561 @@
+// Core helpers for `superagent-attach`: pure formatting, argument parsing,
+// Core config/token resolution, REST envelopes, and Core config lookup.
+
+fn collapse_ws(text) {
+    s_join(s_words(text), " ")
+}
+
+fn days_from_civil(y_in, m, d) {
+    let y = if m <= 2 { y_in - 1 } else { y_in };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+fn parse_iso_ms(text) {
+    // Epoch milliseconds, 0 when unparseable. Mirrors `parse_iso8601_ms`.
+    if s_len(text) < 19 {
+        return 0;
+    }
+    if s_byte(text, 4) != 45 || s_byte(text, 7) != 45 {
+        return 0;
+    }
+    let sep = s_byte(text, 10);
+    if sep != 84 && sep != 32 && sep != 116 {
+        return 0;
+    }
+    let year = s_parse_i64(s_slice(text, 0, 4));
+    let month = s_parse_i64(s_slice(text, 5, 2));
+    let day = s_parse_i64(s_slice(text, 8, 2));
+    let hour = s_parse_i64(s_slice(text, 11, 2));
+    let minute = s_parse_i64(s_slice(text, 14, 2));
+    let second = s_parse_i64(s_slice(text, 17, 2));
+    if month < 1 || month > 12 || day < 1 || day > 31 {
+        return 0;
+    }
+    let len = s_len(text);
+    let idx = 19;
+    let millis = 0;
+    if idx < len && s_byte(text, idx) == 46 {
+        idx += 1;
+        let start = idx;
+        while idx < len && s_byte(text, idx) >= 48 && s_byte(text, idx) <= 57 {
+            idx += 1;
+        }
+        let digits = s_slice(text, start, idx - start);
+        if s_len(digits) == 0 {
+            return 0;
+        }
+        let padded = digits + "00";
+        millis = s_parse_i64(s_slice(padded, 0, 3));
+    }
+    let offset_ms = 0;
+    if idx < len {
+        let b = s_byte(text, idx);
+        if b == 90 || b == 122 {
+            // Z/z: no offset.
+        } else if b == 43 || b == 45 {
+            let sign = if b == 45 { -1 } else { 1 };
+            let rest = s_slice(text, idx + 1, len - idx - 1);
+            let rlen = s_len(rest);
+            let oh = 0;
+            let om = 0;
+            if rlen == 5 && s_byte(rest, 2) == 58 {
+                oh = s_parse_i64(s_slice(rest, 0, 2));
+                om = s_parse_i64(s_slice(rest, 3, 2));
+            } else if rlen == 4 {
+                oh = s_parse_i64(s_slice(rest, 0, 2));
+                om = s_parse_i64(s_slice(rest, 2, 2));
+            } else if rlen == 2 {
+                oh = s_parse_i64(rest);
+            } else {
+                return 0;
+            }
+            offset_ms = sign * ((oh * 60 + om) * 60000);
+        } else {
+            return 0;
+        }
+    }
+    let days = days_from_civil(year, month, day);
+    (days * 86400 + hour * 3600 + minute * 60 + second) * 1000 + millis - offset_ms
+}
+
+fn to_epoch(value_json) {
+    let t = jtype(value_json);
+    if t == "number" {
+        return ji(value_json);
+    }
+    if t == "string" {
+        return parse_iso_ms(js(value_json));
+    }
+    0
+}
+
+fn fmt_age(last_modified, now) {
+    let diff = if now - last_modified > 0 { now - last_modified } else { 0 };
+    let minutes = diff / 60000;
+    if minutes < 1 {
+        return "now";
+    }
+    if minutes < 60 {
+        return format!("{}m", minutes);
+    }
+    let hours = minutes / 60;
+    if hours < 24 {
+        return format!("{}h", hours);
+    }
+    format!("{}d", hours / 24)
+}
+
+fn fmt_row(row_json, index, now) {
+    let title = js(jget(row_json, "displayName"));
+    if title == "" {
+        title = js(jget(row_json, "preview"));
+    }
+    if title == "" {
+        title = "Untitled";
+    }
+    title = collapse_ws(title);
+    format!(
+        "[{}] {} · {} msgs · {} ago · {}",
+        index + 1,
+        title,
+        ji(jget(row_json, "messageCount")),
+        fmt_age(to_epoch(jget(row_json, "lastModified")), now),
+        js(jget(row_json, "id")),
+    )
+}
+
+fn hist_text(content_json) {
+    let t = jtype(content_json);
+    let text = "";
+    if t == "string" {
+        text = js(content_json);
+    } else if t == "array" {
+        let parts = [];
+        let n = jlen(content_json);
+        let i = 0;
+        while i < n {
+            let part = jat(content_json, i);
+            let pt = jtype(part);
+            let piece = "";
+            if pt == "string" {
+                piece = js(part);
+            } else if pt == "object" {
+                piece = js(jget(part, "text"));
+            }
+            if piece != "" {
+                parts.push(piece);
+            }
+            i += 1;
+        }
+        text = s_join(parts, "\n");
+    } else if t == "object" {
+        text = js(jget(content_json, "text"));
+    }
+    text = s_replace_all(s_replace_all(text, "\r\n", "\n"), "\r", "");
+    text = s_trim(text);
+    if s_len(text) > 12000 {
+        return s_slice(text, 0, 12000) + "…";
+    }
+    text
+}
+
+fn map_history(messages_json) {
+    let kinds = [];
+    let texts = [];
+    if jtype(messages_json) == "array" {
+        let n = jlen(messages_json);
+        let i = 0;
+        while i < n {
+            let message = jat(messages_json, i);
+            if jtype(message) == "object" {
+                let role = js(jget(message, "role"));
+                if role == "user" || role == "assistant" {
+                    let text = hist_text(jget(message, "content"));
+                    if text != "" {
+                        kinds.push(role);
+                        texts.push(text);
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    #{kinds: kinds, texts: texts}
+}
+
+fn url_port(value) {
+    let sep = s_find(value, "://");
+    let start = if sep >= 0 { sep + 3 } else { 0 };
+    let end = s_len(value);
+    let i = start;
+    while i < s_len(value) {
+        if s_byte(value, i) == 47 {
+            end = i;
+            break;
+        }
+        i += 1;
+    }
+    let authority = s_slice(value, start, end - start);
+    let port = 7888;
+    if s_byte(authority, 0) == 91 {
+        let close = -1;
+        let j = 0;
+        while j < s_len(authority) {
+            if s_byte(authority, j) == 93 {
+                close = j;
+                break;
+            }
+            j += 1;
+        }
+        if close >= 0 && s_byte(authority, close + 1) == 58 {
+            let p = s_parse_i64(s_slice(authority, close + 2, s_len(authority) - close - 2));
+            if p != 0 {
+                port = p;
+            }
+        }
+    } else {
+        let colon = s_find(authority, ":");
+        if colon >= 0 {
+            let p = s_parse_i64(s_slice(authority, colon + 1, s_len(authority) - colon - 1));
+            if p != 0 {
+                port = p;
+            }
+        }
+    }
+    port
+}
+
+fn parse_args(args) {
+    let value = "";
+    let token_arg = "";
+    let session_arg = "";
+    let workspace_arg = "";
+    let prompt_arg = "";
+    let continue_latest = false;
+    let list_sessions = false;
+    let i = 0;
+    while i < args.len() {
+        let arg = args[i];
+        if arg == "--attach" {
+            if i + 1 < args.len() && s_byte(args[i + 1], 0) != 45 {
+                value = args[i + 1];
+            }
+        } else if s_starts_with(arg, "--attach=") {
+            value = s_slice(arg, 9, s_len(arg) - 9);
+        } else if arg == "--attach-token" {
+            if i + 1 < args.len() {
+                token_arg = args[i + 1];
+            }
+        } else if s_starts_with(arg, "--attach-token=") {
+            token_arg = s_slice(arg, 15, s_len(arg) - 15);
+        } else if arg == "--session" || arg == "--attach-session" {
+            if i + 1 < args.len() {
+                session_arg = args[i + 1];
+            }
+        } else if s_starts_with(arg, "--session=") {
+            session_arg = s_slice(arg, 10, s_len(arg) - 10);
+        } else if s_starts_with(arg, "--attach-session=") {
+            session_arg = s_slice(arg, 17, s_len(arg) - 17);
+        } else if arg == "--continue" {
+            continue_latest = true;
+        } else if arg == "--workspace" {
+            if i + 1 < args.len() {
+                i += 1;
+                workspace_arg = args[i];
+            }
+        } else if s_starts_with(arg, "--workspace=") {
+            workspace_arg = s_slice(arg, 12, s_len(arg) - 12);
+        } else if arg == "--prompt" || arg == "--initial-prompt" {
+            if i + 1 < args.len() {
+                i += 1;
+                prompt_arg = args[i];
+            }
+        } else if s_starts_with(arg, "--prompt=") {
+            prompt_arg = s_slice(arg, 9, s_len(arg) - 9);
+        } else if s_starts_with(arg, "--initial-prompt=") {
+            prompt_arg = s_slice(arg, 17, s_len(arg) - 17);
+        } else if arg == "--list-sessions" || arg == "--sessions" {
+            list_sessions = true;
+        }
+        i += 1;
+    }
+    let base_url = "";
+    let port = 7888;
+    let lower = s_lower(value);
+    if s_starts_with(lower, "http://") || s_starts_with(lower, "https://") {
+        base_url = value;
+        if s_ends_with(base_url, "/") {
+            base_url = s_slice(base_url, 0, s_len(base_url) - 1);
+        }
+        port = url_port(value);
+    } else {
+        if s_is_digits(value) {
+            port = s_parse_i64(value);
+        }
+        base_url = format!("http://127.0.0.1:{}", port);
+    }
+    #{
+        base_url: base_url,
+        port: port,
+        token_arg: token_arg,
+        session_arg: session_arg,
+        continue_latest: continue_latest,
+        workspace_arg: workspace_arg,
+        list_sessions: list_sessions,
+        prompt_arg: prompt_arg,
+    }
+}
+
+fn shared_port_ok(port_json, port) {
+    let t = jtype(port_json);
+    if t == "null" {
+        return true;
+    }
+    if t == "bool" {
+        return js(port_json) != "true";
+    }
+    if t == "string" {
+        return js(port_json) == "";
+    }
+    if t == "number" {
+        let n = ji(port_json);
+        return n == 0 || n == port;
+    }
+    false
+}
+
+fn read_server_token(port, home) {
+    let dir = home + "/.superagent-r";
+    let per_port = sa_read_file(dir + format!("/server-info-{}.json", port));
+    if per_port != "" {
+        let token = js(jget(per_port, "authToken"));
+        if token != "" {
+            return token;
+        }
+    }
+    let shared = sa_read_file(dir + "/server-info.json");
+    if shared != "" {
+        let token = js(jget(shared, "authToken"));
+        if token != "" && shared_port_ok(jget(shared, "port"), port) {
+            return token;
+        }
+    }
+    ""
+}
+
+// ---------------------------------------------------------------------------
+// HTTP helpers over the host envelope {"status":n,"body":"<json>","error":""}
+// ---------------------------------------------------------------------------
+
+fn env_status(env) {
+    ji(jget(env, "status"))
+}
+
+fn env_body(env) {
+    js(jget(env, "body"))
+}
+
+fn env_error(env) {
+    let status = env_status(env);
+    if status == 0 {
+        let transport = js(jget(env, "error"));
+        if transport != "" {
+            return transport;
+        }
+    }
+    let message = js(jget(env_body(env), "error"));
+    if message != "" {
+        return message;
+    }
+    format!("Core request failed ({})", status)
+}
+
+fn req_json(method, path, body) {
+    let env = sa_http_json(method, path, body);
+    let status = env_status(env);
+    if status >= 200 && status < 300 {
+        #{ok: true, body: env_body(env), error: ""}
+    } else {
+        #{ok: false, body: "", error: env_error(env)}
+    }
+}
+
+fn sid_part(session_id) {
+    if session_id == "" {
+        ""
+    } else {
+        ",\"sessionId\":" + jstr(session_id)
+    }
+}
+
+fn list_sessions(limit) {
+    let r = req_json("GET", format!("/api/history/sessions?limit={}", limit), "");
+    let rows = [];
+    if r.ok {
+        let arr = jget(r.body, "sessions");
+        let n = jlen(arr);
+        let i = 0;
+        while i < n {
+            let row = jat(arr, i);
+            if js(jget(row, "id")) != "" {
+                rows.push(row);
+            }
+            i += 1;
+        }
+    }
+    #{ok: r.ok, rows: rows, error: r.error}
+}
+
+fn load_history(session_id, limit) {
+    let path = "/api/history?sessionId=" + sa_url_encode(session_id) + format!("&limit={}", limit);
+    let r = req_json("GET", path, "");
+    let kinds = [];
+    let texts = [];
+    if r.ok {
+        let mapped = map_history(jget(r.body, "messages"));
+        let total = mapped.texts.len();
+        let start = if total > limit { total - limit } else { 0 };
+        let i = start;
+        while i < total {
+            kinds.push(mapped.kinds[i]);
+            texts.push(mapped.texts[i]);
+            i += 1;
+        }
+    }
+    #{ok: r.ok, kinds: kinds, texts: texts, error: r.error}
+}
+
+fn init_session(st, resume) {
+    let body = "{\"workspace\":" + jstr(st.cwd);
+    if resume != "" {
+        body = body + ",\"resume\":" + jstr(resume);
+    }
+    body = body + "}";
+    let r = req_json("POST", "/api/init", body);
+    let session_id = "";
+    if r.ok {
+        session_id = js(jget(r.body, "sessionId"));
+        if session_id == "" {
+            session_id = resume;
+        }
+    }
+    #{ok: r.ok, session_id: session_id, error: r.error}
+}
+
+fn send_chat_api(message, session_id) {
+    let body = "{\"message\":" + jstr(message) + sid_part(session_id) + "}";
+    let r = req_json("POST", "/api/chat", body);
+    let resolved = "";
+    if r.ok {
+        resolved = js(jget(r.body, "sessionId"));
+        if resolved == "" {
+            resolved = session_id;
+        }
+    }
+    #{ok: r.ok, session_id: resolved, error: r.error}
+}
+
+fn approve_api(permission_id, approval_json, session_id) {
+    let body = "{\"permissionId\":" + jstr(permission_id) + ",\"approval\":" + approval_json + sid_part(session_id) + "}";
+    req_json("POST", "/api/approve", body)
+}
+
+fn answer_api(question_id, answer_json, session_id) {
+    let body = "{\"questionId\":" + jstr(question_id) + ",\"answer\":" + answer_json + sid_part(session_id) + "}";
+    req_json("POST", "/api/answer", body)
+}
+
+fn event_text(event_json) {
+    let text = js(jget(event_json, "content"));
+    if text == "" {
+        text = js(jget(event_json, "message"));
+    }
+    if text == "" {
+        text = js(jget(event_json, "error"));
+    }
+    text
+}
+
+fn tool_name_of(event_json) {
+    let tool_call = jget(event_json, "toolCall");
+    if jtype(tool_call) == "object" {
+        let name = js(jget(tool_call, "name"));
+        if name != "" {
+            return name;
+        }
+    }
+    let keys = ["name", "toolName", "tool"];
+    for key in keys {
+        let name = js(jget(event_json, key));
+        if name != "" {
+            return name;
+        }
+    }
+    "tool"
+}
+
+fn load_core_config(st) {
+    let r = req_json("GET", "/api/config", "");
+    if !r.ok {
+        return;
+    }
+    let body = r.body;
+    let version = js(jget(body, "superagentVersion"));
+    if version != "" {
+        st.version = version;
+    }
+    let settings = jget(body, "settings");
+    if jtype(settings) == "object" {
+        let cwl = ji(jget(settings, "contextWindowLimit"));
+        if cwl > 0 {
+            st.context_limit = cwl;
+        }
+    }
+    let active_id = js(jget(jget(body, "activePresetId"), "single"));
+    let arr = jget(jget(body, "presets"), "single");
+    let chosen = "null";
+    if jtype(arr) == "array" && jlen(arr) > 0 {
+        let i = 0;
+        while i < jlen(arr) {
+            let p = jat(arr, i);
+            if jtype(p) == "object" {
+                if chosen == "null" {
+                    chosen = p;
+                }
+                if active_id != "" && js(jget(p, "id")) == active_id {
+                    chosen = p;
+                }
+            }
+            i += 1;
+        }
+    }
+    if jtype(chosen) == "object" {
+        let pname = js(jget(chosen, "name"));
+        if pname == "" {
+            pname = js(jget(chosen, "id"));
+        }
+        if pname != "" {
+            st.preset = pname;
+        }
+        let tier = jget(jget(chosen, "models"), "superagent");
+        if jtype(tier) == "object" {
+            let mname = js(jget(tier, "model"));
+            if mname != "" {
+                st.model = mname;
+            }
+        }
+    }
+}
+
+fn fallback_version(cwd) {
+    let pkg = sa_read_file(cwd + "/package.json");
+    if pkg == "" {
+        return "";
+    }
+    js(jget(pkg, "version"))
+}

@@ -8,7 +8,7 @@ mod client;
 mod host;
 mod rawmode;
 
-const SCRIPT: &str = include_str!("attach.rn");
+const SCRIPT: &str = host::SCRIPT;
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();

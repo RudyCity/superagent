@@ -268,6 +268,162 @@ fn sa_out_tty() -> bool {
     io::stdout().is_terminal()
 }
 
+#[cfg(windows)]
+fn console_size() -> Option<(i64, i64)> {
+    use std::ffi::c_void;
+    #[repr(C)]
+    struct Coord {
+        x: i16,
+        y: i16,
+    }
+    #[repr(C)]
+    struct SmallRect {
+        left: i16,
+        top: i16,
+        right: i16,
+        bottom: i16,
+    }
+    #[repr(C)]
+    struct ScreenBufferInfo {
+        size: Coord,
+        cursor_position: Coord,
+        attributes: u16,
+        window: SmallRect,
+        maximum_window_size: Coord,
+    }
+    const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
+    extern "system" {
+        fn GetStdHandle(handle: u32) -> *mut c_void;
+        fn GetConsoleScreenBufferInfo(handle: *mut c_void, info: *mut ScreenBufferInfo) -> i32;
+    }
+    let handle = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
+    if handle.is_null() {
+        return None;
+    }
+    let mut info = ScreenBufferInfo {
+        size: Coord { x: 0, y: 0 },
+        cursor_position: Coord { x: 0, y: 0 },
+        attributes: 0,
+        window: SmallRect { left: 0, top: 0, right: 0, bottom: 0 },
+        maximum_window_size: Coord { x: 0, y: 0 },
+    };
+    if unsafe { GetConsoleScreenBufferInfo(handle, &mut info) } == 0 {
+        return None;
+    }
+    let cols = (info.window.right - info.window.left + 1) as i64;
+    let rows = (info.window.bottom - info.window.top + 1) as i64;
+    if cols > 0 && rows > 0 {
+        Some((cols, rows))
+    } else {
+        None
+    }
+}
+
+#[cfg(unix)]
+fn console_size() -> Option<(i64, i64)> {
+    #[repr(C)]
+    struct WinSize {
+        row: u16,
+        col: u16,
+        xpixel: u16,
+        ypixel: u16,
+    }
+    extern "C" {
+        fn ioctl(fd: i32, request: u64, ...) -> i32;
+    }
+    #[cfg(target_os = "linux")]
+    const TIOCGWINSZ: u64 = 0x5413;
+    #[cfg(not(target_os = "linux"))]
+    const TIOCGWINSZ: u64 = 0x4008_7468;
+    let mut ws = WinSize { row: 0, col: 0, xpixel: 0, ypixel: 0 };
+    let ok = unsafe { ioctl(1, TIOCGWINSZ, &mut ws) } == 0;
+    if ok && ws.col > 0 && ws.row > 0 {
+        Some((ws.col as i64, ws.row as i64))
+    } else {
+        None
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
+fn console_size() -> Option<(i64, i64)> {
+    None
+}
+
+fn env_dim(name: &str, fallback: i64) -> i64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(fallback)
+}
+
+#[rune::function(keep)]
+fn sa_term_width() -> i64 {
+    match console_size() {
+        Some((cols, _)) if cols > 0 => cols,
+        _ => env_dim("COLUMNS", 100),
+    }
+}
+
+#[rune::function(keep)]
+fn sa_term_height() -> i64 {
+    match console_size() {
+        Some((_, rows)) if rows > 0 => rows,
+        _ => env_dim("LINES", 30),
+    }
+}
+
+fn read_git_dir(git_path: &std::path::Path) -> Option<std::path::PathBuf> {
+    if git_path.is_dir() {
+        return Some(git_path.to_path_buf());
+    }
+    let text = std::fs::read_to_string(git_path).ok()?;
+    let rest = text.trim().strip_prefix("gitdir:")?.trim();
+    let target = std::path::Path::new(rest);
+    if target.is_absolute() {
+        Some(target.to_path_buf())
+    } else {
+        git_path.parent().map(|p| p.join(target))
+    }
+}
+
+/// Current branch name for `cwd` (works for worktrees via a `.git` file).
+/// Returns an empty string when `cwd` is not inside a git repository.
+#[rune::function(keep)]
+fn sa_git_branch(cwd: &str) -> String {
+    let start = if cwd.is_empty() {
+        std::env::current_dir().unwrap_or_default()
+    } else {
+        std::path::PathBuf::from(cwd)
+    };
+    let mut dir: Option<&std::path::Path> = Some(start.as_path());
+    let mut git_dir: Option<std::path::PathBuf> = None;
+    while let Some(current) = dir {
+        let candidate = current.join(".git");
+        if candidate.exists() {
+            git_dir = read_git_dir(&candidate);
+            break;
+        }
+        dir = current.parent();
+    }
+    let Some(git_dir) = git_dir else {
+        return String::new();
+    };
+    let Ok(head) = std::fs::read_to_string(git_dir.join("HEAD")) else {
+        return String::new();
+    };
+    let head = head.trim();
+    if let Some(reference) = head.strip_prefix("ref:") {
+        let reference = reference.trim();
+        reference
+            .strip_prefix("refs/heads/")
+            .unwrap_or(reference)
+            .to_string()
+    } else {
+        head.chars().take(7).collect()
+    }
+}
+
 // --- JSON helpers (operate on JSON text) ------------------------------------
 
 fn parse_json(text: &str) -> Value {
@@ -454,6 +610,22 @@ fn s_find(text: &str, needle: &str) -> i64 {
     text.find(needle).map(|i| i as i64).unwrap_or(-1)
 }
 
+/// Character index of `needle` in `text` at or after char `start`, -1 if absent.
+#[rune::function(keep)]
+fn s_index_of(text: &str, needle: &str, start: i64) -> i64 {
+    if needle.is_empty() {
+        return if start >= 0 { start } else { 0 };
+    }
+    let mut char_idx = 0i64;
+    for (byte_idx, _) in text.char_indices() {
+        if char_idx >= start.max(0) && text[byte_idx..].starts_with(needle) {
+            return char_idx;
+        }
+        char_idx += 1;
+    }
+    -1
+}
+
 /// Build the Rune `Module` holding every host native.
 pub fn module() -> Result<Module, rune::ContextError> {
     let mut m = Module::new();
@@ -473,6 +645,9 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_next_input__meta)?;
     m.function_meta(sa_url_encode__meta)?;
     m.function_meta(sa_out_tty__meta)?;
+    m.function_meta(sa_term_width__meta)?;
+    m.function_meta(sa_term_height__meta)?;
+    m.function_meta(sa_git_branch__meta)?;
     m.function_meta(jget__meta)?;
     m.function_meta(js__meta)?;
     m.function_meta(ji__meta)?;
@@ -498,8 +673,22 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(s_is_digits__meta)?;
     m.function_meta(s_words__meta)?;
     m.function_meta(s_find__meta)?;
+    m.function_meta(s_index_of__meta)?;
     Ok(m)
 }
+
+/// Combined Rune source (kept in <1000-line fragments, concatenated at compile time).
+pub const SCRIPT: &str = concat!(
+    include_str!("attach.rn"),
+    "\n",
+    include_str!("attach_input.rn"),
+    "\n",
+    include_str!("attach_core.rn"),
+    "\n",
+    include_str!("attach_ui.rn"),
+    "\n",
+    include_str!("attach_chrome.rn"),
+);
 
 /// Compile and run a Rune script whose `main()` returns the exit code.
 pub fn run_script(source_text: &str, argv: Vec<String>) -> Result<i64, String> {
@@ -612,7 +801,7 @@ pub fn main() {
     #[test]
     fn attach_script_compiles_and_prints_usage() {
         let _guard = RUN_LOCK.lock().unwrap();
-        let script = include_str!("attach.rn");
+        let script = SCRIPT;
         let code = run_script(script, vec!["--help".to_string()]).expect("attach script");
         assert_eq!(code, 0);
         let captured = take_captured();

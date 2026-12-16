@@ -1,0 +1,512 @@
+fn banner_lines(st) {
+    let lines = [];
+    lines.push("");
+    let width = max_i(30, sa_term_width() - 2);
+    let ver = if st.version == "" { "dev" } else { st.version };
+    let title = " " + style_bold_color(st, COL_RED, "S U P E R")
+        + style_bold_color(st, COL_WHITE, "  A G E N T")
+        + style_bold_color(st, COL_CYAN, "  R")
+        + style_gray(st, " ● ")
+        + style_bold_color(st, COL_YELLOW, "v" + ver);
+    lines.push(title);
+    lines.push(" " + style_dim(st, "Type your query or ") + style_bold_color(st, COL_CYAN, "/help") + style_dim(st, " to explore commands"));
+    let attach_plain = "superagent attach · " + st.base_url + " · Ctrl+C detaches · /help";
+    lines.push(" " + style_gray_dim(st, truncate_text(attach_plain, max_i(20, width - 1))));
+    if !st.has_git {
+        let warn = "⚠ Git not detected in this project. Checkpoints won't capture code state. Run git init or /init to enable full checkpoint features.";
+        for sub in wrap_text(warn, width) {
+            lines.push(" " + style_yellow(st, sub));
+        }
+    }
+    lines.push("");
+    lines
+}
+
+fn permission_options(tool_name) {
+    if tool_name == "bash" || tool_name == "run_command" || tool_name == "run_background_process" {
+        return ["Allow Command Execution", "Allow for This Session", "Deny Command Execution"];
+    }
+    let writes = ["write", "write_to_file", "edit", "replace_file_content", "multi_replace_file_content", "apply_patch"];
+    let is_write = false;
+    for w in writes {
+        if w == tool_name {
+            is_write = true;
+        }
+    }
+    if is_write {
+        return ["Allow File Write (one-time)", "Allow All File Writes This Session", "Deny File Write"];
+    }
+    let items = ["Allow File/Directory Access", "Allow for This Session", "Deny File/Directory Access"];
+    items
+}
+
+fn permission_lines(st, chat_width) {
+    let lines = [];
+    lines.push(style_gray_dim(st, "  [ ") + style_bold_color(st, COL_YELLOW, "⚠️ PERMISSION REQUIRED (↑/↓ Enter, or Y/N/S):") + style_gray_dim(st, " ]"));
+    let desc = format!("PERMISSION {}: {}", st.perm_tool, st.perm_desc);
+    for sub in wrap_text(desc, chat_width - 2) {
+        lines.push(style_gray_dim(st, "  ") + style_white(st, sub));
+    }
+    lines.push(style_gray_dim(st, "  "));
+    let opts = permission_options(st.perm_tool);
+    let i = 0;
+    while i < opts.len() {
+        let selected = i == st.perm_sel;
+        let label = format!("{} {}", if selected { "❯ " } else { "  " }, opts[i]);
+        if selected {
+            lines.push(style_gray_dim(st, "  ") + style_bold_color(st, COL_YELLOW, label));
+        } else {
+            lines.push(style_gray_dim(st, "  ") + style_gray(st, label));
+        }
+        i += 1;
+    }
+    lines.push(style_gray_dim(st, "  ") + style_gray_dim(st, "  y allow once · s allow session · n deny"));
+    lines
+}
+
+fn question_lines(st, chat_width) {
+    let lines = [];
+    if st.q_has_opts {
+        lines.push(style_gray_dim(st, "  [ ") + style_bold_color(st, COL_CYAN, "❓ QUESTION FROM AGENT (↑/↓ Enter, or press number):") + style_gray_dim(st, " ]"));
+        for sub in wrap_text(st.q_text, chat_width - 2) {
+            lines.push(style_gray_dim(st, "  ") + style_white(st, sub));
+        }
+        lines.push(style_gray_dim(st, "  "));
+        let i = 0;
+        while i < st.q_opts.len() && i < 12 {
+            let selected = i == st.q_sel;
+            let label = format!("[{}] {}", i + 1, st.q_opts[i]);
+            if selected {
+                lines.push(style_gray_dim(st, "  ") + style_bold_color(st, COL_CYAN, "❯ " + label));
+            } else {
+                lines.push(style_gray_dim(st, "  ") + style_gray(st, "  " + label));
+            }
+            i += 1;
+        }
+    } else {
+        lines.push(style_gray_dim(st, "  [ ") + style_bold_color(st, COL_CYAN, "📝 QUESTION FROM AGENT (Type answer & Enter):") + style_gray_dim(st, " ]"));
+        for sub in wrap_text(st.q_text, chat_width - 2) {
+            lines.push(style_gray_dim(st, "  ") + style_white(st, sub));
+        }
+    }
+    lines
+}
+
+fn tool_activity_text(tool_name, tool_desc) {
+    let desc = collapse_ws(s_replace_all(s_replace_all(tool_desc, "\r\n", " "), "\r", " "));
+    if tool_name == "command" || tool_name == "bash" || tool_name == "run_command" || tool_name == "run_background_process" {
+        let clean = desc;
+        if s_starts_with(clean, "Running command: ") {
+            clean = s_trim(s_slice(clean, 17, s_len(clean) - 17));
+        } else if s_starts_with(clean, "Starting background process: ") {
+            clean = s_trim(s_slice(clean, 29, s_len(clean) - 29));
+        }
+        if clean != "" {
+            return "Running: " + clean;
+        }
+        return "Running " + tool_name + "...";
+    }
+    let base = "Invoking tool: " + tool_name;
+    if desc != "" && desc != tool_name {
+        return base + " (" + desc + ")";
+    }
+    base
+}
+
+fn tool_live_lines(st, chat_width) {
+    let lines = [];
+    lines.push(style_gray_dim(st, "  [ ") + style_bold_color(st, COL_GRAY, "SYSTEM_CALL: EXECUTING...") + style_gray_dim(st, " ]"));
+    let now = sa_now_ms();
+    let elapsed_s = (now - st.tool_started_ms) / 1000;
+    if elapsed_s < 0 { elapsed_s = 0; }
+    let suffix = if elapsed_s > 0 { format!(" ({}s)", elapsed_s) } else { "" };
+    let max_len = if chat_width > 80 { 74 } else { max_i(12, chat_width - 10) };
+    let shown = truncate_text(tool_activity_text(st.active_tool, st.active_tool_desc), max_len);
+    let r_col = r_pulse_color(now);
+    lines.push(style_gray_dim(st, "  ") + style_bold_color(st, r_col, "[R]") + style_gray(st, " " + shown + suffix));
+    lines
+}
+
+fn footer_lines(st, width) {
+    let now = sa_now_ms();
+    let status_plain = "";
+    if st.processing {
+        status_plain = braille_frame(now) + " RUNNING";
+    } else {
+        status_plain = "READY";
+    }
+    let line1 = " " + style_bold_gray(st, status_plain);
+    let used = 1 + s_len(status_plain);
+    let sep_plain = " • ";
+    let sep = style_gray(st, sep_plain);
+    let model = if st.model != "" { st.model } else { "model" };
+    let room = width - used - s_len(sep_plain);
+    if room >= 4 {
+        let model_shown = truncate_text(model, room);
+        line1 = line1 + sep + style_gray(st, model_shown);
+        used = used + s_len(sep_plain) + s_len(model_shown);
+    }
+    if st.preset != "" && used + s_len(sep_plain) + s_len(st.preset) <= width {
+        line1 = line1 + sep + style_gray(st, st.preset);
+        used = used + s_len(sep_plain) + s_len(st.preset);
+    }
+    if st.branch != "" && used + s_len(sep_plain) + s_len(st.branch) <= width {
+        line1 = line1 + sep + style_gray(st, st.branch);
+        used = used + s_len(sep_plain) + s_len(st.branch);
+    }
+    let session_tokens = st.tokens_up + st.tokens_down;
+    if session_tokens > 0 {
+        let tok_plain = format_compact_number(session_tokens) + " tok";
+        if used + s_len(sep_plain) + s_len(tok_plain) <= width {
+            line1 = line1 + sep + style_gray(st, tok_plain);
+            used = used + s_len(sep_plain) + s_len(tok_plain);
+        }
+        if st.cache_reported && st.tokens_up > 0 && st.cached_tokens > 0 {
+            let pct = (st.cached_tokens * 100 + st.tokens_up / 2) / st.tokens_up;
+            let pct_plain = format!("{}%", pct);
+            let cache_head = " · Cache hit ";
+            let cached_plain = format!(" ({} cached)", format_compact_number(st.cached_tokens));
+            if used + s_len(cache_head) + s_len(pct_plain) + s_len(cached_plain) <= width {
+                line1 = line1 + style_gray(st, cache_head) + style_bold_gray(st, pct_plain) + style_gray(st, cached_plain);
+                used = used + s_len(cache_head) + s_len(pct_plain) + s_len(cached_plain);
+            }
+        }
+    }
+    if st.speed_tenths > 0 {
+        let speed_text = format!("{}.{} t/s", st.speed_tenths / 10, st.speed_tenths % 10);
+        if used + s_len(sep_plain) + s_len(speed_text) <= width {
+            line1 = line1 + sep + style_gray(st, speed_text);
+            used = used + s_len(sep_plain) + s_len(speed_text);
+        }
+    }
+
+    let used_tokens = if st.last_prompt_tokens > 0 { st.last_prompt_tokens } else { 0 };
+    let limit = if st.context_limit > 0 { st.context_limit } else { 200000 };
+    let right_plain = format!("Ctx: {}% ({}/{})", fmt_pct(used_tokens, limit), format_compact_number(used_tokens), format_compact_number(limit));
+    let right = style_bold_gray(st, right_plain);
+    let left_full_plain = format!(" Turn: {} • Step: {} • Proc: {} • Sub: {} • Mem: OFF", st.turn_count, st.step_count, st.proc_count, st.sub_count);
+    let line2 = "";
+    if s_len(left_full_plain) + 1 + s_len(right_plain) <= width {
+        let left = " " + style_gray(st, format!("Turn: {} • Step: {} • Proc: {} • Sub: {} • Mem: OFF", st.turn_count, st.step_count, st.proc_count, st.sub_count));
+        let pad = width - s_len(left_full_plain) - s_len(right_plain);
+        line2 = left + spaces(pad) + right;
+    } else {
+        let left_short_plain = format!(" Turn: {} • Step: {}", st.turn_count, st.step_count);
+        if s_len(left_short_plain) + 1 + s_len(right_plain) <= width {
+            let left = " " + style_gray(st, format!("Turn: {} • Step: {}", st.turn_count, st.step_count));
+            let pad = width - s_len(left_short_plain) - s_len(right_plain);
+            line2 = left + spaces(pad) + right;
+        } else {
+            line2 = " " + right;
+        }
+    }
+    let out_lines = [line1, line2];
+    out_lines
+}
+
+fn render_input_value(st, avail) {
+    let buf = st.buffer;
+    let len = s_len(buf);
+    let cur = st.cursor;
+    if cur < 0 { cur = 0; }
+    if cur > len { cur = len; }
+    let start = 0;
+    if len > avail {
+        start = cur - avail / 2;
+        if start < 0 { start = 0; }
+        if start > len - avail { start = len - avail; }
+    }
+    let end = min_i(len, start + avail);
+    let before = s_slice(buf, start, cur - start);
+    let at = if cur < len && cur < end { s_slice(buf, cur, 1) } else { " " };
+    let after = "";
+    if cur < end {
+        after = s_slice(buf, cur + 1, end - cur - 1);
+    }
+    if !st.color {
+        return before + at + after;
+    }
+    style_white(st, before) + "\u{1b}[7m" + at + "\u{1b}[27m" + style_white(st, after)
+}
+
+fn render_placeholder(st, placeholder) {
+    if placeholder == "" {
+        return "";
+    }
+    if !st.color {
+        return placeholder;
+    }
+    let first = s_slice(placeholder, 0, 1);
+    let rest = s_slice(placeholder, 1, s_len(placeholder) - 1);
+    "\u{1b}[7m" + first + "\u{1b}[27m" + style_gray(st, rest)
+}
+
+fn input_line(st, width) {
+    let prefix = style_gray(st, "│ ❯ ");
+    if st.has_perm {
+        return prefix + render_placeholder(st, "Select an option above (↑/↓ Enter, or Y/N/S)...");
+    }
+    if st.has_q && st.q_has_opts {
+        return prefix + render_placeholder(st, "Select an option with ↑/↓ Enter, or press its number...");
+    }
+    let avail = max_i(12, width - 6);
+    if st.buffer == "" {
+        if st.has_q {
+            return prefix + render_placeholder(st, "Type answer and press Enter...");
+        }
+        return prefix + render_placeholder(st, "Type a message or /help...");
+    }
+    prefix + render_input_value(st, avail)
+}
+
+fn build_live_lines(st, width, height) {
+    let chat_width = max_i(20, width - 6);
+    let content = [];
+    if st.has_perm {
+        for l in permission_lines(st, chat_width) {
+            content.push(l);
+        }
+    } else if st.has_q {
+        for l in question_lines(st, chat_width) {
+            content.push(l);
+        }
+    } else if st.active_tool != "" {
+        for l in tool_live_lines(st, chat_width) {
+            content.push(l);
+        }
+    } else if st.streaming || st.reasoning != "" || st.processing {
+        let stream_text = "";
+        if st.streaming && st.chat_texts.len() > 0 {
+            let li = st.chat_texts.len() - 1;
+            if st.chat_kinds.len() > li && st.chat_kinds[li] == "assistant" {
+                stream_text = st.chat_texts[li];
+            }
+        }
+        let has_stream = s_trim(stream_text) != "";
+        if has_stream {
+            content.push(style_gray_dim(st, "  [ ") + style_bold_color(st, COL_GRAY, "✦ SUPERAGENT R (STREAMING...)") + style_gray_dim(st, " ]"));
+        }
+        if st.reasoning != "" {
+            let think_budget = max_i(4, height - 12);
+            for l in render_thinking_live(st, st.reasoning, chat_width, think_budget) {
+                content.push(l);
+            }
+        }
+        if has_stream {
+            let rendered = render_markdown(st, stream_text, chat_width);
+            let max_stream = max_i(4, height - 14);
+            let start = 0;
+            if rendered.len() > max_stream {
+                start = rendered.len() - max_stream;
+            }
+            let k = start;
+            while k < rendered.len() {
+                content.push(rendered[k]);
+                k += 1;
+            }
+        } else if st.reasoning == "" {
+            let now = sa_now_ms();
+            let r_col = r_pulse_color(now);
+            content.push(style_gray_dim(st, "  ") + style_bold_color(st, r_col, "[R]") + style_gray(st, " ") + thinking_word_line(st, r_col, now));
+        }
+    }
+    let max_content = max_i(2, height - 5);
+    if content.len() > max_content {
+        let trimmed = [];
+        let start = content.len() - max_content;
+        let j = start;
+        while j < content.len() {
+            trimmed.push(content[j]);
+            j += 1;
+        }
+        content = trimmed;
+    }
+    let lines = [];
+    for l in content {
+        lines.push(l);
+    }
+    lines.push("");
+    for l in footer_lines(st, width) {
+        lines.push(l);
+    }
+    lines.push(input_line(st, width));
+    lines
+}
+
+fn erase_live(st) {
+    if !st.color || st.live_rows <= 0 {
+        st.live_rows = 0;
+        return;
+    }
+    if st.live_rows > 1 {
+        out("\r\u{1b}[" + format!("{}", st.live_rows - 1) + "A\u{1b}[0J");
+    } else {
+        out("\r\u{1b}[0J");
+    }
+    st.live_rows = 0;
+}
+
+fn redraw_live(st) {
+    if st.stopped || !st.color {
+        return;
+    }
+    erase_live(st);
+    let width = sa_term_width();
+    if width < 40 { width = 40; }
+    let height = sa_term_height();
+    if height < 8 { height = 8; }
+    st.width = width;
+    st.height = height;
+    let lines = build_live_lines(st, width, height);
+    let row_count = lines.len();
+    let joined = s_join(lines, "\n");
+    out(joined);
+    st.live_rows = row_count;
+}
+
+fn emit_lines(st, lines) {
+    erase_live(st);
+    let i = 0;
+    while i < lines.len() {
+        out(lines[i] + "\n");
+        i += 1;
+    }
+    st.live_rows = 0;
+}
+
+fn print_user_block(st, text, index) {
+    let chat_width = max_i(20, current_width(st) - 6);
+    let lines = [];
+    lines.push("");
+    let header = style_gray_dim(st, "  [ ") + style_bold_color(st, COL_CYAN_BRIGHT, "👤 ACCESS_POINT: USER") + style_gray_dim(st, " ]");
+    if index >= 0 {
+        header = header + style_gray_dim(st, format!(" [#{}]", index));
+    }
+    lines.push(header);
+    let clean = s_replace_all(s_replace_all(text, "\r\n", "\n"), "\r", "");
+    for row in s_split(clean, "\n") {
+        for sub in wrap_text(row, max_i(10, chat_width - 2)) {
+            lines.push(style_gray_dim(st, "  ") + render_inline(st, sub, COL_WHITE));
+        }
+    }
+    lines.push("");
+    emit_lines(st, lines);
+}
+
+fn print_assistant_block(st, text, index, reasoning) {
+    let chat_width = max_i(20, current_width(st) - 6);
+    let lines = [];
+    if index >= 0 {
+        lines.push(style_gray_dim(st, "  ") + style_gray_dim(st, format!("[#{}]", index)));
+    }
+    if reasoning != "" {
+        for l in render_reasoning_preview(st, reasoning, chat_width) {
+            lines.push(l);
+        }
+    }
+    let clean = s_replace_all(s_replace_all(text, "\r\n", "\n"), "\r", "");
+    if s_trim(clean) != "" {
+        for l in render_markdown(st, clean, chat_width) {
+            lines.push(l);
+        }
+    }
+    lines.push("");
+    emit_lines(st, lines);
+}
+
+fn print_reasoning_block(st, reasoning) {
+    let chat_width = max_i(20, current_width(st) - 6);
+    let lines = render_reasoning_preview(st, reasoning, chat_width);
+    lines.push("");
+    emit_lines(st, lines);
+}
+
+fn print_tool_result(st, desc, result_text, is_error) {
+    let chat_width = max_i(20, current_width(st) - 6);
+    let clean = collapse_ws(s_replace_all(s_replace_all(desc, "\r\n", " "), "\r", " "));
+    let shown = truncate_text(clean, max_i(20, chat_width - 20));
+    let lines = [];
+    if is_error {
+        lines.push(style_gray_dim(st, "      ") + style_bold_color(st, COL_GRAY, "↳ ") + style_red(st, shown) + style_bold_color(st, COL_RED, " ✗ failed"));
+        let body = s_trim(s_replace_all(s_replace_all(result_text, "\r\n", "\n"), "\r", "\n"));
+        if body != "" {
+            let raw = s_split(body, "\n");
+            let printed = 0;
+            let j = 0;
+            while j < raw.len() && printed < 8 {
+                for sub in wrap_text(raw[j], max_i(10, chat_width - 8)) {
+                    if printed < 8 {
+                        lines.push(style_gray_dim(st, "      ") + style_red(st, sub));
+                        printed += 1;
+                    }
+                }
+                j += 1;
+            }
+        }
+    } else {
+        lines.push(style_gray_dim(st, "      ") + style_bold_color(st, COL_GRAY, "↳ ") + style_gray(st, shown) + style_bold_color(st, COL_GRAY, " ✓ done"));
+    }
+    emit_lines(st, lines);
+}
+
+fn print_error_block(st, text) {
+    let chat_width = max_i(20, current_width(st) - 6);
+    let clean = s_replace_all(s_replace_all(text, "\r\n", "\n"), "\r", "\n");
+    let lines = [];
+    let first = true;
+    for row in s_split(clean, "\n") {
+        for sub in wrap_text(row, max_i(10, chat_width - 4)) {
+            if first {
+                lines.push(style_gray_dim(st, "  ") + style_bold_color(st, COL_RED, "⚠ ") + style_red(st, sub));
+                first = false;
+            } else {
+                lines.push(style_gray_dim(st, "    ") + style_red(st, sub));
+            }
+        }
+    }
+    if lines.len() == 0 {
+        lines.push(style_gray_dim(st, "  ") + style_bold_color(st, COL_RED, "⚠ ") + style_red(st, "Unknown error"));
+    }
+    lines.push("");
+    emit_lines(st, lines);
+}
+
+fn print_system_text(st, text) {
+    let chat_width = max_i(20, current_width(st) - 6);
+    let clean = s_replace_all(s_replace_all(text, "\r\n", "\n"), "\r", "\n");
+    let lines = [];
+    for row in s_split(clean, "\n") {
+        for sub in wrap_text(row, max_i(10, chat_width - 2)) {
+            lines.push(style_gray_dim(st, "  ") + style_yellow(st, sub));
+        }
+    }
+    emit_lines(st, lines);
+}
+
+fn print_tool_text(st, text) {
+    let chat_width = max_i(20, current_width(st) - 6);
+    let clean = s_replace_all(s_replace_all(text, "\r\n", "\n"), "\r", "\n");
+    let lines = [];
+    for row in s_split(clean, "\n") {
+        for sub in wrap_text(row, max_i(10, chat_width - 2)) {
+            lines.push(style_gray_dim(st, "  ") + style_gray(st, sub));
+        }
+    }
+    emit_lines(st, lines);
+}
+
+fn print_line(st, kind, text) {
+    if kind == "user" {
+        print_user_block(st, text, -1);
+    } else if kind == "assistant" {
+        print_assistant_block(st, text, -1, "");
+    } else if kind == "tool" {
+        print_tool_text(st, text);
+    } else if kind == "error" {
+        print_error_block(st, text);
+    } else if kind == "system" {
+        print_system_text(st, text);
+    } else {
+        emit_lines(st, [text]);
+    }
+}

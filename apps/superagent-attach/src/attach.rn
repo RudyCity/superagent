@@ -3,541 +3,16 @@
 // The Rust host (`host.rs`) provides transport and OS primitives; every
 // decision — argument parsing, Core config resolution, SSE event reduction,
 // session picker formatting, the terminal state machine, and local slash
-// commands — lives in this script, mirroring `thinTerminal.ts` and
-// `thinClientCore.ts` behavior exactly.
+// commands — lives in Rune. The visual layer is in `attach_ui.rn` and the
+// pure parsing/transport helpers are in `attach_core.rn`; host.rs concatenates
+// the three fragments at compile time.
 
-const CLEAR_ROW = "\r\u{1b}[2K";
 const CLEAR_SCREEN = "\u{1b}[2J\u{1b}[3J\u{1b}[H";
 const HISTORY_REPLAY_LIMIT = 40;
 const SESSION_LIST_LIMIT = 10;
 
-// ---------------------------------------------------------------------------
-// Small pure helpers
-// ---------------------------------------------------------------------------
-
-fn collapse_ws(text) {
-    s_join(s_words(text), " ")
-}
-
-fn days_from_civil(y_in, m, d) {
-    let y = if m <= 2 { y_in - 1 } else { y_in };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146097 + doe - 719468
-}
-
-fn parse_iso_ms(text) {
-    // Returns epoch milliseconds, 0 when unparseable. Mirrors the Rust
-    // `toEpoch`/`parse_iso8601_ms` behavior.
-    if s_len(text) < 19 {
-        return 0;
-    }
-    if s_byte(text, 4) != 45 || s_byte(text, 7) != 45 {
-        return 0;
-    }
-    let sep = s_byte(text, 10);
-    if sep != 84 && sep != 32 && sep != 116 {
-        return 0;
-    }
-    let year = s_parse_i64(s_slice(text, 0, 4));
-    let month = s_parse_i64(s_slice(text, 5, 2));
-    let day = s_parse_i64(s_slice(text, 8, 2));
-    let hour = s_parse_i64(s_slice(text, 11, 2));
-    let minute = s_parse_i64(s_slice(text, 14, 2));
-    let second = s_parse_i64(s_slice(text, 17, 2));
-    if month < 1 || month > 12 || day < 1 || day > 31 {
-        return 0;
-    }
-    let len = s_len(text);
-    let idx = 19;
-    let millis = 0;
-    if idx < len && s_byte(text, idx) == 46 {
-        idx += 1;
-        let start = idx;
-        while idx < len && s_byte(text, idx) >= 48 && s_byte(text, idx) <= 57 {
-            idx += 1;
-        }
-        let digits = s_slice(text, start, idx - start);
-        if s_len(digits) == 0 {
-            return 0;
-        }
-        let padded = digits + "00";
-        millis = s_parse_i64(s_slice(padded, 0, 3));
-    }
-    let offset_ms = 0;
-    if idx < len {
-        let b = s_byte(text, idx);
-        if b == 90 || b == 122 {
-            // Z/z: no offset.
-        } else if b == 43 || b == 45 {
-            let sign = if b == 45 { -1 } else { 1 };
-            let rest = s_slice(text, idx + 1, len - idx - 1);
-            let rlen = s_len(rest);
-            let oh = 0;
-            let om = 0;
-            if rlen == 5 && s_byte(rest, 2) == 58 {
-                oh = s_parse_i64(s_slice(rest, 0, 2));
-                om = s_parse_i64(s_slice(rest, 3, 2));
-            } else if rlen == 4 {
-                oh = s_parse_i64(s_slice(rest, 0, 2));
-                om = s_parse_i64(s_slice(rest, 2, 2));
-            } else if rlen == 2 {
-                oh = s_parse_i64(rest);
-            } else {
-                return 0;
-            }
-            offset_ms = sign * ((oh * 60 + om) * 60000);
-        } else {
-            return 0;
-        }
-    }
-    let days = days_from_civil(year, month, day);
-    (days * 86400 + hour * 3600 + minute * 60 + second) * 1000 + millis - offset_ms
-}
-
-fn to_epoch(value_json) {
-    let t = jtype(value_json);
-    if t == "number" {
-        return ji(value_json);
-    }
-    if t == "string" {
-        return parse_iso_ms(js(value_json));
-    }
-    0
-}
-
-fn fmt_age(last_modified, now) {
-    let diff = if now - last_modified > 0 { now - last_modified } else { 0 };
-    let minutes = diff / 60000;
-    if minutes < 1 {
-        return "now";
-    }
-    if minutes < 60 {
-        return format!("{}m", minutes);
-    }
-    let hours = minutes / 60;
-    if hours < 24 {
-        return format!("{}h", hours);
-    }
-    format!("{}d", hours / 24)
-}
-
-fn fmt_row(row_json, index, now) {
-    let title = js(jget(row_json, "displayName"));
-    if title == "" {
-        title = js(jget(row_json, "preview"));
-    }
-    if title == "" {
-        title = "Untitled";
-    }
-    title = collapse_ws(title);
-    format!(
-        "[{}] {} · {} msgs · {} ago · {}",
-        index + 1,
-        title,
-        ji(jget(row_json, "messageCount")),
-        fmt_age(to_epoch(jget(row_json, "lastModified")), now),
-        js(jget(row_json, "id")),
-    )
-}
-
-fn hist_text(content_json) {
-    let t = jtype(content_json);
-    let text = "";
-    if t == "string" {
-        text = js(content_json);
-    } else if t == "array" {
-        let parts = [];
-        let n = jlen(content_json);
-        let i = 0;
-        while i < n {
-            let part = jat(content_json, i);
-            let pt = jtype(part);
-            let piece = "";
-            if pt == "string" {
-                piece = js(part);
-            } else if pt == "object" {
-                piece = js(jget(part, "text"));
-            }
-            if piece != "" {
-                parts.push(piece);
-            }
-            i += 1;
-        }
-        text = s_join(parts, " ");
-    } else if t == "object" {
-        text = js(jget(content_json, "text"));
-    }
-    // The thin renderer is single-row per line: collapse breaks and cap length
-    // so a resumed transcript cannot blow past the scrollback budget.
-    text = s_replace_all(text, "\r", "");
-    let with_breaks = "";
-    let len = s_len(text);
-    let i = 0;
-    while i < len {
-        let ch = s_slice(text, i, 1);
-        if ch == "\n" {
-            with_breaks = with_breaks + " ⏎ ";
-            while i + 1 < len && s_slice(text, i + 1, 1) == "\n" {
-                i += 1;
-            }
-        } else {
-            with_breaks = with_breaks + ch;
-        }
-        i += 1;
-    }
-    let collapsed = collapse_ws(with_breaks);
-    if s_len(collapsed) > 400 {
-        return s_slice(collapsed, 0, 400) + "…";
-    }
-    collapsed
-}
-
-fn map_history(messages_json) {
-    let kinds = [];
-    let texts = [];
-    if jtype(messages_json) == "array" {
-        let n = jlen(messages_json);
-        let i = 0;
-        while i < n {
-            let message = jat(messages_json, i);
-            if jtype(message) == "object" {
-                let role = js(jget(message, "role"));
-                if role == "user" || role == "assistant" {
-                    let text = hist_text(jget(message, "content"));
-                    if text != "" {
-                        kinds.push(role);
-                        texts.push(text);
-                    }
-                }
-            }
-            i += 1;
-        }
-    }
-    #{kinds: kinds, texts: texts}
-}
-
-// ---------------------------------------------------------------------------
-// Argument parsing and Core config (mirrors parseAttachArgs/resolveAttachConfig)
-// ---------------------------------------------------------------------------
-
-fn url_port(value) {
-    let sep = s_find(value, "://");
-    let start = if sep >= 0 { sep + 3 } else { 0 };
-    let end = s_len(value);
-    let i = start;
-    while i < s_len(value) {
-        if s_byte(value, i) == 47 {
-            end = i;
-            break;
-        }
-        i += 1;
-    }
-    let authority = s_slice(value, start, end - start);
-    let port = 7888;
-    if s_byte(authority, 0) == 91 {
-        // [ipv6]:port
-        let close = -1;
-        let j = 0;
-        while j < s_len(authority) {
-            if s_byte(authority, j) == 93 {
-                close = j;
-                break;
-            }
-            j += 1;
-        }
-        if close >= 0 && s_byte(authority, close + 1) == 58 {
-            let p = s_parse_i64(s_slice(authority, close + 2, s_len(authority) - close - 2));
-            if p != 0 {
-                port = p;
-            }
-        }
-    } else {
-        let colon = s_find(authority, ":");
-        if colon >= 0 {
-            let p = s_parse_i64(s_slice(authority, colon + 1, s_len(authority) - colon - 1));
-            if p != 0 {
-                port = p;
-            }
-        }
-    }
-    port
-}
-
-fn parse_args(args) {
-    let value = "";
-    let token_arg = "";
-    let session_arg = "";
-    let workspace_arg = "";
-    let prompt_arg = "";
-    let continue_latest = false;
-    let list_sessions = false;
-    let i = 0;
-    while i < args.len() {
-        let arg = args[i];
-        if arg == "--attach" {
-            if i + 1 < args.len() && s_byte(args[i + 1], 0) != 45 {
-                value = args[i + 1];
-            }
-        } else if s_starts_with(arg, "--attach=") {
-            value = s_slice(arg, 9, s_len(arg) - 9);
-        } else if arg == "--attach-token" {
-            if i + 1 < args.len() {
-                token_arg = args[i + 1];
-            }
-        } else if s_starts_with(arg, "--attach-token=") {
-            token_arg = s_slice(arg, 15, s_len(arg) - 15);
-        } else if arg == "--session" || arg == "--attach-session" {
-            if i + 1 < args.len() {
-                session_arg = args[i + 1];
-            }
-        } else if s_starts_with(arg, "--session=") {
-            session_arg = s_slice(arg, 10, s_len(arg) - 10);
-        } else if s_starts_with(arg, "--attach-session=") {
-            session_arg = s_slice(arg, 17, s_len(arg) - 17);
-        } else if arg == "--continue" {
-            continue_latest = true;
-        } else if arg == "--workspace" {
-            if i + 1 < args.len() {
-                i += 1;
-                workspace_arg = args[i];
-            }
-        } else if s_starts_with(arg, "--workspace=") {
-            workspace_arg = s_slice(arg, 12, s_len(arg) - 12);
-        } else if arg == "--prompt" || arg == "--initial-prompt" {
-            if i + 1 < args.len() {
-                i += 1;
-                prompt_arg = args[i];
-            }
-        } else if s_starts_with(arg, "--prompt=") {
-            prompt_arg = s_slice(arg, 9, s_len(arg) - 9);
-        } else if s_starts_with(arg, "--initial-prompt=") {
-            prompt_arg = s_slice(arg, 17, s_len(arg) - 17);
-        } else if arg == "--list-sessions" || arg == "--sessions" {
-            list_sessions = true;
-        }
-        i += 1;
-    }
-    let base_url = "";
-    let port = 7888;
-    let lower = s_lower(value);
-    if s_starts_with(lower, "http://") || s_starts_with(lower, "https://") {
-        base_url = value;
-        if s_ends_with(base_url, "/") {
-            base_url = s_slice(base_url, 0, s_len(base_url) - 1);
-        }
-        port = url_port(value);
-    } else {
-        if s_is_digits(value) {
-            port = s_parse_i64(value);
-        }
-        base_url = format!("http://127.0.0.1:{}", port);
-    }
-    #{
-        base_url: base_url,
-        port: port,
-        token_arg: token_arg,
-        session_arg: session_arg,
-        continue_latest: continue_latest,
-        workspace_arg: workspace_arg,
-        list_sessions: list_sessions,
-        prompt_arg: prompt_arg,
-    }
-}
-
-fn shared_port_ok(port_json, port) {
-    let t = jtype(port_json);
-    if t == "null" {
-        return true;
-    }
-    if t == "bool" {
-        return js(port_json) != "true";
-    }
-    if t == "string" {
-        return js(port_json) == "";
-    }
-    if t == "number" {
-        let n = ji(port_json);
-        return n == 0 || n == port;
-    }
-    false
-}
-
-fn read_server_token(port, home) {
-    let dir = home + "/.superagent-r";
-    let per_port = sa_read_file(dir + format!("/server-info-{}.json", port));
-    if per_port != "" {
-        let token = js(jget(per_port, "authToken"));
-        if token != "" {
-            return token;
-        }
-    }
-    let shared = sa_read_file(dir + "/server-info.json");
-    if shared != "" {
-        let token = js(jget(shared, "authToken"));
-        if token != "" && shared_port_ok(jget(shared, "port"), port) {
-            return token;
-        }
-    }
-    ""
-}
-
-// ---------------------------------------------------------------------------
-// HTTP helpers over the host envelope {"status":n,"body":"<json>","error":""}
-// ---------------------------------------------------------------------------
-
-fn env_status(env) {
-    ji(jget(env, "status"))
-}
-
-fn env_body(env) {
-    js(jget(env, "body"))
-}
-
-fn env_error(env) {
-    let status = env_status(env);
-    if status == 0 {
-        let transport = js(jget(env, "error"));
-        if transport != "" {
-            return transport;
-        }
-    }
-    let message = js(jget(env_body(env), "error"));
-    if message != "" {
-        return message;
-    }
-    format!("Core request failed ({})", status)
-}
-
-fn req_json(method, path, body) {
-    let env = sa_http_json(method, path, body);
-    let status = env_status(env);
-    if status >= 200 && status < 300 {
-        #{ok: true, body: env_body(env), error: ""}
-    } else {
-        #{ok: false, body: "", error: env_error(env)}
-    }
-}
-
-fn sid_part(session_id) {
-    if session_id == "" {
-        ""
-    } else {
-        ",\"sessionId\":" + jstr(session_id)
-    }
-}
-
-fn list_sessions(limit) {
-    let r = req_json("GET", format!("/api/history/sessions?limit={}", limit), "");
-    let rows = [];
-    if r.ok {
-        let arr = jget(r.body, "sessions");
-        let n = jlen(arr);
-        let i = 0;
-        while i < n {
-            let row = jat(arr, i);
-            if js(jget(row, "id")) != "" {
-                rows.push(row);
-            }
-            i += 1;
-        }
-    }
-    #{ok: r.ok, rows: rows, error: r.error}
-}
-
-fn load_history(session_id, limit) {
-    let path = "/api/history?sessionId=" + sa_url_encode(session_id) + format!("&limit={}", limit);
-    let r = req_json("GET", path, "");
-    let kinds = [];
-    let texts = [];
-    if r.ok {
-        let mapped = map_history(jget(r.body, "messages"));
-        let total = mapped.texts.len();
-        let start = if total > limit { total - limit } else { 0 };
-        let i = start;
-        while i < total {
-            kinds.push(mapped.kinds[i]);
-            texts.push(mapped.texts[i]);
-            i += 1;
-        }
-    }
-    #{ok: r.ok, kinds: kinds, texts: texts, error: r.error}
-}
-
-fn init_session(st, resume) {
-    let body = "{\"workspace\":" + jstr(st.cwd);
-    if resume != "" {
-        body = body + ",\"resume\":" + jstr(resume);
-    }
-    body = body + "}";
-    let r = req_json("POST", "/api/init", body);
-    let session_id = "";
-    if r.ok {
-        session_id = js(jget(r.body, "sessionId"));
-        if session_id == "" {
-            session_id = resume;
-        }
-    }
-    #{ok: r.ok, session_id: session_id, error: r.error}
-}
-
-fn send_chat_api(message, session_id) {
-    let body = "{\"message\":" + jstr(message) + sid_part(session_id) + "}";
-    let r = req_json("POST", "/api/chat", body);
-    let resolved = "";
-    if r.ok {
-        resolved = js(jget(r.body, "sessionId"));
-        if resolved == "" {
-            resolved = session_id;
-        }
-    }
-    #{ok: r.ok, session_id: resolved, error: r.error}
-}
-
-fn approve_api(permission_id, approval_json, session_id) {
-    let body = "{\"permissionId\":" + jstr(permission_id) + ",\"approval\":" + approval_json + sid_part(session_id) + "}";
-    req_json("POST", "/api/approve", body)
-}
-
-fn answer_api(question_id, answer_json, session_id) {
-    let body = "{\"questionId\":" + jstr(question_id) + ",\"answer\":" + answer_json + sid_part(session_id) + "}";
-    req_json("POST", "/api/answer", body)
-}
-
-// ---------------------------------------------------------------------------
-// Event reduction (mirrors reduceThinEvent)
-// ---------------------------------------------------------------------------
-
-fn event_text(event_json) {
-    let text = js(jget(event_json, "content"));
-    if text == "" {
-        text = js(jget(event_json, "message"));
-    }
-    if text == "" {
-        text = js(jget(event_json, "error"));
-    }
-    text
-}
-
-fn tool_name_of(event_json) {
-    let tool_call = jget(event_json, "toolCall");
-    if jtype(tool_call) == "object" {
-        let name = js(jget(tool_call, "name"));
-        if name != "" {
-            return name;
-        }
-    }
-    let keys = ["name", "toolName", "tool"];
-    for key in keys {
-        let name = js(jget(event_json, key));
-        if name != "" {
-            return name;
-        }
-    }
-    "tool"
+fn out(text) {
+    sa_print(text);
 }
 
 fn store_line(st, kind, text) {
@@ -563,186 +38,6 @@ fn cap_chat(st) {
     }
 }
 
-fn reduce_event(st, raw) {
-    if jtype(raw) != "object" {
-        return;
-    }
-    let t = js(jget(raw, "type"));
-    if t == "error" {
-        let text = event_text(raw);
-        if text == "" {
-            text = "Unknown error";
-        }
-        store_line(st, "error", text);
-        st.streaming = false;
-    } else if t == "status" {
-        if jget(raw, "agentRunning") == "false" || js(jget(raw, "status")) == "aborted" {
-            st.streaming = false;
-        }
-    } else if t == "agent_event" {
-        let event = jget(raw, "event");
-        if jtype(event) != "object" {
-            event = raw;
-        }
-        let et = js(jget(event, "type"));
-        if et == "text" {
-            let text = event_text(event);
-            let last_kind = if st.chat_kinds.len() > 0 {
-                st.chat_kinds[st.chat_kinds.len() - 1]
-            } else {
-                ""
-            };
-            if text != "" && st.streaming && last_kind == "assistant" {
-                let last = st.chat_texts.len() - 1;
-                st.chat_texts[last] = st.chat_texts[last] + text;
-            } else {
-                store_line(st, "assistant", text);
-            }
-            st.streaming = true;
-        } else if et == "tool_start" {
-            store_line(st, "tool", "⚙ " + tool_name_of(event));
-            st.streaming = false;
-        } else if et == "tool_end" {
-            let detail = event_text(event);
-            if detail == "" {
-                detail = js(jget(event, "result"));
-            }
-            if detail == "" {
-                store_line(st, "tool", "✓ done");
-            } else {
-                store_line(st, "tool", s_slice(detail, 0, 300));
-            }
-        } else if et == "system" {
-            store_line(st, "system", event_text(event));
-        } else if et == "error" {
-            let text = event_text(event);
-            if text == "" {
-                text = "Agent error";
-            }
-            store_line(st, "error", text);
-            st.streaming = false;
-        } else if et == "done" {
-            st.streaming = false;
-        }
-    } else if t == "chat_turn_status" {
-        let state_value = js(jget(raw, "state"));
-        if state_value == "completed" || state_value == "failed" || state_value == "cancelled" || state_value == "interrupted" {
-            st.streaming = false;
-        }
-    }
-    // permission_required / question_required / tool_progress / subagents_update
-    // are handled by the UI layer from the raw event; they become no lines here.
-    cap_chat(st);
-}
-
-// ---------------------------------------------------------------------------
-// Terminal rendering helpers
-// ---------------------------------------------------------------------------
-
-fn out(text) {
-    sa_print(text);
-}
-
-fn dim(st, text) {
-    if st.color {
-        format!("\u{1b}[2m{}\u{1b}[22m", text)
-    } else {
-        text
-    }
-}
-
-fn colored(st, text, code) {
-    if st.color {
-        format!("\u{1b}[{}m{}\u{1b}[0m", code, text)
-    } else {
-        text
-    }
-}
-
-fn line_prefix(kind) {
-    if kind == "user" {
-        "❯ "
-    } else if kind == "tool" {
-        "  "
-    } else if kind == "system" {
-        "• "
-    } else if kind == "error" {
-        "⚠ "
-    } else {
-        "  "
-    }
-}
-
-fn end_open_line(st) {
-    if !st.line_open {
-        return;
-    }
-    if !st.last_nl {
-        out("\n");
-    }
-    st.line_open = false;
-    st.last_nl = false;
-}
-
-fn prompt(st) {
-    if st.stopped || st.has_perm {
-        return;
-    }
-    if st.has_q && !st.q_has_opts {
-        out(colored(st, "?", 36) + " " + st.q_text + " ");
-        return;
-    }
-    out(colored(st, "❯ ", 36));
-    if st.buffer != "" {
-        out(st.buffer);
-    }
-}
-
-fn repaint_input(st) {
-    out("\r" + CLEAR_ROW);
-    let prompt_text = colored(st, "❯ ", 36);
-    if st.has_q && !st.q_has_opts {
-        prompt_text = colored(st, "? ", 36) + st.q_text + " ";
-    }
-    out(prompt_text + st.buffer);
-}
-
-fn append_stream(st, text) {
-    if text == "" {
-        return;
-    }
-    let normalized = s_replace_all(s_replace_all(text, "\r\n", "\n"), "\r", "");
-    if !st.line_open {
-        out("\r" + CLEAR_ROW + dim(st, "  "));
-        st.line_open = true;
-    }
-    st.last_nl = s_ends_with(normalized, "\n");
-    out(normalized);
-}
-
-fn print_line(st, kind, text) {
-    end_open_line(st);
-    out("\r" + CLEAR_ROW);
-    let full = line_prefix(kind) + text;
-    let code = 0;
-    if kind == "user" {
-        code = 36;
-    } else if kind == "error" {
-        code = 31;
-    } else if kind == "system" {
-        code = 33;
-    } else if kind == "tool" {
-        code = 90;
-    }
-    if code != 0 {
-        out(colored(st, full, code));
-    } else {
-        out(full);
-    }
-    out("\n");
-    repaint_input(st);
-}
-
 fn subscribe(st) {
     sa_subscribe(st.session_id);
 }
@@ -751,13 +46,41 @@ fn stop(st) {
     if st.stopped {
         return;
     }
+    if st.color {
+        erase_live(st);
+        out("\u{1b}[?25h\u{1b}[0m\n");
+    }
     st.stopped = true;
     sa_unsubscribe();
-    end_open_line(st);
+}
+
+fn finalize_stream(st) {
+    if st.streaming {
+        let last_kind = if st.chat_kinds.len() > 0 {
+            st.chat_kinds[st.chat_kinds.len() - 1]
+        } else {
+            ""
+        };
+        if last_kind == "assistant" {
+            let idx = st.chat_texts.len() - 1;
+            let text = st.chat_texts[idx];
+            let reasoning = st.reasoning;
+            st.streaming = false;
+            st.reasoning = "";
+            print_assistant_block(st, text, idx, reasoning);
+            return;
+        }
+        st.streaming = false;
+    }
+    if st.reasoning != "" {
+        let reasoning = st.reasoning;
+        st.reasoning = "";
+        print_reasoning_block(st, reasoning);
+    }
 }
 
 // ---------------------------------------------------------------------------
-// Event application and input handling
+// Event application
 // ---------------------------------------------------------------------------
 
 fn apply_event(st, raw) {
@@ -783,11 +106,22 @@ fn apply_event(st, raw) {
             description = "The agent needs permission to continue.";
         }
         st.has_perm = true;
+        st.perm_sel = 0;
         st.perm_id = js(jget(raw, "permissionId"));
         st.perm_tool = tool_name;
         st.perm_desc = description;
         st.perm_session = js(jget(raw, "sessionId"));
-        print_line(st, "system", format!("PERMISSION {}: {} [y]es [n]o [s]ession", tool_name, description));
+        st.processing = true;
+        st.force_redraw = true;
+        return;
+    }
+
+    if t == "permission_expired" {
+        if st.has_perm {
+            st.has_perm = false;
+            print_line(st, "system", "permission request expired");
+        }
+        st.force_redraw = true;
         return;
     }
 
@@ -806,163 +140,206 @@ fn apply_event(st, raw) {
             question = "Question";
         }
         st.has_q = true;
+        st.q_sel = 0;
         st.q_id = js(jget(raw, "questionId"));
         st.q_text = question;
         st.q_opts = opts;
         st.q_has_opts = opts.len() > 0;
         st.q_session = js(jget(raw, "sessionId"));
-        if st.q_has_opts {
-            print_line(st, "system", question + " (pick a number)");
-            let i = 0;
-            while i < opts.len() {
-                print_line(st, "system", format!("  [{}] {}", i + 1, opts[i]));
-                i += 1;
-            }
-        } else {
-            print_line(st, "system", question);
+        st.processing = true;
+        st.force_redraw = true;
+        return;
+    }
+
+    if t == "question_expired" {
+        if st.has_q {
+            st.has_q = false;
+            print_line(st, "system", "question request expired");
         }
+        st.force_redraw = true;
         return;
     }
 
     if t == "chat_turn_status" {
         let state_value = js(jget(raw, "state"));
         if state_value == "completed" || state_value == "failed" || state_value == "cancelled" || state_value == "interrupted" {
-            st.streaming = false;
-            end_open_line(st);
-            if !st.has_perm {
-                repaint_input(st);
-            }
+            finalize_stream(st);
+            st.processing = false;
+            st.active_tool = "";
+            st.active_tool_desc = "";
+            st.force_redraw = true;
         }
         return;
     }
 
-    let before = st.chat_texts.len();
-    reduce_event(st, raw);
+    if t == "status" {
+        if jget(raw, "agentRunning") == "false" || js(jget(raw, "status")) == "aborted" {
+            finalize_stream(st);
+            st.processing = false;
+            st.active_tool = "";
+            st.active_tool_desc = "";
+            st.force_redraw = true;
+        }
+        return;
+    }
+
+    if t == "error" {
+        let text = event_text(raw);
+        if text == "" {
+            text = "Unknown error";
+        }
+        finalize_stream(st);
+        st.processing = false;
+        st.active_tool = "";
+        st.active_tool_desc = "";
+        print_line(st, "error", text);
+        st.force_redraw = true;
+        return;
+    }
 
     if t == "agent_event" {
         let event = jget(raw, "event");
-        if jtype(event) == "object" && js(jget(event, "type")) == "text" {
-            let chunk = js(jget(event, "content"));
-            if chunk == "" {
-                chunk = js(jget(event, "message"));
-            }
-            if chunk != "" {
-                append_stream(st, chunk);
-                return;
-            }
+        if jtype(event) != "object" {
+            event = raw;
         }
-    }
-    let i = before;
-    while i < st.chat_texts.len() {
-        print_line(st, st.chat_kinds[i], st.chat_texts[i]);
-        i += 1;
-    }
-}
+        let et = js(jget(event, "type"));
 
-fn is_alpha_byte(b) {
-    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
-}
-
-fn on_key_chunk(st, chunk) {
-    if st.stopped {
-        return;
-    }
-    let len = s_len(chunk);
-    let i = 0;
-    while i < len {
-        let ch = s_slice(chunk, i, 1);
-        let byte = s_byte(ch, 0);
-
-        if byte == 3 {
-            stop(st);
+        if et == "text" {
+            let text = event_text(event);
+            if text != "" {
+                let last_kind = if st.chat_kinds.len() > 0 {
+                    st.chat_kinds[st.chat_kinds.len() - 1]
+                } else {
+                    ""
+                };
+                if st.streaming && last_kind == "assistant" {
+                    let li = st.chat_texts.len() - 1;
+                    st.chat_texts[li] = st.chat_texts[li] + text;
+                } else {
+                    store_line(st, "assistant", text);
+                }
+                st.streaming = true;
+                st.processing = true;
+                cap_chat(st);
+                st.force_redraw = false;
+            }
             return;
         }
 
-        if st.has_perm {
-            let key = s_lower(ch);
-            if key == "y" {
-                respond_permission(st, "y");
-            } else if key == "n" {
-                respond_permission(st, "n");
-            } else if key == "s" {
-                respond_permission(st, "s");
+        if et == "reasoning" {
+            let text = event_text(event);
+            if text != "" {
+                st.reasoning = st.reasoning + text;
+                st.processing = true;
+                st.force_redraw = false;
             }
-            i += 1;
-            continue;
+            return;
         }
 
-        if st.has_q && st.q_has_opts {
-            if byte >= 49 && byte <= 57 {
-                let idx = byte - 49;
-                if idx < st.q_opts.len() {
-                    respond_question(st, st.q_opts[idx]);
+        if et == "tool_start" {
+            finalize_stream(st);
+            let name = tool_name_of(event);
+            let desc = js(jget(event, "description"));
+            if desc == "" {
+                desc = name;
+            }
+            st.active_tool = name;
+            st.active_tool_desc = desc;
+            st.tool_started_ms = sa_now_ms();
+            st.step_count += 1;
+            st.processing = true;
+            st.force_redraw = true;
+            return;
+        }
+
+        if et == "tool_end" {
+            let name = tool_name_of(event);
+            let desc = js(jget(event, "description"));
+            if desc == "" {
+                desc = name;
+            }
+            let is_error = false;
+            let result_text = "";
+            let tr = jget(event, "toolResult");
+            if jtype(tr) == "object" {
+                if js(jget(tr, "isError")) == "true" {
+                    is_error = true;
                 }
-            }
-            i += 1;
-            continue;
-        }
-
-        if ch == "\r" || ch == "\n" {
-            let value = st.buffer;
-            st.buffer = "";
-            end_open_line(st);
-            out("\r" + CLEAR_ROW);
-            if s_trim(value) != "" {
-                submit(st, value);
+                result_text = js(jget(tr, "result"));
             } else {
-                prompt(st);
-            }
-            i += 1;
-            continue;
-        }
-
-        if byte == 127 || byte == 8 {
-            if s_len(st.buffer) > 0 {
-                st.buffer = s_pop(st.buffer);
-                repaint_input(st);
-            }
-            i += 1;
-            continue;
-        }
-
-        if byte == 21 {
-            // Ctrl+U
-            st.buffer = "";
-            repaint_input(st);
-            i += 1;
-            continue;
-        }
-
-        if byte == 27 {
-            // Swallow CSI/SS3 sequences (arrows, function keys) instead of echoing them.
-            if i + 1 < len {
-                if s_slice(chunk, i + 1, 1) == "[" {
-                    i += 2;
-                    while i < len {
-                        let b = s_byte(s_slice(chunk, i, 1), 0);
-                        if is_alpha_byte(b) || b == 126 {
-                            break;
-                        }
-                        i += 1;
-                    }
-                } else {
-                    i += 1;
+                let content = event_text(event);
+                if content != "" {
+                    result_text = content;
                 }
             }
-            i += 1;
-            continue;
+            st.active_tool = "";
+            st.active_tool_desc = "";
+            print_tool_result(st, desc, result_text, is_error);
+            st.force_redraw = true;
+            return;
         }
 
-        if byte < 32 {
-            i += 1;
-            continue;
+        if et == "token_usage" {
+            let prompt_tokens = ji(jget(event, "promptTokens"));
+            let completion_tokens = ji(jget(event, "completionTokens"));
+            let cached = ji(jget(event, "cachedPromptTokens"));
+            let duration_ms = ji(jget(event, "durationMs"));
+            st.tokens_up += prompt_tokens;
+            st.tokens_down += completion_tokens;
+            st.last_prompt_tokens = prompt_tokens;
+            if cached > 0 {
+                st.cached_tokens = cached;
+                st.cache_reported = true;
+            }
+            if duration_ms > 0 && completion_tokens > 0 {
+                st.speed_tenths = (completion_tokens * 10000) / duration_ms;
+            }
+            st.force_redraw = true;
+            return;
         }
-        st.buffer = s_push(st.buffer, ch);
-        end_open_line(st);
-        repaint_input(st);
-        i += 1;
+
+        if et == "done" {
+            finalize_stream(st);
+            st.processing = false;
+            st.active_tool = "";
+            st.active_tool_desc = "";
+            st.force_redraw = true;
+            return;
+        }
+
+        if et == "error" {
+            let text = event_text(event);
+            if text == "" {
+                text = "Agent error";
+            }
+            finalize_stream(st);
+            st.processing = false;
+            st.active_tool = "";
+            st.active_tool_desc = "";
+            print_line(st, "error", text);
+            st.force_redraw = true;
+            return;
+        }
+
+        if et == "system" {
+            let text = event_text(event);
+            if text != "" {
+                print_line(st, "system", text);
+            }
+            st.force_redraw = true;
+            return;
+        }
+
+        st.force_redraw = true;
+        return;
     }
+
+    st.force_redraw = true;
 }
+
+// ---------------------------------------------------------------------------
+// Input handling
+// ---------------------------------------------------------------------------
 
 fn submit(st, raw) {
     let value = s_trim(raw);
@@ -988,9 +365,16 @@ fn send_to_core(st, value) {
         subscribe(st);
     }
     store_line(st, "user", value);
-    print_line(st, "user", value);
+    let idx = st.chat_texts.len() - 1;
+    print_user_block(st, value, idx);
+    st.turn_count += 1;
+    st.processing = true;
+    st.streaming = false;
+    st.reasoning = "";
+    st.force_redraw = true;
     let r = send_chat_api(value, st.session_id);
     if !r.ok {
+        st.processing = false;
         print_line(st, "error", r.error);
         return;
     }
@@ -1023,7 +407,9 @@ fn run_local_command(st, input) {
     } else if command == "new" {
         start_new_session(st);
     } else if command == "clear" {
+        erase_live(st);
         out(CLEAR_SCREEN);
+        st.live_rows = 0;
         print_line(st, "system", "screen cleared");
     } else if command == "quit" || command == "exit" || command == "detach" {
         stop(st);
@@ -1124,15 +510,24 @@ fn resume_into(st, target, latest) {
     st.chat_kinds = history.kinds;
     st.chat_texts = history.texts;
     st.streaming = false;
+    st.reasoning = "";
+    st.processing = false;
+    st.active_tool = "";
+    st.active_tool_desc = "";
     st.has_perm = false;
     st.has_q = false;
+    st.force_redraw = true;
     print_line(st, "system", format!("resumed {} · {} history line(s)", bound, history.texts.len()));
     if history.texts.len() == 0 {
         print_line(st, "system", "(stored session has no messages yet)");
     }
     let i = 0;
     while i < history.texts.len() {
-        print_line(st, history.kinds[i], history.texts[i]);
+        if history.kinds[i] == "user" {
+            print_user_block(st, history.texts[i], i);
+        } else {
+            print_assistant_block(st, history.texts[i], i, "");
+        }
         i += 1;
     }
     subscribe(st);
@@ -1143,8 +538,13 @@ fn start_new_session(st) {
     st.chat_kinds = [];
     st.chat_texts = [];
     st.streaming = false;
+    st.reasoning = "";
+    st.processing = false;
+    st.active_tool = "";
+    st.active_tool_desc = "";
     st.has_perm = false;
     st.has_q = false;
+    st.force_redraw = true;
     print_line(st, "system", "new session (created on the first message)");
     subscribe(st);
 }
@@ -1164,6 +564,7 @@ fn respond_permission(st, mode) {
     let permission_id = st.perm_id;
     let session_id = pending_session(st, st.perm_session);
     st.has_perm = false;
+    st.force_redraw = true;
     if permission_id == "" {
         return;
     }
@@ -1193,6 +594,7 @@ fn respond_question(st, answer) {
     let question_id = st.q_id;
     let session_id = pending_session(st, st.q_session);
     st.has_q = false;
+    st.force_redraw = true;
     if question_id == "" {
         return;
     }
@@ -1239,20 +641,26 @@ pub fn main() {
     let st = #{
         color: false,
         buffer: "",
+        cursor: 0,
         chat_kinds: [],
         chat_texts: [],
         streaming: false,
-        line_open: false,
-        last_nl: false,
+        reasoning: "",
+        processing: false,
+        active_tool: "",
+        active_tool_desc: "",
+        tool_started_ms: 0,
         has_perm: false,
         perm_id: "",
         perm_tool: "",
         perm_desc: "",
         perm_session: "",
+        perm_sel: 0,
         has_q: false,
         q_id: "",
         q_text: "",
         q_opts: [],
+        q_sel: 0,
         q_has_opts: false,
         q_session: "",
         session_id: "",
@@ -1261,6 +669,27 @@ pub fn main() {
         base_url: cfg.base_url,
         port: cfg.port,
         stopped: false,
+        version: "",
+        model: "",
+        preset: "",
+        branch: "",
+        has_git: false,
+        tokens_up: 0,
+        tokens_down: 0,
+        cached_tokens: 0,
+        cache_reported: false,
+        last_prompt_tokens: 0,
+        context_limit: 200000,
+        speed_tenths: 0,
+        turn_count: 0,
+        step_count: 0,
+        proc_count: 0,
+        sub_count: 0,
+        live_rows: 0,
+        width: 100,
+        height: 30,
+        last_draw_ms: 0,
+        force_redraw: true,
     };
 
     sa_configure(cfg.base_url, cfg.port, token, cwd);
@@ -1297,8 +726,21 @@ pub fn main() {
     }
 
     st.color = sa_out_tty();
+    st.width = sa_term_width();
+    st.height = sa_term_height();
+    load_core_config(st);
+    if st.version == "" {
+        st.version = fallback_version(cwd);
+    }
+    let branch = sa_git_branch(cwd);
+    st.branch = branch;
+    st.has_git = branch != "";
+
     sa_set_raw(true);
-    out("superagent attach · " + cfg.base_url + " · Ctrl+C detaches · /help\n");
+    if st.color {
+        out("\u{1b}[?25l");
+    }
+    emit_lines(st, banner_lines(st));
     subscribe(st);
     if cfg.session_arg != "" || cfg.continue_latest {
         resume_into(st, cfg.session_arg, cfg.continue_latest);
@@ -1306,17 +748,34 @@ pub fn main() {
     if cfg.prompt_arg != "" {
         send_to_core(st, cfg.prompt_arg);
     }
-    prompt(st);
+    redraw_live(st);
+    st.last_draw_ms = sa_now_ms();
 
     while !st.stopped {
         let env = sa_next_input(20);
         let kind = js(jget(env, "kind"));
         if kind == "key" {
             on_key_chunk(st, js(jget(env, "data")));
+            st.force_redraw = true;
         } else if kind == "event" {
             apply_event(st, js(jget(env, "data")));
         } else if kind == "eof" {
             stop(st);
+        } else if kind == "timeout" {
+            if sa_term_width() != st.width || sa_term_height() != st.height {
+                st.force_redraw = true;
+            }
+        }
+        if st.stopped {
+            break;
+        }
+        let now = sa_now_ms();
+        let animating = st.processing || st.streaming || st.reasoning != "" || st.active_tool != "";
+        let due = st.force_redraw || (animating && now - st.last_draw_ms >= 40);
+        if due {
+            redraw_live(st);
+            st.last_draw_ms = now;
+            st.force_redraw = false;
         }
     }
     sa_set_raw(false);
