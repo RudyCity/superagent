@@ -39,6 +39,7 @@ pub mod proc_helpers;
 pub mod process_tools;
 pub mod prompt_capability;
 pub mod provider;
+pub mod ssh_proxy;
 pub mod prompt_domain;
 pub mod rmemory_tools;
 pub mod rune_natives;

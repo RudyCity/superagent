@@ -213,31 +213,40 @@ export async function runCli() {
     const parsed = workspaceMode.parseSshTarget(sshTarget);
     if (parsed) {
       workspaceMode.setSshMode(parsed);
-      const sshRef = (await import("./core/tools/state.js")).masterAgentRef;
-      // CRITICAL: set workingDirectory to the remote cwd path, NOT the raw SSH URL.
-      // The raw SSH URL leaks into file path resolution and triggers workspace boundary
-      // errors when pathHelpers tries to enforce local-workspace rules on the URL.
-      if (sshRef?.current) sshRef.current.workingDirectory = parsed.remoteCwd;
-      sshProxy.setPasswordHandler(async () => {
-        const readline = await import("readline");
-        const rl = readline.createInterface({
-          input: process.stdin,
-          output: process.stdout,
-        });
-        return new Promise<string>((resolve) => {
-          rl.question(`Enter SSH password for ${parsed.username}@${parsed.host}: `, (answer) => {
-            rl.close();
-            resolve(answer.trim());
+      // Native SSH (slice 176): when the native attach client will
+      // handle this launch, the native Core owns the SSH proxy
+      // (key/agent auth; SUPERAGENT_SSH_PASSWORD for password auth).
+      // The TS connect + password prompt remain for the Ink fallback.
+      const { resolveNativeAttachBinary } = await import("./core/runtime/nativeCoreSpawn.js");
+      const willDelegateNative =
+        process.env.SUPERAGENT_TUI_NATIVE !== "0" && !!resolveNativeAttachBinary();
+      if (!willDelegateNative) {
+        const sshRef = (await import("./core/tools/state.js")).masterAgentRef;
+        // CRITICAL: set workingDirectory to the remote cwd path, NOT the raw SSH URL.
+        // The raw SSH URL leaks into file path resolution and triggers workspace boundary
+        // errors when pathHelpers tries to enforce local-workspace rules on the URL.
+        if (sshRef?.current) sshRef.current.workingDirectory = parsed.remoteCwd;
+        sshProxy.setPasswordHandler(async () => {
+          const readline = await import("readline");
+          const rl = readline.createInterface({
+            input: process.stdin,
+            output: process.stdout,
+          });
+          return new Promise<string>((resolve) => {
+            rl.question(`Enter SSH password for ${parsed.username}@${parsed.host}: `, (answer) => {
+              rl.close();
+              resolve(answer.trim());
+            });
           });
         });
-      });
-      try {
-        console.log(`Connecting to SSH proxy workspace ${parsed.username}@${parsed.host}:${parsed.port}...`);
-        await sshProxy.connect(parsed);
-        console.log(`Connected to SSH remote workspace: ${parsed.remoteCwd}`);
-      } catch (err: any) {
-        console.error(`Failed to connect to SSH target ${sshTarget}: ${err.message}`);
-        process.exit(1);
+        try {
+          console.log(`Connecting to SSH proxy workspace ${parsed.username}@${parsed.host}:${parsed.port}...`);
+          await sshProxy.connect(parsed);
+          console.log(`Connected to SSH remote workspace: ${parsed.remoteCwd}`);
+        } catch (err: any) {
+          console.error(`Failed to connect to SSH target ${sshTarget}: ${err.message}`);
+          process.exit(1);
+        }
       }
     } else {
       console.error(`Invalid --workspace-ssh format. Use: user@host[:port]:/remote/path or ssh://user@host[:port]/path?key=key.pem`);
@@ -574,11 +583,11 @@ export async function runCli() {
     // to the Rune+Rust attach client when it resolves. The native Core
     // auto-start above (detached, port 7888) already ran, so attach
     // finds a live Core. Opt out with SUPERAGENT_TUI_NATIVE=0; Ink
-    // remains the fallback for setup wizard, initial-prompt, and SSH
-    // workspace launches the attach client cannot express.
+    // remains the fallback for setup wizard and initial-prompt.
+    // SSH workspaces delegate too (slice 176): attach forwards the
+    // canonical ssh:// workspace and the native Core owns the proxy.
     if (
       process.env.SUPERAGENT_TUI_NATIVE !== "0" &&
-      !sshVal &&
       !process.argv.includes("setup") &&
       !process.argv.includes("--setup")
     ) {
@@ -588,6 +597,23 @@ export async function runCli() {
         const attachTarget = process.env.SUPERAGENT_ATTACH_TARGET?.trim();
         const attachArgs = attachTarget ? ["--attach", attachTarget] : ["--attach"];
         if (initialPrompt.trim()) attachArgs.push("--prompt", initialPrompt);
+        if (sshVal) {
+          const { workspaceMode: sshModeForAttach } = await import("./core/ssh/workspaceMode.js");
+          const parsedSsh = sshModeForAttach.parseSshTarget(sshVal);
+          if (parsedSsh) {
+            let sshUrl = `ssh://${parsedSsh.username}@${parsedSsh.host}:${parsedSsh.port}${parsedSsh.remoteCwd}`;
+            const sshQuery = new URLSearchParams();
+            if (parsedSsh.privateKeyPath) sshQuery.set("key", parsedSsh.privateKeyPath);
+            if (parsedSsh.readyTimeout) sshQuery.set("timeout", String(parsedSsh.readyTimeout));
+            if (parsedSsh.compression) sshQuery.set("compress", "yes");
+            if (parsedSsh.agentForward) sshQuery.set("agentForward", "yes");
+            if (parsedSsh.proxyJump) sshQuery.set("proxyJump", parsedSsh.proxyJump);
+            if (parsedSsh.bandwidthLimit !== undefined) sshQuery.set("bwlimit", String(parsedSsh.bandwidthLimit));
+            if (parsedSsh.additionalAllowedPaths?.length) sshQuery.set("allow", parsedSsh.additionalAllowedPaths.join(","));
+            const sshQs = sshQuery.toString();
+            attachArgs.push("--workspace", sshQs ? `${sshUrl}?${sshQs}` : sshUrl);
+          }
+        }
         if (typeof autoResume === "string") attachArgs.push("--session", autoResume);
         else if (autoResume === true) attachArgs.push("--continue");
         try {

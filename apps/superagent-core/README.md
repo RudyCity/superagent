@@ -1048,3 +1048,11 @@ profiles; core 20.25 MB, mcp 19.48, acp 19.20, wizard
 18.99, daemon 4.92 MB (all <=25 MB). Bundle manifest
 regenerated 5/5; tray staging installs trimmed binaries.
 
+Slice 176 (SSH workspace) evidence: native parseSshTarget
++ OpenSSH-subprocess proxy with boundary enforcement;
+tool routing for read/write/run/list/glob/grep and
+transfer_ssh_file; cliMain --workspace-ssh delegates to
+native attach. Live vs paramiko server (WSL bash exec):
+init/read/write/run/boundary/list/transfer + PTY banner.
+Also fixes Windows accepted-socket nonblocking race.
+

@@ -1492,6 +1492,18 @@ contracts below, captured from source and live responses:
   0.64, named-owner 0.45 MB. All <=25 MB target;
   named-launcher manifest regenerated, bundle 5/5,
   tray staging installs trimmed binaries.
+- **C180 Native SSH workspace** (slice 176):
+  parseSshTarget port + OpenSSH-subprocess proxy
+  (exec/read/write/list/stat/realpath, remoteCwd
+  boundary, accept-new TOFU) in new ssh_proxy.rs;
+  /api/init configures+connects for ssh:// workspaces;
+  read/write/run/list/glob/grep/ripgrep routing +
+  transfer_ssh_file implemented; attach --workspace +
+  cliMain delegation for --workspace-ssh (TS Ink remains
+  opt-out fallback). Also fixes a pre-existing Windows
+  race: accepted sockets inherit listener nonblocking
+  mode -> handler forced blocking (client WinError
+  10053 resets under load).
 - **C5 Live parity anchor**: TS Core `--list-sessions` output for the main
   workspace (5 newest rows, ids `sess_1796981835520_xi49vv`, …) — the slice-1
   server must reproduce the same ids/order for the same query.
@@ -1668,6 +1680,17 @@ contracts below, captured from source and live responses:
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U282 SSH tranche limits (slice 176)**: transport
+  via system OpenSSH subprocesses (no SFTP: ops compose
+  cat/base64/find/ls/stat exec), no read cache, no
+  interactive boundary-expansion prompt (deny only),
+  replace/patch tools guard-refused over SSH,
+  password auth best-effort via SUPERAGENT_SSH_PASSWORD
+  askpass helper (proof used key auth vs paramiko
+  server in WSL), ssh:// URLs with unencoded Windows
+  key paths misparse exactly like TS. This closes the
+  last documented feature residual; remaining TS is
+  fallback-by-design plus tranche-limit fidelity.
 - **U281 Size tranche note (slice 175)**: opt-level="s"
   trades some peak throughput for ~21% smaller
   binaries (panic=unwind kept: ACP threads rely on
@@ -4066,6 +4089,15 @@ Slice 175 (measured 2026-12-16):
 | ACP/MCP/wizard sizes | 24.2-24.7 MB | 19.0-19.5 MB | ✓ |
 | Bundle + staging | manifest v3 | regenerated SHA manifest, bundle 5/5, install staging ok | ✓ |
 
+Slice 176 (measured 2026-12-16):
+
+| Target | Baseline | Slice 176 after | Verdict |
+|:---|---:|:---|:---|
+| SSH init/connect | TS sshProxy+Ink | native parse+connect vs paramiko server; invalid target 400 | ✓ |
+| Remote tool ops | TS tools via proxy | read/write/run/list/boundary/transfer over real SSH (Core HTTP+stub provider) | ✓ |
+| Launch delegation | Ink-only | PTY bun cli.tsx --workspace-ssh -> native attach banner | ✓ |
+| HTTP race fix | socket inherit nonblocking | handler forced blocking; aborts gone | ✓ |
+
 Slice 146 (measured 2026-12-15):
 
 | Target | Baseline | Slice 146 after | Verdict |
@@ -4123,7 +4155,7 @@ approval; repo R0–R7 status is `blocked`):
 
 ## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–175 built and proven on
+**IN PROGRESS — Phase 4 COMPLETE (slices 1–176 built and proven on
 `rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
 `main` (slices 133–135: tray/native-first resolution, TS serving
 severance + deletion); remaining: serving-orphan cascade deletion,

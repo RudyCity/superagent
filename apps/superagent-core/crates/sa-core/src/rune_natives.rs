@@ -82,6 +82,27 @@ pub(crate) fn sa_write_config(filename: &str, content: &str) -> bool {
     std::fs::rename(&tmp, &target).is_ok()
 }
 
+/// Canonical SSH workspace URL for a target string (either
+/// ssh://user@host:port/path or user@host[:port]:/path form), or
+/// "" when the target does not parse as an SSH workspace.
+#[rune::function(keep)]
+pub(crate) fn sa_ssh_canonical_workspace(text: &str) -> String {
+    match crate::ssh_proxy::parse_ssh_target(text) {
+        Some(cfg) => crate::ssh_proxy::canonical_ssh_url(&cfg),
+        None => String::new(),
+    }
+}
+
+/// Configure the global SSH proxy for a workspace target and test
+/// the connection. Returns "" on success or the error message.
+#[rune::function(keep)]
+pub(crate) fn sa_ssh_configure(target: &str) -> String {
+    match crate::ssh_proxy::configure(target) {
+        Ok(_canonical) => String::new(),
+        Err(e) => e,
+    }
+}
+
 /// TS addProvider + switchActiveProvider port (slice 171): upsert a
 /// provider profile into model-config.json (atomic, .bak snapshot)
 /// and activate it on all preset tiers. Returns "ok" or an error.
@@ -1662,6 +1683,8 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_config_dir__meta)?;
     m.function_meta(sa_write_config__meta)?;
     m.function_meta(sa_upsert_provider__meta)?;
+    m.function_meta(sa_ssh_canonical_workspace__meta)?;
+    m.function_meta(sa_ssh_configure__meta)?;
     m.function_meta(sa_read_line__meta)?;
     m.function_meta(sa_read_line_secret__meta)?;
     m.function_meta(sa_db_path__meta)?;

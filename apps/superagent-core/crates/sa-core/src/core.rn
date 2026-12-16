@@ -974,6 +974,10 @@ fn resolved_target_workspace(ws_raw) {
     if s_starts_with(t, "ssh:") || s_starts_with(t, "ssh://") || is_chain(t) {
         return t;
     }
+    let canon = sa_ssh_canonical_workspace(t);
+    if canon != "" {
+        return canon;
+    }
     sa_resolve_path(t)
 }
 
@@ -1545,6 +1549,20 @@ fn init_route(req) {
     let init_tz = jget(body, "browserTimeZone");
     if jtype(init_tz) == "string" {
         sa_set_session_time_zone(sid, js(init_tz));
+    }
+
+    // Native SSH workspace (slice 176): parse + connect the SSH proxy
+    // for ssh:// (or user@host:/path, already canonicalized by
+    // resolved_target_workspace) workspaces; tool routing in the
+    // host then resolves file ops against the remote boundary.
+    // NOTE: gate on the ssh: prefix only — re-parsing the resolved
+    // target here would misread local absolute paths as targets.
+    if is_ssh(target) || s_starts_with(target, "ssh:") {
+        let ssh_err = sa_ssh_configure(target);
+        if ssh_err != "" {
+            return resp(400, "{\"error\":" + jstr(ssh_err) + "}");
+        }
+        target = sa_ssh_canonical_workspace(target);
     }
 
     let existing = session_obj_from(sa_session_lookup(sid, client_mode, ""), sid);

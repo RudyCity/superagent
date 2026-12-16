@@ -271,6 +271,13 @@ fn dispatch(engine: &mut Engine, req: &Value) -> Value {
 }
 
 fn handle_connection(mut stream: TcpStream, dispatch_tx: mpsc::Sender<Dispatch>) {
+    // Accepted sockets inherit the listener's nonblocking mode on
+    // Windows: without this, the first read can return WouldBlock
+    // (treated as EOF) when the handler thread outruns the client's
+    // send, resetting the connection (observed as client-side
+    // WinError 10053). Force blocking mode; the read timeout below
+    // bounds stalls.
+    let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(15)));
     let mut reader = BufReader::with_capacity(8192, stream.try_clone().unwrap_or_else(|_| {
         // try_clone failing is unrecoverable; fall back to a dummy by exiting the handler.

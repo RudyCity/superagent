@@ -464,11 +464,98 @@ pub(crate) fn execute_request_parent_approval() -> (String, bool) {
     )
 }
 
-pub(crate) fn execute_transfer_ssh_file() -> (String, bool) {
-    (
-        "Error: This tool is only available when connected to an SSH workspace.".to_string(),
-        false,
-    )
+/// TS sshTransferTools.execute port (slice 176): upload/download
+/// between the local config/session scratch area and the remote
+/// SSH workspace through the native proxy.
+pub(crate) fn execute_transfer_ssh_file(req: &TurnRequest, args: &Value) -> (String, bool) {
+    let Some(proxy) = crate::ssh_proxy::current_for_workspace(&req.workspace)
+        .or_else(crate::ssh_proxy::current_any)
+    else {
+        return (
+            "Error: This tool is only available when connected to an SSH workspace.".to_string(),
+            false,
+        );
+    };
+    let action = rm_arg_string(args, "action");
+    let raw_local = rm_arg_string(args, "localPath");
+    let raw_remote = rm_arg_string(args, "remotePath");
+    if raw_local.is_empty() || raw_remote.is_empty() {
+        return (
+            "Error: Missing required parameters: localPath and remotePath.".to_string(),
+            false,
+        );
+    }
+    // Resolve + validate local path (TS: ~ expansion, session dir or
+    // cwd relative, must sit under config root or session dir, and
+    // never model-config.json).
+    let expanded_local = if let Some(rest) = raw_local.strip_prefix('~') {
+        let home = crate::host::home_dir().to_string_lossy().replace('\\', "/");
+        format!("{home}{}", rest.replace('\\', "/"))
+    } else {
+        raw_local.clone()
+    };
+    let session_dir: Option<String> = std::env::var("SUPERAGENT_SESSION_PATH")
+        .ok()
+        .and_then(|p| {
+            let resolved = crate::host::resolve_path(&p);
+            resolved.rsplit_once('/').map(|(dir, _)| dir.to_string())
+        });
+    let is_absolute = Path::new(&expanded_local).is_absolute()
+        || expanded_local.starts_with('/')
+        || (expanded_local.len() >= 2 && expanded_local.as_bytes()[1] == b':');
+    let resolved_local = if is_absolute {
+        crate::host::resolve_path(&expanded_local)
+    } else if let Some(dir) = &session_dir {
+        crate::host::resolve_path(&format!("{dir}/{}", expanded_local.replace('\\', "/")))
+    } else {
+        crate::host::resolve_path(&expanded_local)
+    };
+    let root_config = crate::host::current_config().config_dir.replace('\\', "/");
+    let norm = |s: &str| s.replace('\\', "/").to_lowercase();
+    let is_under_root = norm(&resolved_local).starts_with(&norm(&root_config));
+    let is_under_session = session_dir
+        .as_ref()
+        .map(|dir| norm(&resolved_local).starts_with(&norm(dir)))
+        .unwrap_or(false);
+    let is_model_config =
+        norm(&resolved_local) == norm(&format!("{root_config}/model-config.json"));
+    if (!is_under_root && !is_under_session) || is_model_config {
+        return (
+            format!(
+                "Error: Access denied. localPath must be within the local session history or scratch directory, and cannot target model-config.json. Got: {resolved_local}"
+            ),
+            false,
+        );
+    }
+    let result: Result<String, String> = (|| {
+        if action == "upload" {
+            let bytes = std::fs::read(&resolved_local)
+                .map_err(|_| format!("Local file does not exist at {resolved_local}"))?;
+            proxy.write_bytes(&raw_remote, &bytes)?;
+            Ok(format!(
+                "Successfully uploaded local file {resolved_local} to remote {raw_remote}"
+            ))
+        } else {
+            let bytes = proxy.read_bytes(&raw_remote)?;
+            if let Some(parent) = Path::new(&resolved_local).parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&resolved_local, &bytes).map_err(|e| e.to_string())?;
+            Ok(format!(
+                "Successfully downloaded remote file {raw_remote} to local {resolved_local}"
+            ))
+        }
+    })();
+    match result {
+        Ok(msg) => (msg, false),
+        Err(e) => {
+            if e.starts_with("Local file does not exist") {
+                (format!("Error: {e}"), false)
+            } else {
+                (format!("Error transferring file: {e}"), false)
+            }
+        }
+    }
 }
 
 pub(crate) fn execute_android_cli(req: &TurnRequest, args: &Value) -> (String, bool) {

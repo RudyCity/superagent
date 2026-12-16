@@ -293,6 +293,9 @@ pub(crate) fn execute_apply_patch(
     args: &Value,
     description: &str,
 ) -> (String, bool) {
+    if crate::ssh_proxy::current_for_workspace(&req.workspace).is_some() {
+        return ("Error: apply_patch over an SSH workspace is not supported yet by the native SSH tranche (U282); use write_file or run_command.".to_string(), true);
+    }
     let mut patches: Vec<(String, String)> = Vec::new();
     if let Some(items) = args.get("patches").and_then(|v| v.as_array()) {
         for item in items {
@@ -455,6 +458,21 @@ pub(crate) fn execute_run_command(req: &TurnRequest, tc: &ToolCallAccum, args: &
     {
         return ("Permission denied by user".to_string(), true);
     }
+    if let Some(proxy) = crate::ssh_proxy::current_for_workspace(&req.workspace) {
+        return match proxy.exec(&command, Some("."), 120_000) {
+            Ok((stdout, stderr, code)) => {
+                let mut text = stdout;
+                if !stderr.is_empty() {
+                    if !text.is_empty() && !text.ends_with('\n') {
+                        text.push('\n');
+                    }
+                    text.push_str(&stderr);
+                }
+                (text.chars().take(100_000).collect(), code != 0)
+            }
+            Err(e) => (e, true),
+        };
+    }
     run_shell_command(&req.workspace, &command)
 }
 
@@ -468,6 +486,9 @@ pub(crate) fn execute_read_file(req: &TurnRequest, tc: &ToolCallAccum, args: &Va
     let paths = collect_read_paths(args);
     if paths.is_empty() {
         return ("Error: read_file requires filePaths".to_string(), true);
+    }
+    if let Some(proxy) = crate::ssh_proxy::current_for_workspace(&req.workspace) {
+        return execute_read_file_ssh(req, tc, args, description, &proxy, &paths);
     }
     let resolved_paths: Vec<String> = paths
         .iter()
@@ -559,6 +580,154 @@ pub(crate) fn execute_read_file(req: &TurnRequest, tc: &ToolCallAccum, args: &Va
     (sections.join("\n\n"), any_error)
 }
 
+/// SSH-workspace read_file branch (slice 176): reads through the
+/// OpenSSH proxy with TS boundary + binary-text rules; range and
+/// section formatting mirror the local executor.
+fn execute_read_file_ssh(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+    proxy: &crate::ssh_proxy::SshProxy,
+    paths: &[String],
+) -> (String, bool) {
+    let remote_paths: Vec<String> = paths
+        .iter()
+        .map(|p| proxy.normalize_posix_path(p).unwrap_or_else(|_| p.clone()))
+        .collect();
+    if file_policy(req, &remote_paths, false) == Policy::Prompt
+        && !ask_permission(
+            req,
+            tc,
+            args,
+            description,
+            remote_paths.iter().any(|p| is_protected_config_path(p)),
+        )
+    {
+        return ("Permission denied by user".to_string(), true);
+    }
+    let global_offset = args
+        .get("offset")
+        .and_then(|v| v.as_f64())
+        .filter(|n| *n >= 1.0)
+        .map(|n| n as usize);
+    let global_limit = args
+        .get("limit")
+        .and_then(|v| v.as_f64())
+        .filter(|n| *n >= 1.0)
+        .map(|n| n as usize);
+    let mut per_file_ranges: std::collections::HashMap<String, (Option<usize>, Option<usize>)> =
+        std::collections::HashMap::new();
+    if let Some(items) = args.get("filePaths").and_then(|v| v.as_array()) {
+        for item in items {
+            if let Some(p) = item
+                .get("path")
+                .or_else(|| item.get("filePath"))
+                .and_then(|v| v.as_str())
+            {
+                let off = item
+                    .get("offset")
+                    .and_then(|v| v.as_f64())
+                    .filter(|n| *n >= 1.0)
+                    .map(|n| n as usize);
+                let lim = item
+                    .get("limit")
+                    .and_then(|v| v.as_f64())
+                    .filter(|n| *n >= 1.0)
+                    .map(|n| n as usize);
+                if off.is_some() || lim.is_some() {
+                    per_file_ranges.insert(p.to_string(), (off, lim));
+                }
+            }
+        }
+    }
+    let mut sections: Vec<String> = Vec::new();
+    let mut any_error = false;
+    for display in paths {
+        match proxy.read_bytes(display) {
+            Ok(bytes) => {
+                let check_len = bytes.len().min(8192);
+                if bytes[..check_len].contains(&0) {
+                    any_error = true;
+                    sections.push(format!(
+                        "Error reading {display}: Cannot read binary file \"{display}\" over SSH as text"
+                    ));
+                    continue;
+                }
+                let text = String::from_utf8_lossy(&bytes).into_owned();
+                let range = per_file_ranges
+                    .get(display)
+                    .cloned()
+                    .unwrap_or((global_offset, global_limit));
+                let body: String = if range.0.is_some() || range.1.is_some() {
+                    let start = range.0.unwrap_or(1).saturating_sub(1);
+                    text.lines()
+                        .skip(start)
+                        .take(range.1.unwrap_or(usize::MAX))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                } else {
+                    text.chars().take(256_000).collect()
+                };
+                if paths.len() == 1 {
+                    sections.push(body);
+                } else {
+                    sections.push(format!("--- {display} ---\n{body}"));
+                }
+            }
+            Err(e) => {
+                any_error = true;
+                sections.push(format!("Error reading {display}: {e}"));
+            }
+        }
+    }
+    (sections.join("\n\n"), any_error)
+}
+
+/// SSH-workspace write_file branch (slice 176).
+fn execute_write_file_ssh(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+    proxy: &crate::ssh_proxy::SshProxy,
+    items: &[(String, String)],
+) -> (String, bool) {
+    let remote_paths: Vec<String> = items
+        .iter()
+        .map(|(p, _)| proxy.normalize_posix_path(p).unwrap_or_else(|_| p.clone()))
+        .collect();
+    if file_policy(req, &remote_paths, true) == Policy::Prompt
+        && !ask_permission(
+            req,
+            tc,
+            args,
+            description,
+            remote_paths.iter().any(|p| is_protected_config_path(p)),
+        )
+    {
+        return ("Permission denied by user".to_string(), true);
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut any_error = false;
+    for (path, content) in items {
+        if let Err(msg) = acquire_write_lock(req, path) {
+            any_error = true;
+            lines.push(msg);
+            continue;
+        }
+        match proxy.write_bytes(path, content.as_bytes()) {
+            Ok(()) => lines.push(format!("Wrote {path} ({} bytes)", content.len())),
+            Err(e) => {
+                any_error = true;
+                lines.push(format!("Error writing {path}: {e}"));
+            }
+        }
+        release_write_lock(req, path);
+    }
+    (lines.join("\n"), any_error)
+}
+
 pub(crate) fn execute_write_file(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description: &str) -> (String, bool) {
     let get_str = |key: &str| {
         args.get(key)
@@ -569,6 +738,9 @@ pub(crate) fn execute_write_file(req: &TurnRequest, tc: &ToolCallAccum, args: &V
     let items = collect_writes(args);
     if items.is_empty() {
         return ("Error: write_file requires files".to_string(), true);
+    }
+    if let Some(proxy) = crate::ssh_proxy::current_for_workspace(&req.workspace) {
+        return execute_write_file_ssh(req, tc, args, description, &proxy, &items);
     }
     let resolved_paths: Vec<String> = items
         .iter()
@@ -645,6 +817,30 @@ pub(crate) fn execute_ripgrep_search(req: &TurnRequest, tc: &ToolCallAccum, args
     {
         return ("Permission denied by user".to_string(), true);
     }
+    if let Some(proxy) = crate::ssh_proxy::current_for_workspace(&req.workspace) {
+        let root_remote = match proxy.normalize_posix_path(if root_arg.is_empty() {
+            "."
+        } else {
+            &root_arg
+        }) {
+            Ok(r) => r,
+            Err(e) => return (format!("Error: {e}"), true),
+        };
+        let esc = crate::ssh_proxy::escape_shell_arg;
+        let cmd = format!(
+            "rg -F -n --no-heading -e {} -- {} 2>/dev/null || grep -rn -F -e {} -- {}",
+            esc(&pattern),
+            esc(&root_remote),
+            esc(&pattern),
+            esc(&root_remote)
+        );
+        return match proxy.exec(&cmd, Some("."), 120_000) {
+            Ok((stdout, _, _code)) => {
+                (stdout.chars().take(100_000).collect::<String>(), false)
+            }
+            Err(e) => (format!("Error: {e}"), true),
+        };
+    }
     (search_workspace(&resolved_root, &pattern), false)
 }
 
@@ -701,6 +897,43 @@ pub(crate) fn execute_grep(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, 
         return ("Permission denied by user".to_string(), true);
     }
     let include = get_str("include");
+    if let Some(proxy) = crate::ssh_proxy::current_for_workspace(&req.workspace) {
+        let root_remote = match proxy.normalize_posix_path(if root_arg.is_empty() {
+            "."
+        } else {
+            &root_arg
+        }) {
+            Ok(r) => r,
+            Err(e) => return (format!("Error: {e}"), true),
+        };
+        let esc = crate::ssh_proxy::escape_shell_arg;
+        let rg_cmd = if !include.is_empty() && include != "*" {
+            let pat = include.strip_prefix("**/").unwrap_or(&include);
+            format!(
+                "rg -n --no-heading -g {} -e {} -- {}",
+                esc(pat),
+                esc(&pattern_owned),
+                esc(&root_remote)
+            )
+        } else {
+            format!(
+                "rg -n --no-heading -e {} -- {}",
+                esc(&pattern_owned),
+                esc(&root_remote)
+            )
+        };
+        let cmd = format!(
+            "{{ {rg_cmd} ; }} 2>/dev/null || grep -rn -e {} -- {}",
+            esc(&pattern_owned),
+            esc(&root_remote)
+        );
+        return match proxy.exec(&cmd, Some("."), 120_000) {
+            Ok((stdout, _, _code)) => {
+                (stdout.chars().take(100_000).collect::<String>(), false)
+            }
+            Err(e) => (format!("Error: {e}"), true),
+        };
+    }
     let include_matches = |name: &str| -> bool {
         if include.is_empty() || include == "*" {
             return true;
@@ -835,6 +1068,43 @@ pub(crate) fn execute_list_directory(req: &TurnRequest, tc: &ToolCallAccum, args
             .to_string()
     };
     let path_arg = get_str("path");
+    if let Some(proxy) = crate::ssh_proxy::current_for_workspace(&req.workspace) {
+        let remote = match proxy.normalize_posix_path(if path_arg.is_empty() {
+            "."
+        } else {
+            &path_arg
+        }) {
+            Ok(r) => r,
+            Err(e) => return (format!("Error listing directory: {e}"), true),
+        };
+        if file_policy(req, std::slice::from_ref(&remote), false) == Policy::Prompt
+            && !ask_permission(req, tc, args, description, false)
+        {
+            return ("Permission denied by user".to_string(), true);
+        }
+        return match proxy.list_files(Some(if path_arg.is_empty() {
+            "."
+        } else {
+            &path_arg
+        })) {
+            Ok(entries) => {
+                let mut names: Vec<String> = entries
+                    .into_iter()
+                    .map(|(name, is_dir, _size)| {
+                        if is_dir {
+                            format!("{name}/")
+                        } else {
+                            name
+                        }
+                    })
+                    .collect();
+                names.sort();
+                names.truncate(500);
+                (names.join("\n"), false)
+            }
+            Err(e) => (format!("Error listing directory: {e}"), true),
+        };
+    }
     let resolved = if path_arg.is_empty() {
         resolve_path(&req.workspace)
     } else {
@@ -876,6 +1146,9 @@ pub(crate) fn execute_list_directory(req: &TurnRequest, tc: &ToolCallAccum, args
 }
 
 pub(crate) fn execute_replace_file_content(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description: &str) -> (String, bool) {
+    if crate::ssh_proxy::current_for_workspace(&req.workspace).is_some() {
+        return ("Error: replace_file_content over an SSH workspace is not supported yet by the native SSH tranche (U282); use write_file or run_command.".to_string(), true);
+    }
     let get_str = |key: &str| {
         args.get(key)
             .and_then(|v| v.as_str())
@@ -936,6 +1209,9 @@ pub(crate) fn execute_replace_file_content(req: &TurnRequest, tc: &ToolCallAccum
 }
 
 pub(crate) fn execute_multi_replace_file_content(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description: &str) -> (String, bool) {
+    if crate::ssh_proxy::current_for_workspace(&req.workspace).is_some() {
+        return ("Error: multi_replace_file_content over an SSH workspace is not supported yet by the native SSH tranche (U282); use write_file or run_command.".to_string(), true);
+    }
     let get_str = |key: &str| {
         args.get(key)
             .and_then(|v| v.as_str())
@@ -1017,6 +1293,55 @@ pub(crate) fn execute_glob(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, 
         )
     {
         return ("Permission denied by user".to_string(), true);
+    }
+    if let Some(proxy) = crate::ssh_proxy::current_for_workspace(&req.workspace) {
+        let root_remote = match proxy.normalize_posix_path(if root_arg.is_empty() {
+            "."
+        } else {
+            &root_arg
+        }) {
+            Ok(r) => r,
+            Err(e) => return (format!("Error: {e}"), true),
+        };
+        let find_cmd = format!(
+            "find {} \\( -name .git -o -name node_modules -o -name target \\) -prune -o -type f -print",
+            crate::ssh_proxy::escape_shell_arg(&root_remote)
+        );
+        return match proxy.exec(&find_cmd, Some("."), 120_000) {
+            Ok((stdout, _, code)) if code == 0 => {
+                let prefix = format!("{}/", root_remote.trim_end_matches('/'));
+                let mut out: Vec<String> = stdout
+                    .lines()
+                    .filter_map(|line| {
+                        let rel = line.strip_prefix(&prefix).unwrap_or(line).to_string();
+                        if crate::policy::glob_match(&pattern, &rel) {
+                            Some(rel)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                out.sort();
+                out.truncate(500);
+                if out.is_empty() {
+                    ("No files matched.".to_string(), false)
+                } else {
+                    (out.join("\n"), false)
+                }
+            }
+            Ok((_, stderr, code)) => {
+                let detail = stderr.trim();
+                (
+                    if detail.is_empty() {
+                        format!("Error: find failed (exit {code})")
+                    } else {
+                        format!("Error: {detail}")
+                    },
+                    true,
+                )
+            }
+            Err(e) => (format!("Error: {e}"), true),
+        };
     }
     (glob_workspace(&resolved_root, &pattern), false)
 }
