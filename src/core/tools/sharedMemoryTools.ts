@@ -75,7 +75,6 @@ export const saveSharedMemoryTool: Tool = {
       // Persistence is MemoryRepo's job (SQLite memory_records, kind=shared):
       // same-key upsert within scope/binding, 7-day TTL + 30-entry prune,
       // transactional instead of the former spin-lock + tmp-rename file flow.
-      // No RMemory shadow-sync anymore (Phase D-3): one store, no divergence.
       saveSharedEntry({
         key,
         value,

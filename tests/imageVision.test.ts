@@ -30,7 +30,6 @@ describe("Image Vision and FastPath Integration", () => {
     } as any);
     vi.spyOn(modelsConfigModule, "getContextWindowLimit").mockReturnValue(8000);
     vi.spyOn(jsonConfigModule, "getSettings").mockReturnValue({
-      enableRmemory: false,
     } as any);
   });
 

@@ -185,7 +185,7 @@ function validateSettings(input: unknown): ValidationResult<SystemSettings> {
   const numFields = [
     "concurrencyLimit", "rateLimitRpm", "rateLimitCapacity", "simpleTaskFileThreshold",
     "maxProcsVisible",
-    "rmemoryEmbeddingDimensions", "advisorWarningThreshold", "advisorPauseThreshold",
+    "advisorWarningThreshold", "advisorPauseThreshold",
     "advisorErrorThreshold", "advisorReadRepeatWindow", "contextWindowLimit", "contextWorkingLimit", "maxIterations", "motionMaxRenderers",
   ] as const;
   for (const f of numFields) {
@@ -194,7 +194,7 @@ function validateSettings(input: unknown): ValidationResult<SystemSettings> {
     }
   }
   const boolFields = [
-    "forcePromptBasedToolCalling", "enableRmemory", "enableAdvisor",
+    "forcePromptBasedToolCalling", "enableAdvisor",
     "advisorAdaptiveScaling", "advisorPatternMemory", "disableStreaming",
     "skipStartupPrompt", "timeContextEnabled",
   ] as const;

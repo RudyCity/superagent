@@ -50,7 +50,7 @@ describe.skipIf(process.platform!=="win32")("Extract verified release into isola
     const stage=path.join(base,"source");
     const config=path.join(base,"config");
     try{
-      for(const p of ["src","dist","node_modules/ink","node_modules/r-memory","node_modules/sharp"])
+      for(const p of ["src","dist","node_modules/ink","node_modules/sharp"])
         fs.mkdirSync(path.join(stage,p),{recursive:true});
       fs.writeFileSync(path.join(stage,"src/cli.ts"),"export default 1;");
       fs.writeFileSync(path.join(stage,"dist/cli.js"),"export default 1;");

@@ -1,6 +1,6 @@
 {
   "name": "superagent",
-  "version": "1.30.6",
+  "version": "1.30.7",
   "description": "Terminal-native general-purpose AI assistant for research, writing, productivity, automation and software development",
   "type": "module",
   "bin": {
@@ -94,7 +94,6 @@
     "pdf-parse": "^2.4.5",
     "playwright-core": "1.56.1",
     "qrcode": "1.5.4",
-    "r-memory": "github:RudyCity/r-memory#v3.3.0",
     "react": "^18.3.1",
     "ssh2": "^1.17.0",
     "ssh2-sftp-client": "^12.1.1",
@@ -144,7 +143,5 @@
     "mammoth@1.12.0": "patches/mammoth@1.12.0.patch",
     "vitest@4.1.10": "patches/vitest@4.1.10.patch"
   },
-  "trustedDependencies": [
-    "r-memory"
-  ]
+  "trustedDependencies": []
 }

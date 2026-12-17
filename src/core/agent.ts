@@ -1,4 +1,4 @@
-﻿import { createAnthropic } from "@ai-sdk/anthropic";
+import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAI } from "@ai-sdk/openai";
 import { streamText, generateText, jsonSchema, type CoreMessage } from "ai";
 import path from "path";
@@ -30,7 +30,6 @@ import {
 } from "./permissions.js";
 import type { ToolCall, ToolResult } from "./conversation.js";
 import { contentToString, Message } from "./conversation.js";
-import { getRMemoryClient, getRMemoryProjectId, getRMemorySessionKey, isRmemoryActive } from "./rmemoryUtil.js";
 import { agentLocalStorage } from "./agentLocalStorage.js";
 export { agentLocalStorage } from "./agentLocalStorage.js";
 import { beginAgentTaskEvidence, finishAgentTaskEvidence } from "./selfdev/taskEvidence.js";
@@ -406,7 +405,6 @@ export class Agent {
       model: activeModelName,
       contextWindowLimit: modelLimit,
       historyFilePath: this.getCurrentHistoryFilePath() || undefined,
-      projectId: getRMemoryProjectId(this.worktreePath || this.workingDirectory || process.cwd()),
       llmModel: this.getModel(),
       abortSignal: this.abortController?.signal,
     });
@@ -540,10 +538,6 @@ export class Agent {
     // gating happens here instead of injecting a second, undeclared source.
     const { filterTeamTools } = await import("./team/teamContext.js");
     tools = filterTeamTools(tools);
-
-    if (!(await isRmemoryActive())) {
-      tools = tools.filter((t) => !t.name.startsWith("rmemory_") || t.name === "rmemory_status");
-    }
 
     const { workspaceChainManager } = await import("./workspace/WorkspaceChainManager.js");
     const workspaceDir = this.worktreePath || this.workingDirectory;
@@ -1157,11 +1151,6 @@ export class Agent {
     this.lastAutoCheckpointAt = 0;
     this._activeToolsCache = null;
   }
-
-  public async prepopulateRmemoryContext(): Promise<void> {
-    await HistoryCompactor.prepopulateRmemoryContext(this);
-  }
-
 
   getHistory(): Conversation {
     return this.conversation;

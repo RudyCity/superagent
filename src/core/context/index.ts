@@ -3,8 +3,6 @@ export {
   type ContextState,
   type CompactionDecision,
   type ContextManagerConfig,
-  type PinnedMessage,
-  type AgentTag,
 } from "./ContextManager.js";
 export { TokenTracker, type TokenBreakdown } from "./TokenTracker.js";
 export {
@@ -21,5 +19,3 @@ export {
 } from "./SemanticAnalyzer.js";
 export { CompactionHistory, type CompactionEvent } from "./CompactionHistory.js";
 export { SummarizationStrategy } from "./strategies/SummarizationStrategy.js";
-export { PruningStrategy } from "./strategies/PruningStrategy.js";
-export { PinningStrategy } from "./strategies/PinningStrategy.js";

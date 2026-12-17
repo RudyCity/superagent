@@ -28,8 +28,6 @@ describe("HistorySearchService (D-2 unification)", () => {
     closeHistoryDb();
     try { fs.rmSync(testConfigDir, { recursive: true, force: true }); } catch {}
     fs.mkdirSync(workspaceDir, { recursive: true });
-    // Local hybrid path only: no RMemory semantic attempt in tests.
-    vi.spyOn(configModule, "getSettings").mockReturnValue({ enableRmemory: false } as any);
     vi.spyOn(configModule, "getConfig").mockReturnValue({ model: "m", provider: "p" } as any);
   });
 

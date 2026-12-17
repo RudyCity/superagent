@@ -1,3 +1,10 @@
+## [1.30.7] - 2026-12-17
+### Removal: legacy RMemory/pruning/pinning from the TS fallback; Rust naming cleanup
+- **TS fallback**: deleted the `r-memory` engine and its wiring (`rmemoryUtil.ts`, `rmemorySetup.ts`, `tools/rmemoryTools.ts`, `RMemoryStrategy`, `PruningStrategy`, `PinningStrategy`, recall/budget/telemetry/archive helpers), the `/memory`, `/pin`, and `/setting-rmemory` commands, RMemory startup/UI status hooks, and the Chrome sidepanel RMemory guard. `r-memory` is removed from `package.json`, `bun.lock`, and the standalone manifests; compaction in the TS fallback is now `SummarizationStrategy` only. Shared-memory and pinned-knowledge stores remain.
+- **Rust core**: renamed `rmemory_tools` to `remember_tools`, `rmemory_project_id` to `remember_project_id`, moved the store to `<config>/remember/`, removed the RMemory settings keys from `core.rn`, and removed legacy RMemory prompt markers plus dead fixture branches/settings assertions.
+- **Tests**: removed the deleted-feature test suites and stale mocks/expectations; `tests` and active source contain no remaining `rmemory`/`r-memory` references (apart from the unrelated `clearMemoryState` identifier).
+- **Verification**: `tsc --noEmit` and `bun run build` exit 0; focused vitest 35/38 files (333 tests passed; 7 pre-existing unrelated failures in imageVision/time-context, tool-discovery order/count, and the `present_plan` registry); `cargo check -p sa-core` exit 0; `cargo test -p sa-core -- --test-threads=1` 88 passed; release build exit 0.
+
 ## [1.30.6] - 2026-12-16
 ### Rewrite: Rust Core memory now runs on `remember` (MCP over loopback HTTP)
 - **Deleted the slice-local rmemory engine** (`sa-core/src/rmemory_tools.rs`): removed the 4,710-line SQLite store (`rmemory_atomic`/`rmemory_revisions`/`rmemory_conversations`) and all 21 `rmemory_*` tools. The model-facing surface is now the 15 `remember_*` tools (`add/recall/recall_multi_hop/list/get/forget/forget_where/forget_agent/clear/supersede/stats/audit/doctor/consolidate/reflect`) backed by the `remember` Rust service (`--features mcp-http`) over loopback MCP JSON-RPC.

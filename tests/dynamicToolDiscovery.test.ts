@@ -80,22 +80,6 @@ describe("ToolDiscoveryState", () => {
   it("pre-exposes the memory tool set by default", () => {
     const state = new ToolDiscoveryState();
     const memoryTools = [
-      "rmemory_archive_recovery",
-      "rmemory_conversation_add",
-      "rmemory_conversation_search",
-      "rmemory_delete",
-      "rmemory_export",
-      "rmemory_inspect",
-      "rmemory_migrate_legacy",
-      "rmemory_read_cos",
-      "rmemory_retention_review",
-      "rmemory_review",
-      "rmemory_revise",
-      "rmemory_save",
-      "rmemory_search",
-      "rmemory_status",
-      "rmemory_suggest",
-      "rmemory_task_summary",
       "save_shared_memory",
       "read_shared_memory",
     ];

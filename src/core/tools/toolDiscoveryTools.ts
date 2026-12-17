@@ -135,7 +135,7 @@ const INTENT_SYNONYMS: Record<string, string[]> = {
   chrome: ["cdp", "browser", "web", "tab", "profile", "vision"],
   browser: ["chrome", "cdp", "web", "tab", "navigate", "vision"],
   vision: ["chrome", "cdp", "som", "visual", "ui_detr"],
-  remember: ["memory", "rmemory", "history"],
+  remember: ["memory", "history"],
   project: ["workspace", "file", "repository"],
   deploy: ["git", "ssh", "terminal", "process"],
   plan: ["plan", "task", "tasks", "superagent", "invoke", "schedule"],
@@ -162,7 +162,7 @@ const INTENT_SYNONYMS: Record<string, string[]> = {
   uji: ["test", "run", "verify", "command"],
   baca: ["read", "view", "file", "document"],
   simpan: ["write", "save", "memory"],
-  memori: ["rmemory", "memory", "history"],
+  memori: ["memory", "history"],
   jelajah: ["chrome", "browser", "cdp", "web"],
   web: ["browser", "chrome", "cdp", "navigate"],
   rencana: ["plan", "task", "tasks", "schedule", "superagent"],
@@ -435,4 +435,3 @@ export const describeToolTool: Tool = {
 
 export const getToolsTool = listToolsTool;
 export const describeToolsTool = describeToolTool;
-

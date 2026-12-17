@@ -29,7 +29,7 @@ export async function packageMcpBackendRelease(input:{
     throw Error("MCP_BUNDLE_STANDALONE_VERSION_MISMATCH");
   const build=inspectCoreBuild(path.join(stage,"dist/cli.js"),{requireFreshCompiled:true});
   if(build.mode!=="compiled")throw Error("MCP_BUNDLE_BUILD_NOT_COMPILED");
-  for(const required of ["node_modules/ink","node_modules/r-memory","node_modules/sharp","bun.lock"]){
+for(const required of ["node_modules/ink","node_modules/sharp","bun.lock"]){
     if(!fs.existsSync(path.join(stage,required)))
       throw Error("MCP_BUNDLE_DEPENDENCY_MISSING: "+required);
   }

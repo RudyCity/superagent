@@ -2,9 +2,7 @@ import "./mocks/optionalEsmSpies.js";
 import { describe, it, expect, vi, beforeEach, afterEach, mock } from "vitest";
 
 import { Conversation, Message, contentToString } from "../src/core/conversation.js";
-import { PruningStrategy } from "../src/core/context/strategies/PruningStrategy.js";
 import { SummarizationStrategy } from "../src/core/context/strategies/SummarizationStrategy.js";
-import { PinningStrategy } from "../src/core/context/strategies/PinningStrategy.js";
 import { Agent } from "../src/core/agent.js";
 import { streamText, generateText } from "ai";
 
@@ -134,22 +132,6 @@ describe("Orphaned Tool Messages & Error Handling", () => {
       { role: "user", content: "User 3", timestamp: 6 },
     ];
 
-    it("PruningStrategy should not start kept slice with a tool message", async () => {
-      const strategy = new PruningStrategy();
-      const messages = createMessages();
-
-      // Slicing preserveRecent = 2 means keeping:
-      // - tool (timestamp 5)
-      // - user (timestamp 6)
-      // Since first kept is a tool message, it should walk forward and keep only user 3
-      const result = await strategy.execute(messages, { preserveRecent: 2 });
-      
-      const keptMessages = result.messages.slice(1); // skip summary message
-      expect(keptMessages[0].role).not.toBe("tool");
-      expect(keptMessages.length).toBe(1);
-      expect(keptMessages[0].content).toBe("User 3");
-    });
-
     it("SummarizationStrategy should not start kept slice with a tool message", async () => {
       const strategy = new SummarizationStrategy();
       const messages = createMessages();
@@ -160,27 +142,6 @@ describe("Orphaned Tool Messages & Error Handling", () => {
       expect(keptMessages[0].role).not.toBe("tool");
       expect(keptMessages.length).toBe(1);
       expect(keptMessages[0].content).toBe("User 3");
-    });
-
-    it("PinningStrategy should not start kept slice with a tool message", async () => {
-      const strategy = new PinningStrategy();
-      const messages = createMessages();
-
-      const result = await strategy.execute(messages, {
-        preserveRecent: 2,
-        pinnedMessageIds: new Set(),
-      });
-      
-      const keptMessages = result.messages.slice(1); // skip summary message
-      // Pinning keeps the latest user request AND the assistant/tool pair,
-      // preserving their original chronology to avoid rewriting history.
-      expect(keptMessages).toHaveLength(3);
-      expect(keptMessages[0].role).toBe("assistant");
-      expect(keptMessages[0].toolCalls?.[0].id).toBe("call-99");
-      expect(keptMessages[1].role).toBe("tool");
-      expect(keptMessages[1].toolResults?.[0].toolCallId).toBe("call-99");
-      expect(keptMessages[2].role).toBe("user");
-      expect(keptMessages[2].content).toBe("User 3");
     });
 
     it("conversation.replaceOldMessagesWithSummary should not start kept slice with a tool message", () => {

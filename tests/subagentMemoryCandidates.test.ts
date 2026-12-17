@@ -106,7 +106,7 @@ describe("surfaceSubagentMemoryCandidates", () => {
     expect(surfaced).toContain("## MEMORY CANDIDATES (subagent proposal — parent validates & persists)");
     expect(surfaced).toContain('"content": "Tests run with bun --bun x vitest run"');
     expect(surfaced).toContain("1 candidate(s) dropped as invalid");
-    expect(surfaced).toContain("rmemory_save");
+    expect(surfaced).toContain("save_shared_memory");
   });
 
   it("surfaces malformed blocks raw with a verify-manually warning", () => {

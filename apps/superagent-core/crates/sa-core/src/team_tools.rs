@@ -2970,5 +2970,4 @@ pub(crate) fn execute_team_resume(req: &TurnRequest, args: &Value) -> (String, b
     (format!("Team {} resumed.", team_id), false)
 }
 
-// ─── RMemory slice store (lexical; TS native engine not ported) ────────────
-
+// ─── Memory slice store (lexical; TS native engine not ported) ────────────

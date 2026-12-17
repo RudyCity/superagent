@@ -58,20 +58,6 @@ describe("runtime notices reach the model", () => {
     expect(text).toContain("Advisor detected an unprogressed read loop");
   });
 
-  it("keeps RMemory context as a system message and ignores unrelated system text", () => {
-    const messages = buildFrom([
-      { role: "user", content: "hello" },
-      { role: "system", content: "[RMemory Agent Memory Context]: the user prefers tabs" },
-      { role: "system", content: "Agent execution aborted by user." },
-      { role: "assistant", content: "Hi." },
-    ]);
-
-    const memory = messages.find(m => m.role === "system");
-    expect(memory).toBeDefined();
-    expect(String(memory!.content)).toContain("[RMemory Agent Memory Context]");
-    expect(rendered(messages)).not.toContain("Agent execution aborted by user.");
-  });
-
   it("collapses an escalating warning to its latest count", () => {
     const warn = (count: number, health: number) =>
       `ADVISOR WARNING: You have read 'a.ts' ${count} times without making any edits. Do not repeat identical file inspections.\n` +

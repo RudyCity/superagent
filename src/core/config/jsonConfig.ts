@@ -804,21 +804,6 @@ export function getSettings(): SystemSettings {
   const config = loadModelConfig();
   const s: Partial<SystemSettings> = config.settings || {};
 
-  const rmemoryProvider = s.rmemoryEmbeddingProvider ?? "local";
-  let rmemoryModel = s.rmemoryEmbeddingModel;
-  let rmemoryDims = s.rmemoryEmbeddingDimensions;
-  if (rmemoryProvider === "local") {
-    if (!rmemoryModel || rmemoryModel.startsWith("text-embedding-")) {
-      rmemoryModel = "onnx-community/embeddinggemma-300m-ONNX";
-      rmemoryDims = 768;
-    }
-  } else if (rmemoryProvider === "openai") {
-    if (!rmemoryModel || rmemoryModel.includes("Xenova")) {
-      rmemoryModel = "text-embedding-3-small";
-      rmemoryDims = 1536;
-    }
-  }
-
     return {
       selfdev: normalizeSelfDevConfig(s.selfdev),
       concurrencyLimit: s.concurrencyLimit ?? 0,
@@ -840,13 +825,6 @@ export function getSettings(): SystemSettings {
       modeRouterEnabled: s.modeRouterEnabled ?? true,
       modeRouterModelTier: s.modeRouterModelTier ?? undefined,
       classifierKeywords: s.classifierKeywords ?? {},
-      rmemoryGatewayUrl: s.rmemoryGatewayUrl ?? "http://127.0.0.1:8420",
-      rmemoryGatewayApiKey: s.rmemoryGatewayApiKey ?? "",
-      rmemoryServiceId: s.rmemoryServiceId ?? "default",
-      enableRmemory: s.enableRmemory ?? true,
-      rmemoryEmbeddingProvider: rmemoryProvider,
-      rmemoryEmbeddingModel: rmemoryModel,
-      rmemoryEmbeddingDimensions: rmemoryDims ?? 768,
     maxProcsVisible: s.maxProcsVisible ?? 3,
     maxSubagentsVisible: s.maxSubagentsVisible ?? 3,
     hideTimeline: s.hideTimeline ?? true,

@@ -10,118 +10,8 @@ import path from "path";
 import { exec, spawn } from "child_process";
 import { promisify } from "util";
 import { fileURLToPath } from "url";
-import { getRMemoryDiagnostics } from "../rmemoryUtil.js";
-import { getMemoryPerformanceSnapshot } from "../memoryTelemetry.js";
 import { execa } from "execa";
 import net from "net";
-
-// Active terminal window viewer state for RMemory
-let activeViewerProcess: any = null;
-let activeCloseSignalPath: string | null = null;
-
-function showRmemoryWindow(ctx: any) {
-  const globalDataDir = path.join(os.homedir(), ".superagent-r", "rmemory");
-  const logDir = path.join(globalDataDir, "logs");
-  const logPath = path.join(logDir, "gateway.log");
-
-  if (!fs.existsSync(logPath)) {
-    fs.mkdirSync(logDir, { recursive: true });
-    fs.writeFileSync(logPath, "", "utf8");
-  }
-
-  // If already open and active, do nothing
-  if (activeViewerProcess && activeCloseSignalPath && fs.existsSync(activeCloseSignalPath)) {
-    return;
-  }
-
-  const taskId = "rmemory-gateway-viewer";
-  const windowLabel = "RMemory Memory Gateway Logs";
-  const safeLog = logPath.replace(/\\/g, "\\\\").replace(/'/g, "''");
-  const safeTitle = windowLabel.replace(/"/g, "");
-  const safeCwd = globalDataDir.replace(/"/g, "");
-
-  const closeSignalPath = path.join(logDir, "rmemory-gateway-viewer.close");
-  if (fs.existsSync(closeSignalPath)) {
-    try { fs.unlinkSync(closeSignalPath); } catch {}
-  }
-
-  activeCloseSignalPath = closeSignalPath;
-
-  try {
-    if (process.platform === "win32") {
-      const safeCloseSignal = closeSignalPath.replace(/\\/g, "\\\\").replace(/'/g, "''");
-      const viewerScript = [
-        `$logPath = '${safeLog}'`,
-        `$closeSignalPath = '${safeCloseSignal}'`,
-        `$lastPos = 0`,
-        `try {`,
-        `  Write-Host "=== ${safeTitle} === (close window or run '/setting-rmemory hide' to hide)" -ForegroundColor Cyan`,
-        `  Write-Host ''`,
-        `  while ($true) {`,
-        `    if (Test-Path $closeSignalPath) { break }`,
-        `    try {`,
-        `      $bytes = [System.IO.File]::ReadAllBytes($logPath)`,
-        `      if ($bytes.Length -gt $lastPos) {`,
-        `        $chunk = [System.Text.Encoding]::UTF8.GetString($bytes, $lastPos, $bytes.Length - $lastPos)`,
-        `        Write-Host $chunk -NoNewline`,
-        `        $lastPos = $bytes.Length`,
-        `      }`,
-        `    } catch {}`,
-        `    Start-Sleep -Milliseconds 200`,
-        `  }`,
-        `} finally {`,
-        `  try { Remove-Item $MyInvocation.MyCommand.Path -Force } catch {}`,
-        `  try { Remove-Item $closeSignalPath -Force } catch {}`,
-        `}`,
-      ].join("\n");
-
-      const viewerScriptPath = path.join(logDir, "rmemory-gateway-viewer.ps1");
-      fs.writeFileSync(viewerScriptPath, viewerScript, "utf8");
-
-      const viewerProc = execa(
-        "cmd.exe",
-        ["/c", `start /wait "${safeTitle}" /D "${safeCwd}" powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${viewerScriptPath}"`],
-        { detached: true, stdio: "ignore", windowsVerbatimArguments: true, reject: false, windowsHide: false } // Intentional visible terminal viewer for /setting-rmemory show
-      );
-
-      activeViewerProcess = viewerProc;
-
-      const handleViewerExit = () => {
-        activeViewerProcess = null;
-        activeCloseSignalPath = null;
-        try { fs.unlinkSync(viewerScriptPath); } catch {}
-        try { fs.unlinkSync(closeSignalPath); } catch {}
-      };
-      viewerProc.on("close", handleViewerExit);
-      viewerProc.on("exit", handleViewerExit);
-    } else if (process.platform === "darwin") {
-      const script = `tell application "Terminal" to do script "tail -f '${safeLog}'"`;
-      activeViewerProcess = execa("osascript", ["-e", script], { detached: true, stdio: "ignore" });
-      activeViewerProcess.unref();
-    } else {
-      activeViewerProcess = execa("x-terminal-emulator", ["-e", `bash -c "tail -f '${safeLog}'"`],
-        { detached: true, stdio: "ignore", reject: false });
-      activeViewerProcess.unref();
-    }
-  } catch (err) {
-    // ignore
-  }
-}
-
-function hideRmemoryWindow() {
-  if (activeCloseSignalPath) {
-    try {
-      fs.writeFileSync(activeCloseSignalPath, "close", "utf8");
-    } catch {}
-  }
-  if (activeViewerProcess) {
-    try {
-      activeViewerProcess.kill();
-    } catch {}
-  }
-  activeViewerProcess = null;
-  activeCloseSignalPath = null;
-}
 
 function pingPort(port: number): Promise<boolean> {
   if (process.env.VITEST || process.env.NODE_ENV === "test") {
@@ -227,17 +117,10 @@ export const settingsCommand: SlashCommand = {
         `│ • Request Classifier : ${s.classifierEnabled !== false ? "ENABLED" : "DISABLED"}`,
         `│ • Classifier Threshold: ${s.classifierConfidenceThreshold ?? "high"}`,
         `│ • Advisor Active      : ${s.enableAdvisor !== false ? "ENABLED" : "DISABLED"}  warn=${s.advisorWarningThreshold ?? 3}  pause=${s.advisorPauseThreshold ?? 5}  error=${s.advisorErrorThreshold ?? 5}  window=${s.advisorReadRepeatWindow ?? 4}  adaptive=${s.advisorAdaptiveScaling !== false ? "on" : "off"}  pattern=${s.advisorPatternMemory !== false ? "on" : "off"}`,
-        `│ • RMemory Active     : ${s.enableRmemory ? "ENABLED" : "DISABLED"}`,
-        `│ • RMemory Provider   : ${getRMemoryDiagnostics().provider}`,
-        `│ • RMemory Model      : ${getRMemoryDiagnostics().modelName} (${getRMemoryDiagnostics().dimensions} dims)`,
         "│ ",
         "│ SYSTEM SERVICES STATUS",
         `│ • SuperAgent Server  : ${isServerOnline ? "ONLINE" : "OFFLINE"} (port 7888)`,
         `│ • Chrome Remote WSS  : ${isChromeBridgeOnline ? "ONLINE" : "OFFLINE"} (port 9223)${chromeConnected ? ` [CONNECTED${chromeMeta}]` : ""}`,
-        `│ • RMemory Index      : ${!s.enableRmemory ? "DISABLED" : getRMemoryDiagnostics().degraded ? "DEGRADED" : getRMemoryDiagnostics().indexReady ? "ONLINE" : "NOT INITIALIZED"} (Local storage)`,
-        `│ • Embedding Model    : ${getRMemoryDiagnostics().modelName} (${getRMemoryDiagnostics().provider})`,
-        `│ • RMemory Queries    : ${getMemoryPerformanceSnapshot().searches} (p95 ${getMemoryPerformanceSnapshot().latencyMs.p95 ?? "-"} ms)`,
-        `│ • RMemory Cache Hits : ${getMemoryPerformanceSnapshot().cacheHits} (dedup ${getMemoryPerformanceSnapshot().skippedDuplicates})`,
         `│ • Local Router       : ${s.classifierEnabled !== false ? "ONLINE" : "OFFLINE"} (Senopati System-1 Native ONNX)`,
         "│ ",
         ...sessionLines,
@@ -263,10 +146,6 @@ export const settingsCommand: SlashCommand = {
         "  /setting-advisor <on|off>",
         "  /setting-classifier <on|off>",
         "  /setting-classifier-threshold <high|medium|low>",
-        "  /setting-rmemory <on|off>",
-        "  /setting-rmemory provider <local|openai>",
-        "  /setting-rmemory model <model_name>",
-        "  /setting-rmemory dimensions <number>"
       ].join("\n"),
       timestamp: Date.now(),
     });
@@ -637,176 +516,6 @@ export const settingProcsLimitCommand: SlashCommand = {
         timestamp: now,
       });
     }
-  }
-};
-
-export const settingRmemoryCommand: SlashCommand = {
-  name: "setting-rmemory",
-  description: "Configure RMemory memory settings (enable/disable, provider, model, dimensions, download)",
-  async execute(args, ctx) {
-    const trimmed = args.trim();
-    const parts = trimmed.split(/\s+/);
-    const action = parts[0]?.toLowerCase();
-    const value = parts[1];
-    const now = Date.now();
-
-    const current = getSettings();
-
-    if (!action) {
-      ctx.addLine({
-        type: "system",
-        content: [
-          "Usage: /setting-rmemory <subcommand> [value]",
-          "",
-          "Subcommands:",
-          `  /setting-rmemory <on|off>             Toggle RMemory (currently: ${current.enableRmemory ? "ON" : "OFF"})`,
-          `  /setting-rmemory provider <local|openai> Set embedding provider (currently: ${current.rmemoryEmbeddingProvider})`,
-          `  /setting-rmemory model <model_name>     Set remote embedding model (currently: ${current.rmemoryEmbeddingModel})`,
-          `  /setting-rmemory dimensions <number>    Set remote embedding dimensions (currently: ${current.rmemoryEmbeddingDimensions})`,
-          "  /setting-rmemory download             Pre-download active local embedding model",
-        ].join("\n"),
-        timestamp: now,
-      });
-      return;
-    }
-
-    if (action === "download") {
-      ctx.addLine({
-        type: "system",
-        content: "Triggering download for RMemory local embedding model...",
-        timestamp: now,
-      });
-      try {
-        const { getActiveRMemoryEmbeddingInfo, preloadLocalEmbeddingModel, checkLocalModelDownloadStatus } = await import("../rmemoryUtil.js");
-        const embInfo = getActiveRMemoryEmbeddingInfo();
-        if (embInfo.provider !== "local") {
-          ctx.addLine({
-            type: "system",
-            content: "RMemory is configured to use remote OpenAI provider. Skipping local model download.",
-            timestamp: Date.now(),
-          });
-        } else {
-          await preloadLocalEmbeddingModel();
-          const status = checkLocalModelDownloadStatus(embInfo.modelName);
-          ctx.addLine({
-            type: "system",
-            content: `✓ RMemory embedding model (${embInfo.modelName}) download complete! Status: ${status}`,
-            timestamp: Date.now(),
-          });
-        }
-      } catch (err: any) {
-        ctx.addLine({
-          type: "error",
-          content: `Failed to download RMemory embedding model: ${err.message}`,
-          timestamp: Date.now(),
-        });
-      }
-      return;
-    }
-
-    if (action === "on" || action === "off" || action === "true" || action === "false") {
-      const enable = action === "on" || action === "true";
-      try {
-        updateSettings({ enableRmemory: enable });
-        ctx.addLine({
-          type: "system",
-          content: `✓ RMemory memory has been ${enable ? "ENABLED" : "DISABLED"}.`,
-          timestamp: now,
-        });
-      } catch (err: any) {
-        ctx.addLine({
-          type: "error",
-          content: `Failed to save setting: ${err.message}`,
-          timestamp: now,
-        });
-      }
-      return;
-    }
-
-    if (action === "provider") {
-      if (!value || (value !== "local" && value !== "openai")) {
-        ctx.addLine({
-          type: "error",
-          content: "Usage: /setting-rmemory provider <local|openai>",
-          timestamp: now,
-        });
-        return;
-      }
-      try {
-        updateSettings({ rmemoryEmbeddingProvider: value as any });
-        ctx.addLine({
-          type: "system",
-          content: `✓ RMemory embedding provider set to: ${value}`,
-          timestamp: now,
-        });
-      } catch (err: any) {
-        ctx.addLine({
-          type: "error",
-          content: `Failed to save setting: ${err.message}`,
-          timestamp: now,
-        });
-      }
-      return;
-    }
-
-    if (action === "model") {
-      if (!value) {
-        ctx.addLine({
-          type: "error",
-          content: "Usage: /setting-rmemory model <model_name>",
-          timestamp: now,
-        });
-        return;
-      }
-      try {
-        updateSettings({ rmemoryEmbeddingModel: value });
-        ctx.addLine({
-          type: "system",
-          content: `✓ RMemory remote embedding model set to: ${value}`,
-          timestamp: now,
-        });
-      } catch (err: any) {
-        ctx.addLine({
-          type: "error",
-          content: `Failed to save setting: ${err.message}`,
-          timestamp: now,
-        });
-      }
-      return;
-    }
-
-    if (action === "dimensions") {
-      const num = parseInt(value, 10);
-      if (isNaN(num) || num <= 0) {
-        ctx.addLine({
-          type: "error",
-          content: "Usage: /setting-rmemory dimensions <number>",
-          timestamp: now,
-        });
-        return;
-      }
-      try {
-        updateSettings({ rmemoryEmbeddingDimensions: num });
-        ctx.addLine({
-          type: "system",
-          content: `✓ RMemory remote embedding dimensions set to: ${num}`,
-          timestamp: now,
-        });
-      } catch (err: any) {
-        ctx.addLine({
-          type: "error",
-          content: `Failed to save setting: ${err.message}`,
-          timestamp: now,
-        });
-      }
-      return;
-    }
-
-    ctx.addLine({
-      type: "error",
-      content: `Unknown subcommand "${action}". Run '/setting-rmemory' to see options.`,
-      timestamp: now,
-    });
   }
 };
 
@@ -1401,7 +1110,6 @@ registry.register(settingContextLimitCommand);
 registry.register(settingContextWorkingCommand);
 registry.register(settingMaxIterationsCommand);
 registry.register(settingProcsLimitCommand);
-registry.register(settingRmemoryCommand);
 registry.register(settingForcePromptToolsCommand);
 registry.register(settingHideTimelineCommand);
 registry.register(settingHideMcpActivityCommand);

@@ -1,7 +1,5 @@
 import path from "path";
 import { clearHistoryCache, getSettings, getCurrentWorkspaceIdentifier, generateSessionId } from "../config.js";
-import { getRMemoryClient, getRMemoryProjectId, getRMemorySessionKey, isRmemoryActive } from "../rmemoryUtil.js";
-import { contentToString } from "../conversation.js";
 import type { Agent } from "../agent.js";
 import { createBrainSession } from "../brain/brainWorkspace.js";
 import { bindBrainProject } from "../brain/brainProvenance.js";
@@ -135,33 +133,19 @@ export class HistoryManager {
 
     // Dirty-check: callers save after almost every mutation, including
     // retries that restore the exact prior transcript. If the digest matches
-    // the last successful save for this path, the SQLite rewrite (and the
-    // RMemory rescan over the whole transcript) would only re-persist the
-    // same bytes. Digest computation is one JSON pass vs. the save's
-    // per-message stringify + DB writes + anchor truncate.
+    // the last successful save for this path, the SQLite rewrite would only
+    // re-persist the same bytes. Digest computation is one JSON pass vs. the
+    // save's per-message stringify + DB writes + anchor truncate.
     const digest = agent.conversation.getTranscriptDigest();
     const lastSaved = this.lastSavedDigests.get(agent);
     if (lastSaved && lastSaved.path === historyPath && lastSaved.digest === digest) {
       return;
     }
 
-    let rmemorySynced = true;
-    try {
-      await this.syncConversationToRmemory(agent);
-    } catch (err: any) {
-      rmemorySynced = false;
-      agent.writeToLogFile("WARN", `Failed to incrementally sync conversation to RMemory: ${err.message}`);
-    }
-
     const wsIdentifier = getCurrentWorkspaceIdentifier(agent.workingDirectory);
     await agent.conversation.saveToFile(historyPath, wsIdentifier);
     clearHistoryCache();
-    // Only mark clean when the RMemory sync also succeeded (or is inactive);
-    // a failed sync must retry on the next save even if the transcript is
-    // unchanged since this write.
-    if (rmemorySynced) {
-      this.lastSavedDigests.set(agent, { path: historyPath, digest });
-    }
+    this.lastSavedDigests.set(agent, { path: historyPath, digest });
   }
 
   public static saveHistorySync(agent: Agent): void {
@@ -207,48 +191,4 @@ export class HistoryManager {
     await this.saveHistory(agent);
   }
 
-  public static async syncConversationToRmemory(agent: Agent): Promise<void> {
-    if (!(await isRmemoryActive())) return;
-
-    const client = getRMemoryClient(3000);
-    const historyPath = agent.getCurrentHistoryFilePath();
-    const sessionKey = getRMemorySessionKey(historyPath);
-
-    const messages = agent.conversation.getMessages();
-    const lastCaptured = agent.conversation.lastCapturedTimestamp || 0;
-
-    const newMessages = messages
-      .filter((m) =>
-        (m.role === "user" || m.role === "assistant") &&
-        m.timestamp >= lastCaptured &&
-        !contentToString(m.content).includes("[System Conversation Summary]") &&
-        !contentToString(m.content).includes("[Emergency Summary - Context Pruned]")
-      )
-      .map((m) => {
-        const rawContent = contentToString(m.content).trim();
-        const content = rawContent.length > 0
-          ? rawContent
-          : (m.toolCalls && m.toolCalls.length > 0
-            ? `[Tool invocation: ${m.toolCalls.map((t) => t.name).join(", ")}]`
-            : "[empty message]");
-        return {
-          role: m.role as "user" | "assistant",
-          content,
-          timestamp: new Date(m.timestamp || Date.now()).toISOString(),
-        };
-      });
-
-    if (newMessages.length > 0) {
-      agent.writeToLogFile("INFO", `Incrementally syncing ${newMessages.length} new messages to RMemory (session: ${sessionKey})...`);
-      await client.addConversation({
-        session_id: sessionKey,
-        projectId: getRMemoryProjectId(agent.worktreePath || agent.workingDirectory || process.cwd()),
-        messages: newMessages,
-      });
-      const maxTs = Math.max(...messages.map((m) => m.timestamp || 0));
-      if (maxTs > lastCaptured) {
-        agent.conversation.lastCapturedTimestamp = maxTs;
-      }
-    }
-  }
 }

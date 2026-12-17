@@ -41,9 +41,6 @@ describe("Brain resumable streaming and owner-scoped intelligent index",()=>{
    const resume=await call(principal,"session.resume");
    expect(resume.records[0].summary).toBe("Experimental zip result");
    expect(resume.artifacts.map((x:any)=>x.path)).toContain("artifacts/archive.zip");
-   const candidate=await call(principal,"memory.candidate",{filePath:"artifacts/archive.zip"});
-   expect(candidate.requiresExplicitRMemorySave).toBe(true);
-   expect(candidate.content).not.toContain(payload.toString("base64").slice(0,200));
  });
  it("rejects hash mismatch, invalid metadata and keeps final artifact free of partial uploads",async()=>{
    setup();const p="oauth:owner";await call(p,"create");

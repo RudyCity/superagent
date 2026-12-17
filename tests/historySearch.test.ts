@@ -4,7 +4,6 @@ import fs from "fs";
 import path from "path";
 import os from "os";
 import * as aiModule from "ai";
-import * as rmemoryUtilModule from "../src/core/rmemoryUtil.js";
 
 import { fuzzyScore, searchHistory, clearSemanticSearchCache, computeBm25FuzzyScore } from "../src/core/historySearch.js";
 import { searchHistoryTool } from "../src/core/tools/otherTools.js";
@@ -13,12 +12,6 @@ import * as configModule from "../src/core/config.js";
 import { clearModelConfigCache } from "../src/core/config/jsonConfig.js";
 import { closeHistoryDb } from "../src/core/storage/historyCore.js";
 
-const mockClient = {
-  searchConversation: vi.fn().mockResolvedValue({ messages: [] }),
-  searchAtomic: vi.fn().mockResolvedValue({ items: [] }),
-  getConversationMessages: vi.fn().mockResolvedValue([]),
-  addConversation: vi.fn().mockResolvedValue({ accepted_ids: ["ok"], total_count: 1 }),
-};
 
 describe("historySearch", () => {
   const originalEnv = process.env;
@@ -26,10 +19,7 @@ describe("historySearch", () => {
 
   beforeEach(() => {
     vi.restoreAllMocks();
-    vi.spyOn(configModule, "getSettings").mockReturnValue({ enableRmemory: true } as any);
     vi.spyOn(aiModule, "generateText").mockImplementation(vi.fn() as any);
-    vi.spyOn(rmemoryUtilModule, "getRMemoryClient").mockReturnValue(mockClient as any);
-    vi.spyOn(rmemoryUtilModule, "getRMemorySessionKey").mockReturnValue("test-session");
 
     closeHistoryDb();
     process.env = { ...originalEnv, SUPERAGENT_CONFIG_DIR: testConfigDir };
@@ -360,189 +350,6 @@ describe("historySearch", () => {
       expect(spyReadFile).toHaveBeenCalledTimes(2);
     });
 
-    it("should perform semantic search via RMemory when enabled", async () => {
-      const mockSessions = [
-        {
-          id: "session123",
-          filePath: "/path/to/session123.json",
-          displayName: "RMemory Matched Session",
-          messageCount: 2,
-          lastModified: new Date(),
-          preview: "Preview",
-        },
-      ];
-
-      vi.mocked(configModule.listHistorySessions).mockReturnValue(mockSessions);
-
-      const { getRMemoryClient } = await import("../src/core/rmemoryUtil.js");
-      const mockClient = getRMemoryClient();
-      vi.mocked(mockClient.searchConversation).mockResolvedValueOnce({
-        messages: [
-          {
-            role: "user",
-            content: "Semantic search query testing",
-            timestamp: new Date().toISOString(),
-            session_id: "session123"
-          }
-        ]
-      });
-
-      const result = await searchHistory("Semantic search query", false);
-      expect(result).toContain("[RMEMORY SEMANTIC SEARCH]");
-      expect(result).toContain("RMemory Matched Session");
-      expect(result).toContain("[USER] Semantic search query testing");
-    });
-
-    it("should load RMemory context from SQLite when the session JSON file is an empty 0-byte placeholder", async () => {
-      const sessionId = "sess-rmemory-db-fallback-test";
-      const emptyFilePath = path.join(testConfigDir, `${sessionId}.json`);
-      fs.mkdirSync(path.dirname(emptyFilePath), { recursive: true });
-      fs.writeFileSync(emptyFilePath, "");
-      const now = Date.now();
-
-      const { saveSessionToDb } = await import("../src/core/storage/historySessions.js");;
-      saveSessionToDb(
-        {
-          id: sessionId,
-          filePath: emptyFilePath,
-          displayName: "RMemory Db Fallback Session",
-          messageCount: 3,
-          lastModified: now,
-          preview: "Preview",
-          workingDirectory: testConfigDir,
-        },
-        [
-          { sessionId, role: "user", content: "rmemory db context previous message", timestamp: now, sequenceOrder: 0 },
-          { sessionId, role: "assistant", content: "rmemory db context matched reply", timestamp: now + 1, sequenceOrder: 1 },
-          { sessionId, role: "user", content: "rmemory db context following message", timestamp: now + 2, sequenceOrder: 2 },
-        ]
-      );
-
-      vi.mocked(configModule.listHistorySessions).mockReturnValue([
-        {
-          id: sessionId,
-          filePath: emptyFilePath,
-          displayName: "RMemory Db Fallback Session",
-          messageCount: 3,
-          lastModified: new Date(now),
-          preview: "Preview",
-        },
-      ] as any);
-
-      const { getRMemoryClient } = await import("../src/core/rmemoryUtil.js");
-      const mockClient = getRMemoryClient();
-      vi.mocked(mockClient.searchConversation).mockResolvedValueOnce({
-        messages: [
-          {
-            role: "assistant",
-            content: "rmemory db context matched reply",
-            timestamp: new Date(now + 1).toISOString(),
-            session_id: sessionId,
-          },
-        ],
-      });
-      // The RMemory client's own conversation fetch must not be the source:
-      // surrounding context below can only come from the SQLite fallback.
-      vi.mocked(mockClient.getConversationMessages).mockResolvedValue([] as any);
-
-      const result = await searchHistory("rmemory db context matched", false, true);
-      expect(result).toContain("[RMEMORY SEMANTIC SEARCH]");
-      expect(result).toContain("RMemory Db Fallback Session");
-      expect(result).toContain("rmemory db context previous message");
-      expect(result).toContain("rmemory db context matched reply");
-      expect(result).toContain("rmemory db context following message");
-    });
-
-    it("should return contextual results (before, matching, after) when full messages are available", async () => {
-      const mockSessions = [
-        {
-          id: "session_context",
-          filePath: "/path/to/session_context.json",
-          displayName: "Context Session",
-          messageCount: 3,
-          lastModified: new Date(),
-          preview: "Preview",
-        },
-      ];
-
-      vi.mocked(configModule.listHistorySessions).mockReturnValue(mockSessions);
-
-      const { getRMemoryClient } = await import("../src/core/rmemoryUtil.js");
-      const mockClient = getRMemoryClient();
-      vi.mocked(mockClient.searchConversation).mockResolvedValueOnce({
-        messages: [
-          {
-            role: "assistant",
-            content: "Matching search query",
-            timestamp: new Date().toISOString(),
-            session_id: "session_context"
-          }
-        ]
-      });
-
-      vi.mocked(mockClient.getConversationMessages).mockResolvedValueOnce([
-        { role: "user", content: "Before message", timestamp: new Date().toISOString() },
-        { role: "assistant", content: "Matching search query", timestamp: new Date().toISOString() },
-        { role: "user", content: "After message", timestamp: new Date().toISOString() },
-      ]);
-
-      const result = await searchHistory("Matching search query", false);
-      expect(result).toContain("Context Session");
-      expect(result).toContain("  [USER] Before message");
-      expect(result).toContain("→ [ASSISTANT] Matching search query");
-      expect(result).toContain("  [USER] After message");
-    });
-
-    it("should sync all unindexed historical files to RMemory", async () => {
-      const mockSessions = [
-        {
-          id: "session_sync1",
-          filePath: path.join(testConfigDir, "session_sync1.json"),
-          displayName: "Sync 1",
-          messageCount: 1,
-          lastModified: new Date(),
-          preview: "Preview",
-        },
-      ];
-
-      vi.mocked(configModule.listHistorySessions).mockReturnValue(mockSessions);
-
-      // Seed SQLite database so syncAllHistoryToRMemory can read the messages
-      configModule.saveSessionToDb(
-        {
-          id: "session_sync1",
-          filePath: path.join(testConfigDir, "session_sync1.json"),
-          displayName: "Sync 1",
-          messageCount: 1,
-          lastModified: Date.now(),
-          preview: "History message to index",
-          workingDirectory: process.cwd(),
-        },
-        [
-          { sessionId: "session_sync1", role: "user", content: "History message to index", timestamp: Date.now(), sequenceOrder: 0 }
-        ]
-      );
-
-      fs.mkdirSync(testConfigDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(testConfigDir, "session_sync1.json"),
-        JSON.stringify([
-          { role: "user", content: "History message to index", timestamp: Date.now() }
-        ])
-      );
-
-      const { getRMemoryClient } = await import("../src/core/rmemoryUtil.js");
-      const mockClient = getRMemoryClient();
-      vi.mocked(mockClient.addConversation).mockClear();
-
-      const { syncAllHistoryToRMemory } = await import("../src/core/historySearch.js");
-      await syncAllHistoryToRMemory();
-
-      expect(mockClient.addConversation).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  describe("searchHistoryTool", () => {
     it("always queries single-mode history instead of a retired multi flag", async () => {
       const mockSessions = [
         {

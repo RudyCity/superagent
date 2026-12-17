@@ -2619,7 +2619,7 @@ pub(crate) fn tool_schemas() -> Value {
         }
     ]);
     if let Some(items) = schemas.as_array_mut() {
-        items.extend(crate::rmemory_tools::remember_tool_schemas());
+        items.extend(crate::remember_tools::remember_tool_schemas());
     }
     schemas
 }

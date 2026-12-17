@@ -8,7 +8,6 @@ import { listToolsTool, describeToolTool } from "../src/core/tools/toolDiscovery
 import { setYoloMode, setFullYoloMode } from "../src/core/permissions.js";
 import type { Tool } from "../src/core/tools/types.js";
 import * as configModule from "../src/core/config.js";
-import * as rmemoryModule from "../src/core/rmemoryUtil.js";
 
 function makeFixtureTool(execute: ReturnType<typeof vi.fn>): Tool {
   return {
@@ -57,7 +56,6 @@ describe.each([
       enableAdvisor: false,
       maxIterations: 5,
     } as any);
-    vi.spyOn(rmemoryModule, "isRmemoryActive").mockResolvedValue(false);
 
     let executions = 0;
     const executeFixture = vi.fn(async ({ value }: { value: string }) => {
@@ -149,7 +147,6 @@ describe("discovery lifecycle across Agent tasks", () => {
       enableAdvisor: false,
       maxIterations,
     } as any);
-    vi.spyOn(rmemoryModule, "isRmemoryActive").mockResolvedValue(false);
 
     const fixture = makeFixtureTool(vi.fn(async () => "inspected"));
     const agent = new Agent(
@@ -302,7 +299,6 @@ describe("discovery does not bypass dangerous-command approval", () => {
       enableAdvisor: false,
       maxIterations: 5,
     } as any);
-    vi.spyOn(rmemoryModule, "isRmemoryActive").mockResolvedValue(false);
     setYoloMode(false);
     setFullYoloMode(false);
 

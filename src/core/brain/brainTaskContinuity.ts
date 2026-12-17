@@ -9,13 +9,13 @@ export function brainTaskContinuity(owner:string,sessionId:string,currentWorkspa
   const results:Array<{sessionId:string;taskId:string;status:string;summary:string;nextStep:string;agentId:string}>=[];
   const sessions=listBrainSessions(owner).slice(0,50);
   let expectedProject:string|undefined;
-  try { expectedProject=verifyBrainProject(owner,sessionId,currentWorkspace).rmemoryProjectId; }
+  try { expectedProject=verifyBrainProject(owner,sessionId,currentWorkspace).projectId; }
   catch { return results; } // Detached/non-project Brain never crosses sessions.
   for(const s of sessions) {
     if(results.length>=maxItems)break;
     try {
       const provenance=verifyBrainProject(owner,s.sessionId,currentWorkspace);
-      if(provenance.rmemoryProjectId!==expectedProject)continue;
+      if(provenance.projectId!==expectedProject)continue;
       const tasks=listBrainTasks(owner,s.sessionId).slice(0,25);
       for(const task of tasks) {
         const checkpoint=task.checkpoints.at(-1);

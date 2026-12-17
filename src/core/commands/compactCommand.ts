@@ -3,7 +3,7 @@ import { SlashCommand, getDefaultModel } from "./types.js";
 import { getContextWindowLimit, getEffectiveMasterModel } from "../config.js";
 import { benchmarkCompaction, hierarchyForCheckpoint, formatCheckpointMemory } from "../context/ContextContinuity.js";
 import { readArchivedToolOutput } from "../context/ToolEvidence.js";
-import { PruningStrategy } from "../context/strategies/PruningStrategy.js";
+import { SummarizationStrategy } from "../context/strategies/SummarizationStrategy.js";
 
 /**
  * Commands are shared by CLI and T-Line:
@@ -37,7 +37,7 @@ export const compactCommand: SlashCommand = {
       const committed = store.getCommittedCheckpoint();
       add(committed
         ? formatCheckpointMemory(committed, 3500) +
-          "\nMemory tiers: working/session checkpoint is local; project candidate decisions require explicit review in RMemory."
+          "\nMemory tiers: working/session checkpoint is local; project candidate decisions require explicit review."
         : "No persisted session checkpoint yet. Use /compact preview for current working context.");
       return;
     }
@@ -71,7 +71,7 @@ export const compactCommand: SlashCommand = {
         "  Session decisions: " + layers.session.decisions.length,
         "  Known files: " + layers.session.files.length,
         "  Verification evidence: " + layers.session.verification.length,
-        "  Project memory: candidates only (requires review before RMemory promotion)",
+        "  Project memory: candidates only (requires review before promotion)",
       ].join("\n"));
       return;
     }
@@ -123,8 +123,9 @@ export const compactCommand: SlashCommand = {
     }
     if (action === "benchmark") {
       if (messages.length < 2) { add("Not enough messages to benchmark.", true); return; }
-      // Non-mutating dry-run: deterministic pruning on cloned source, no LLM.
-      const after = await new PruningStrategy().execute(structuredClone(messages), {
+      // Non-mutating dry-run over a cloned source. Without an LLM model the
+      // summarization strategy uses its deterministic heuristic summary.
+      const after = await new SummarizationStrategy().execute(structuredClone(messages), {
         tokenBudget: Math.max(1000, Math.floor(cm.getAdaptiveThreshold() * 0.5)),
         preserveRecent: 8,
       });

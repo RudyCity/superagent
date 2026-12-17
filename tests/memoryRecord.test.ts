@@ -14,7 +14,7 @@ describe("versioned persistent memory record metadata", () => {
       projectId: "p_project_a",
       sessionId: "session-123",
       taskId: "task-456",
-      source: "rmemory_save",
+      source: "remember_add",
       agentTier: "superagent",
       now: "2026-10-18T10:00:00.000Z",
       evidence: [{ id: "test-run-9", kind: "test", reference: "tests/build.test.ts", status: "passed" }],
@@ -33,7 +33,7 @@ describe("versioned persistent memory record metadata", () => {
       updatedAt: "2026-10-18T10:00:00.000Z",
       validationStatus: "unverified",
       provenance: {
-        source: "rmemory_save",
+        source: "remember_add",
         agentTier: "superagent",
         sessionId: "session-123",
         taskId: "task-456",
@@ -63,14 +63,14 @@ describe("versioned persistent memory record metadata", () => {
       memoryId: "decision-1",
       scope: "project",
       projectId: "p_project_a",
-      source: "rmemory_save",
+      source: "remember_add",
       now: "2026-10-01T00:00:00.000Z",
     });
     const updated = createMemoryRecordMetadata({
       memoryId: "decision-1",
       scope: "project",
       projectId: "p_project_a",
-      source: "rmemory_save",
+      source: "remember_add",
       existingMetadata: original,
       now: "2026-10-18T10:00:00.000Z",
     });

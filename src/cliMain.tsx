@@ -381,10 +381,6 @@ export async function runCli() {
     ensureUvInstalled().catch(() => {});
     ensurePythonInstalled().catch(() => {});
 
-    // Auto-setup RMemory Gateway if enabled
-    const { runRmemorySetup } = await import("./core/rmemorySetup.js");
-    runRmemorySetup().catch(() => {});
-
     // Initialize MCP Servers in background
     const { initMcpServers } = await import("./core/mcp/McpManager.js");
     initMcpServers().catch((err) => {

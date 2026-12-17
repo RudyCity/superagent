@@ -607,6 +607,6 @@ fn run_mcp_owner(cli: &Cli, config_dir: &PathBuf, argv: &[String]) -> i32 {
 
 fn main() {
     let code = run();
-    sa_core::rmemory_tools::shutdown_remember_runtime();
+    sa_core::remember_tools::shutdown_remember_runtime();
     std::process::exit(code);
 }

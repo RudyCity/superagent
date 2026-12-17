@@ -34,7 +34,6 @@ export interface TimeContextInput extends TimeContextPosition {
  * as turns would inflate the turn number the model is told about.
  */
 const SYNTHETIC_USER_PREFIXES = [
-  "[RMemory Agent Memory Context]:",
   "[System Conversation Summary]:",
 ];
 

@@ -166,19 +166,6 @@ describe("ContextManager", () => {
     expect(events).toContain("complete");
   });
 
-  it("should manage pinned messages", () => {
-    const manager = new ContextManager({
-      model: "claude-3-5-sonnet-20241022",
-      contextWindowLimit: 200000,
-    });
-
-    manager.addPinnedMessage("msg-1");
-    expect(manager.getPinnedMessages().has("msg-1")).toBe(true);
-
-    manager.removePinnedMessage("msg-1");
-    expect(manager.getPinnedMessages().has("msg-1")).toBe(false);
-  });
-
   it("should update model and clear cache", () => {
     const manager = new ContextManager({
       model: "claude-3-5-sonnet-20241022",
@@ -187,37 +174,6 @@ describe("ContextManager", () => {
 
     manager.setModel("gpt-4o");
     expect(manager.getTokenTracker().getModel()).toBe("gpt-4o");
-  });
-
-  it("should recover from compaction failure", async () => {
-    const manager = new ContextManager({
-      model: "claude-3-5-sonnet-20241022",
-      contextWindowLimit: 200000,
-    });
-
-    // Create a failing strategy
-    const failingStrategy = {
-      name: "failing",
-      canHandle: () => true,
-      execute: async () => {
-        throw new Error("Intentional failure");
-      },
-      estimateCost: () => ({ tokens: 0, time: 0, apiCalls: 0 }),
-    };
-
-    const messages: Message[] = [];
-    for (let i = 0; i < 30; i++) {
-      messages.push({
-        role: "user",
-        content: `Message ${i}`,
-        timestamp: Date.now() + i,
-      });
-    }
-
-    // Should fall back to recovery (pruning)
-    const result = await manager.compact(messages, failingStrategy as any);
-    expect(result.messages.length).toBeGreaterThan(0);
-    expect(result.metadata.strategy).toBeDefined();
   });
 
   it("should handle long conversation (1000+ messages)", async () => {
@@ -259,12 +215,6 @@ describe("ContextManager", () => {
 
     // Pass 1 compaction
     const result1 = await manager.compact(messages);
-    manager.autoPinKeyMessages(result1.messages);
-
-    // Verify summary message is not in pinnedMessages map
-    for (const pinned of manager.getPinnedMessagesFull().values()) {
-      expect(pinned.content).not.toContain("[System Conversation Summary]");
-    }
 
     // Add more messages and perform Pass 2 compaction
     const messages2 = [...result1.messages];
@@ -339,43 +289,11 @@ describe("SummarizationStrategy fallback metadata", () => {
 
     const result = await strategy.execute(messages, {
       tokenBudget: 500,
-      pinnedMessageIds: new Set(),
-    } as any);
+    });
 
     expect(result.metadata.usedFallback).toBe(true);
     expect(result.metadata.usedLLM).toBe(false);
     expect(result.metadata.strategy).toBe("summarization");
-  });
-});
-
-describe("PinningStrategy fallback metadata", () => {
-  it("flags usedFallback=true and usedLLM=false when no LLM model is configured", async () => {
-    const { PinningStrategy } = await import(
-      "../src/core/context/strategies/PinningStrategy.js"
-    );
-    const strategy = new PinningStrategy({ /* no model */ });
-
-    const messages: Message[] = [];
-    for (let i = 0; i < 20; i++) {
-      messages.push({
-        role: i % 2 === 0 ? "user" : "assistant",
-        content: "Z".repeat(150),
-        timestamp: Date.now() + i * 10,
-      });
-    }
-
-    const pinnedIds = new Set<string>();
-    pinnedIds.add(`user:${messages[0].timestamp}:${messages[0].content.slice(0, 64)}`);
-
-    const result = await strategy.execute(messages, {
-      tokenBudget: 500,
-      pinnedMessageIds: pinnedIds,
-      preserveRecent: 5,
-    } as any);
-
-    expect(result.metadata.usedFallback).toBe(true);
-    expect(result.metadata.usedLLM).toBe(false);
-    expect(result.metadata.strategy).toBe("pinning");
   });
 });
 

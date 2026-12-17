@@ -459,15 +459,7 @@ export class MessageBuilder {
       const m = messages[index];
       if (m.role === "system") {
         const rawContent = contentToString(m.content);
-        if (rawContent.startsWith("[RMemory Agent Memory Context]:")) {
-          coreMessages.push({
-            role: "system",
-            content: rawContent,
-            experimental_providerMetadata: {
-              anthropic: { cacheControl: { type: "ephemeral" } },
-            },
-          });
-        } else if (isRuntimeNotice(rawContent) && retainedNotices.has(index)) {
+        if (isRuntimeNotice(rawContent) && retainedNotices.has(index)) {
           coreMessages.push({
             role: "user",
             content: `[SYSTEM NOTICE]\n${rawContent.trim()}`,

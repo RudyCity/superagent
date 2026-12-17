@@ -16,7 +16,7 @@ delete process.env.SUPERAGENT_SESSION_PATH;
 // Keep optional ML/model dependencies deterministic in unit tests. Real model
 // downloads and ONNX initialization belong in explicit integration tests.
 vi.mock("@huggingface/transformers", () => ({
-  // Offline transformer fixture for RMemory and translation tests.
+  // Offline transformer fixture for translation tests.
   env: { allowRemoteModels: false, useBrowserCache: false, logLevel: "error", backends: { onnx: { logLevel: "error" } } },
   pipeline: vi.fn(async (task: string, model = "") => async (input: string | string[]) => {
     if (task === "translation") return [{ translation_text: String(input) }];

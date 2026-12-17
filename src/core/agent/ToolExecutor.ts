@@ -40,7 +40,7 @@ const PARALLEL_READ_ONLY_TOOL_NAMES = new Set([
   "glob", "grep", "ripgrep_search", "list_directory", "list_dir", "find_files",
   "git_status", "git_diff", "get_git_diff",
   "inspect_port", "find_process", "get_remote_service_status",
-  "list_tools", "describe_tool", "read_shared_memory", "rmemory_search",
+  "list_tools", "describe_tool", "read_shared_memory",
   "search_history", "inspect_session", "query_history",
 ]);
 /**

@@ -13,7 +13,7 @@ describe.skipIf(process.platform!=="win32")("CI backend asset producer and relea
     const stage=path.join(root,"standalone"),outputDir=path.join(root,"artifacts"),configDir=path.join(root,"config");
     const tag="v1.14.88-rc.17",sourceCommit="b".repeat(40);
     try{
-      for(const d of ["dist","src","node_modules/ink","node_modules/r-memory","node_modules/sharp"])
+      for(const d of ["dist","src","node_modules/ink","node_modules/sharp"])
         fs.mkdirSync(path.join(stage,d),{recursive:true});
       fs.writeFileSync(path.join(stage,"src/cli.ts"),"export default 42;");
       fs.writeFileSync(path.join(stage,"dist/cli.js"),"export default 42;");
@@ -63,7 +63,7 @@ describe.skipIf(process.platform!=="win32")("CI backend asset producer and relea
       fs.copyFileSync(path.join(source,"package.json"),path.join(stage,"package.json"));
       fs.copyFileSync(path.join(source,"package.json"),path.join(stage,"bun.lock"));
       fs.writeFileSync(path.join(stage,".superagent-generated-standalone"),"fixture");
-      for(const d of ["ink","r-memory","sharp"]){
+      for(const d of ["ink","sharp"]){
         fs.mkdirSync(path.join(stage,"node_modules",d),{recursive:true});
       }
       fs.writeFileSync(path.join(stage,"node_modules","ink","seed.bin"),crypto.randomBytes(3500));

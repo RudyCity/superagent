@@ -254,7 +254,7 @@ export const knowledgeCommand: SlashCommand = {
   }
 };
 
-/** Helper: format timestamp to relative time (same as pinCommand) */
+/** Helper: format timestamp to relative time. */
 function timeAgo(ts: number): string {
   const diff = Date.now() - ts;
   const sec = Math.floor(diff / 1000);
@@ -668,5 +668,4 @@ registry.register(knowledgeCommand);
 registry.register(historyCommand);
 registry.register(sessionSlashCommand);
 registry.register(peerCommand);
-
 

@@ -21,7 +21,7 @@ describe.skipIf(process.platform!=="win32")("Official GitHub backend staged rele
     const base=fs.mkdtempSync(path.join(os.tmpdir(),"mcp-github-integration-"));
     const src=path.join(base,"src-bundle"),config=path.join(base,"config");
     try{
-      for(const folder of ["src","dist","node_modules/ink","node_modules/r-memory","node_modules/sharp"])
+      for(const folder of ["src","dist","node_modules/ink","node_modules/sharp"])
         fs.mkdirSync(path.join(src,folder),{recursive:true});
       fs.writeFileSync(path.join(src,"package.json"),JSON.stringify({name:"superagent",version}));
       fs.writeFileSync(path.join(src,"bun.lock"),"fixture");

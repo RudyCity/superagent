@@ -15,7 +15,7 @@ use crate::host::{
     ToolCallAccum, TurnRequest,
 };
 use crate::pdf_tools::{resolve_bundled_script, resolve_bundled_script_dir};
-use crate::rmemory_tools::rm_arg_string;
+use crate::remember_tools::rm_arg_string;
 use crate::service_tools::{svc_http_get, svc_now_ms};
 use crate::studio_tools::stu_normalize_path;
 use crate::team_tools::team_arg_string;

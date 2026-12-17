@@ -7,7 +7,6 @@ import {
   ensureUvInstalled,
   ensurePythonInstalled,
   ensureOfficeCliInstalled,
-  ensureRmemoryInstalled,
   isPaddleOcrAvailable,
   ensurePaddleOcrInstalled,
   isRgInstalledLocally,
@@ -21,12 +20,9 @@ import {
   isPythonInstalled,
   isOfficeCliInstalledLocally,
   isOfficeCliInstalledGlobally,
-  isRmemoryInstalled,
   isTunnelClientAvailable,
   ensureTunnelClientInstalled,
 } from "../core/androidSetup.js";
-import { checkLocalModelDownloadStatus, preloadLocalEmbeddingModel, getActiveRMemoryEmbeddingInfo } from "../core/rmemoryUtil.js";
-import { runRmemorySetup } from "../core/rmemorySetup.js";
 import { getSettings } from "../core/config/jsonConfig.js";
 import { registerProgressCallback } from "../core/tools/state.js";
 import { checkNativeDependencies } from "../core/runtime/nativeDependencies.js";
@@ -92,19 +88,11 @@ export function StartupChecker({ onComplete }: StartupCheckerProps) {
     initialTasks.python = { id: "python", name: "Python Environment", status: "pending" };
     initialTasks.paddleOcr = { id: "paddleOcr", name: "PaddleOCR Engine", status: "pending" };
     initialTasks.officeCli = { id: "officeCli", name: "Office CLI", status: "pending" };
-    initialTasks.rmemory = { id: "rmemory", name: "RMemory Package", status: "pending" };
     initialTasks.mcpServers = { id: "mcpServers", name: "MCP Servers", status: "pending" };
     initialTasks.tunnelClient = { id: "tunnelClient", name: "OpenAI Tunnel Client", status: "pending" };
 
     if (settings.classifierEnabled !== false) {
       initialTasks.classifierModel = { id: "classifierModel", name: "Classifier Model", status: "pending" };
-    }
-
-    if (settings.enableRmemory === true) {
-      initialTasks.rmemoryGateway = { id: "rmemoryGateway", name: "RMemory Gateway", status: "pending" };
-      if (settings.rmemoryEmbeddingProvider === "local" || !settings.rmemoryEmbeddingProvider) {
-        initialTasks.embeddingModel = { id: "embeddingModel", name: "Embedding Model", status: "pending" };
-      }
     }
 
     setTasks(initialTasks);
@@ -162,7 +150,7 @@ export function StartupChecker({ onComplete }: StartupCheckerProps) {
       registerProgressCallback((event) => {
         if (event.type === "model_download") {
           anyDownloadOccurred = true;
-          const taskId = event.modelName === "classifier" ? "classifierModel" : "embeddingModel";
+          const taskId = "classifierModel";
           if (event.status === "downloading") {
             updateTask(taskId, { status: "downloading", progress: 0 });
           } else if (event.status === "progress") {
@@ -323,27 +311,6 @@ export function StartupChecker({ onComplete }: StartupCheckerProps) {
         }
       };
 
-      // 9. RMemory Package
-      const checkRmemory = async () => {
-        updateTask("rmemory", { status: "checking" });
-        const hasRmemory = await isRmemoryInstalled();
-        if (hasRmemory) {
-          updateTask("rmemory", { status: "ready" });
-        } else {
-          updateTask("rmemory", { status: "downloading", progress: 0 });
-          await withTimeout(ensureRmemoryInstalled((downloaded, total, stage) => {
-            if (stage === "downloading") {
-              const progress = total > 0 ? (downloaded / total) * 100 : 0;
-              updateTask("rmemory", { status: "downloading", progress, downloadedBytes: downloaded, totalBytes: total });
-            } else if (stage === "extracting") {
-              updateTask("rmemory", { status: "extracting" });
-            } else if (stage === "done") {
-              updateTask("rmemory", { status: "ready" });
-            }
-          }), 25000, "rmemory").catch(() => updateTask("rmemory", { status: "failed" }));
-        }
-      };
-
       // 10. MCP Servers
       const checkMcp = async () => {
         updateTask("mcpServers", { status: "checking" });
@@ -386,37 +353,6 @@ export function StartupChecker({ onComplete }: StartupCheckerProps) {
         updateTask("classifierModel", { status: "ready" });
       };
 
-      // 13. Embedding Model and RMemory Setup
-      const checkRmemoryServices = async () => {
-        if (settings.enableRmemory !== true) return;
-        updateTask("rmemoryGateway", { status: "checking" });
-        try {
-          await runRmemorySetup();
-          updateTask("rmemoryGateway", { status: "ready" });
-        } catch {
-          updateTask("rmemoryGateway", { status: "failed" });
-        }
-
-        if (settings.rmemoryEmbeddingProvider === "local" || !settings.rmemoryEmbeddingProvider) {
-          // Download the local embedding model up front (progress arrives via the
-          // registered model_download callback) so the first memory call never
-          // stalls on a cold download. Already-cached models skip the download.
-          const info = getActiveRMemoryEmbeddingInfo();
-          const status = checkLocalModelDownloadStatus(info.modelName);
-          if (status.includes("DOWNLOADED") || status.includes("LOADED")) {
-            updateTask("embeddingModel", { status: "ready" });
-          } else {
-            updateTask("embeddingModel", { status: "downloading", progress: 0 });
-            try {
-              await preloadLocalEmbeddingModel();
-              updateTask("embeddingModel", { status: "ready", progress: 100 });
-            } catch {
-              updateTask("embeddingModel", { status: "failed" });
-            }
-          }
-        }
-      };
-
       // Execute all checks in parallel!
       await Promise.allSettled([
         checkFfmpeg(),
@@ -427,11 +363,9 @@ export function StartupChecker({ onComplete }: StartupCheckerProps) {
         checkPython(),
         checkPaddleOcr(),
         checkOfficeCli(),
-        checkRmemory(),
         checkMcp(),
         checkTunnelClient(),
         checkClassifier(),
-        checkRmemoryServices(),
       ]);
 
       // Clean up global progress callback

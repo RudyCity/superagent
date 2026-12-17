@@ -8,7 +8,6 @@ import {
   superagentToolset,
   subagentToolsets,
 } from "../src/core/tools/toolsets.js";
-import * as rmemoryUtilModule from "../src/core/rmemoryUtil.js";
 import { PRE_EXPOSED_TOOL_NAMES } from "../src/core/tools/toolDiscoveryState.js";
 
 const tempHome = path.join(process.cwd(), "tests", "temp-home-tier-toolset");
@@ -70,13 +69,6 @@ describe("Agent - Tier-Specific Default Toolset Resolution", () => {
     if (fs.existsSync(tempHome)) fs.rmSync(tempHome, { recursive: true, force: true });
     vi.restoreAllMocks();
     vi.clearAllMocks();
-    vi.spyOn(rmemoryUtilModule, "getRMemoryClient").mockReturnValue({
-      searchAtomic: vi.fn().mockResolvedValue({ items: [] }),
-      readCore: vi.fn().mockResolvedValue(null),
-      listScenarios: vi.fn().mockResolvedValue({ entries: [] }),
-    } as any);
-    vi.spyOn(rmemoryUtilModule, "getRMemorySessionKey").mockReturnValue("test-sess");
-    vi.spyOn(rmemoryUtilModule, "isRmemoryActive").mockResolvedValue(true);
     vi.spyOn(configModule, "getConfig").mockReturnValue({
       provider: "openai",
       model: "gpt-4",

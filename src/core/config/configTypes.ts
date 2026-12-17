@@ -66,14 +66,6 @@ export interface SystemSettings {
   modeRouterModelTier?: string;
   /** Custom keyword overrides per request category */
   classifierKeywords?: Record<string, string[]>;
-  rmemoryGatewayUrl?: string;
-  rmemoryGatewayApiKey?: string;
-  rmemoryServiceId?: string;
-  enableRmemory?: boolean;
-  rmemoryPollIntervalMs?: number;
-  rmemoryEmbeddingProvider?: "local" | "openai";
-  rmemoryEmbeddingModel?: string;
-  rmemoryEmbeddingDimensions?: number;
   maxProcsVisible?: number;
   /** Subagent rows shown above the input at once (default 3, clamped 1-10). */
   maxSubagentsVisible?: number;

@@ -58,7 +58,7 @@ export function activeUserRequest(messages: Message[]): string {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
     const text = contentToString(m.content).trim();
-    if (m.role === "user" && text && !isCompactionSummaryText(text) && !text.startsWith("[RMemory Agent Memory Context]")) return text;
+    if (m.role === "user" && text && !isCompactionSummaryText(text)) return text;
   }
   return "";
 }
@@ -323,7 +323,7 @@ export function hierarchyForCheckpoint(checkpoint: ContextCheckpoint) {
   return {
     working: { goal: checkpoint.goal, pending: checkpoint.pending, blockers: checkpoint.blockers },
     session: { decisions: checkpoint.decisions, completed: checkpoint.completed, files: checkpoint.files, verification: checkpoint.verification },
-    project: { candidateDecisions: checkpoint.decisions, persistence: "Review before promoting to project/RMemory" },
+    project: { candidateDecisions: checkpoint.decisions, persistence: "Review before promoting to project memory" },
   };
 }
 

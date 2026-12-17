@@ -17,8 +17,8 @@ import type { SharedMemoryEntry } from "../tools/sharedMemoryTools.js";
  * - `team` entries are visible only to members of the bound team
  *   (`activeTeamId` match) — this is the one scope subagents may write.
  * - Legacy project entries without a usable `projectPath` are invisible
- *   everywhere until explicitly migrated with a scope (the RMemory legacy
- *   mapping flow), never silently promoted to global.
+ *   everywhere until explicitly migrated with a scope (the legacy mapping
+ *   flow), never silently promoted to global.
  */
 export function isSharedMemoryEntryVisible(
   entry: Pick<SharedMemoryEntry, "scope" | "projectPath" | "teamId"> | null | undefined,

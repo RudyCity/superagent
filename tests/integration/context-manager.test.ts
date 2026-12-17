@@ -2,11 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { ContextManager } from "../../src/core/context/ContextManager.js";
 import { Conversation, Message } from "../../src/core/conversation.js";
 import { CompactionHistory } from "../../src/core/context/CompactionHistory.js";
-import {
-  SummarizationStrategy,
-  PruningStrategy,
-  PinningStrategy,
-} from "../../src/core/context/index.js";
+import { SummarizationStrategy } from "../../src/core/context/index.js";
 
 describe("ContextManager Integration", () => {
   beforeEach(() => {
@@ -151,31 +147,6 @@ describe("ContextManager Integration", () => {
     expect(conv.getMessages().length).toBe(2);
   });
 
-  it("should select pinning strategy when pinned messages exist", async () => {
-    const manager = new ContextManager({
-      model: "claude-3-5-sonnet-20241022",
-      contextWindowLimit: 10000,
-    });
-
-    const messages: Message[] = [];
-    for (let i = 0; i < 50; i++) {
-      messages.push({
-        role: "user",
-        content: `Message ${i}: ` + "C".repeat(300),
-        timestamp: 1000 + i,
-      });
-    }
-
-    // Pin the first message
-    const firstMsgId = `user:1000:Message 0: ` + "C".repeat(300);
-    manager.addPinnedMessage(firstMsgId.substring(0, 50));
-
-    const result = await manager.compact(messages);
-    // Should use pinning or summarization strategy
-    expect(result.metadata.strategy).toBeDefined();
-    expect(result.messages.length).toBeLessThan(messages.length);
-  });
-
   it("should track tokens saved across compaction history", async () => {
     const manager = new ContextManager({
       model: "claude-3-5-sonnet-20241022",
@@ -316,12 +287,8 @@ describe("ContextManager Integration", () => {
     expect(successful.value.messages.length).toBeGreaterThan(0);
   });
 
-  it("should work with all three strategies", async () => {
-    const strategies = [
-      new SummarizationStrategy(),
-      new PruningStrategy(),
-      new PinningStrategy(),
-    ];
+  it("should work with summarization strategy", async () => {
+    const strategies = [new SummarizationStrategy()];
 
     for (const strategy of strategies) {
       const manager = new ContextManager({
@@ -341,7 +308,6 @@ describe("ContextManager Integration", () => {
       const context = {
         messages,
         tokenBudget: 1000,
-        hasPinnedMessages: false,
       };
 
       if (strategy.canHandle(context)) {

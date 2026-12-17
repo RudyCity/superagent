@@ -10,7 +10,6 @@ export interface SystemCheckCache {
   python?: boolean;
   paddleOcr?: boolean;
   officeCli?: boolean;
-  rmemory?: boolean;
   bun?: boolean;
   node?: boolean;
   git?: boolean;

@@ -779,34 +779,6 @@ export function getDashboardSuggestions(originalQuery: string, cursorPosition: n
       return filterSuggestions(possibilities, query);
     }
 
-    if (mainCommand === "/memory") {
-      const possibilities = [
-        "/memory status",
-        "/memory sync",
-        "/memory search",
-        "/memory add",
-        "/memory delete",
-        "/memory list-scenes",
-        "/memory read-scene",
-        "/memory read-persona",
-        "/memory help"
-      ];
-      return filterSuggestions(possibilities, query);
-    }
-
-    if (mainCommand === "/setting-rmemory") {
-      const possibilities = [
-        "/setting-rmemory on",
-        "/setting-rmemory off",
-        "/setting-rmemory provider",
-        "/setting-rmemory provider local",
-        "/setting-rmemory provider openai",
-        "/setting-rmemory model",
-        "/setting-rmemory dimensions"
-      ];
-      return filterSuggestions(possibilities, query);
-    }
-
     if (mainCommand === "/telegram") {
       return filterSuggestions(TELEGRAM_SUGGESTIONS, query);
     }

@@ -33,17 +33,3 @@ describe("Subagent read-only toolsets do not include shell", () => {
     expect(names.has("bash")).toBe(false);
   });
 });
-
-describe("Memory review tools stay out of subagent toolsets", () => {
-  it("registers memory review tools for the single-agent toolset, never subagents", async () => {
-    const { superagentToolset, subagentToolsets } = await import("../src/core/tools/toolsets.js");
-    const protectedMemoryTools = ["rmemory_revise", "rmemory_review", "rmemory_retention_review", "rmemory_task_summary"];
-    const superagent = new Set(superagentToolset.map(tool => tool.name));
-    for (const name of protectedMemoryTools) {
-      expect(superagent.has(name), `Single-agent toolset should include ${name}`).toBe(true);
-      for (const [tier, tools] of Object.entries(subagentToolsets)) {
-        expect(tools.some(tool => tool.name === name), `${tier} must not include ${name}`).toBe(false);
-      }
-    }
-  });
-});

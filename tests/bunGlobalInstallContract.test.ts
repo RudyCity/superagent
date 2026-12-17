@@ -6,11 +6,6 @@ const manifest = JSON.parse(readFileSync(new URL("package.json", source), "utf8"
 const lockText = readFileSync(new URL("bun.lock", source), "utf8");
 
 describe("SuperAgent Bun global-install SQLite dependency contract", () => {
-  it("pins r-memory with the Bun-native SQLite packaging fix", () => {
-    expect(manifest.dependencies["r-memory"]).toContain("v3.3.0");
-    expect(lockText).toContain(manifest.dependencies["r-memory"]);
-    expect(lockText).toContain('"optionalPeers": ["better-sqlite3"]');
-  });
   it("does not resolve better-sqlite3 as a mandatory package", () => {
     expect(manifest.dependencies).not.toHaveProperty("better-sqlite3");
     expect(lockText).not.toContain('"better-sqlite3": ["better-sqlite3@');

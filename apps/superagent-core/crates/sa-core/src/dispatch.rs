@@ -16,7 +16,7 @@ use crate::studio_tools::{
     stu_normalize_path,
 };
 pub(crate) use crate::service_tools::{svc_int_of, svc_now_ms};
-pub(crate) use crate::rmemory_tools::rm_arg_string;
+pub(crate) use crate::remember_tools::rm_arg_string;
 pub(crate) use crate::selfdev_tools::{
     selfdev_config, selfdev_event_get, skill_to_kebab, SelfDevCfg, SELFDEV_EVENTS_SCHEMA,
 };
@@ -135,7 +135,7 @@ use crate::pdf_tools::{
     resolve_bundled_script,
     resolve_bundled_script_dir, strip_extended_prefix, PdfFail,
 };
-use crate::rmemory_tools::execute_remember_tool;
+use crate::remember_tools::execute_remember_tool;
 pub(crate) use crate::team_tools::{
     team_arg_i64, team_arg_string, team_arg_string_array, team_coordination_enabled, team_loose_value,
 };

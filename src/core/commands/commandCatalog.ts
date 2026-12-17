@@ -168,7 +168,6 @@ export const BRAIN_SUGGESTION_DESCRIPTIONS: Record<string,string> = {
   "/brain clean": "Prepare a guarded scratch cleanup challenge; no immediate deletion.",
   "/brain clean.confirm": "Confirm an existing cleanup challenge explicitly.",
   "/brain promote": "Promote one verified output artifact from a delegation.",
-  "/brain remember": "Explicitly save a verified artifact candidate to project RMemory.",
 };
 
 export const MCP_USE_SUGGESTIONS = [

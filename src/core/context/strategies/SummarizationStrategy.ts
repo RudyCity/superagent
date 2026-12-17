@@ -31,7 +31,7 @@ export class SummarizationStrategy implements CompactionStrategy {
   }
 
   canHandle(context: CompactionContext): boolean {
-    return context.messages.length > 10;
+    return true;
   }
 
   async execute(

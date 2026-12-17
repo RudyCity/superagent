@@ -162,7 +162,7 @@ function sanitizeEvidence(evidence: unknown): MemoryEvidenceReference[] | undefi
 
 /**
  * Creates the canonical v1 metadata envelope for a persistent atomic memory.
- * The physical RMemory key remains the storage ID; memoryId records the stable
+ * The physical storage key remains the storage ID; memoryId records the stable
  * logical identity so exported records keep their identity across migrations.
  */
 export function createMemoryRecordMetadata(

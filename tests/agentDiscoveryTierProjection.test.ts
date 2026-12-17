@@ -4,7 +4,6 @@ import path from "path";
 import fs from "fs";
 import { Agent } from "../src/core/agent.js";
 import * as configModule from "../src/core/config.js";
-import * as rmemoryUtilModule from "../src/core/rmemoryUtil.js";
 import {
   superagentToolset,
   subagentToolsets,
@@ -19,9 +18,6 @@ describe("Agent tier tool visibility with progressive discovery", () => {
     fs.rmSync(tempHome, { recursive: true, force: true });
     vi.restoreAllMocks();
     vi.spyOn(os, "homedir").mockReturnValue(tempHome);
-    vi.spyOn(rmemoryUtilModule, "getRMemoryClient").mockReturnValue({} as any);
-    vi.spyOn(rmemoryUtilModule, "getRMemorySessionKey").mockReturnValue("test-session");
-    vi.spyOn(rmemoryUtilModule, "isRmemoryActive").mockResolvedValue(true);
     vi.spyOn(configModule, "getConfig").mockReturnValue({
       provider: "openai",
       model: "gpt-4",

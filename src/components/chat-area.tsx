@@ -1406,7 +1406,6 @@ export function computeWrappedLines({
 export interface ChatAreaProps {
   showBanner: boolean;
   classifierStatus?: "offline" | "loading" | "online";
-  embeddingStatus?: "offline" | "loading" | "online";
   workspacePath?: string;
   primaryWorkspacePath?: string;
   sessionId?: string;
@@ -1449,7 +1448,6 @@ export const ChatArea = memo(function ChatArea(props: ChatAreaProps) {
   const {
     showBanner,
     classifierStatus,
-    embeddingStatus,
     workspacePath,
     primaryWorkspacePath,
     sessionId,
@@ -1630,7 +1628,7 @@ export const ChatArea = memo(function ChatArea(props: ChatAreaProps) {
 
   return (
     <>
-      {showBanner && <Banner classifierStatus={classifierStatus} embeddingStatus={embeddingStatus} workspacePath={workspacePath} />}
+          {showBanner && <Banner classifierStatus={classifierStatus} workspacePath={workspacePath} />}
 
       {/* Messages Header */}
       <Box flexDirection="row" justifyContent="space-between" paddingX={1} marginBottom={0}>

@@ -21,25 +21,21 @@ function isGitRepo(): boolean {
 
 export interface BannerProps {
   classifierStatus?: "offline" | "loading" | "online";
-  embeddingStatus?: "offline" | "loading" | "online";
   workspacePath?: string;
 }
 
-export function Banner({ classifierStatus, embeddingStatus, workspacePath }: BannerProps = {}) {
+export function Banner({ classifierStatus, workspacePath }: BannerProps = {}) {
   const hasGit = isGitRepo();
 
-  let rmemoryActive = false;
   let configClassifierActive = false;
   try {
     const settings = getSettings();
-    rmemoryActive = !!settings.enableRmemory;
     configClassifierActive = settings.classifierEnabled !== false;
   } catch {
     // Ignore config read failures
   }
 
   const cStatus = classifierStatus || (configClassifierActive ? "online" : "offline");
-  const eStatus = embeddingStatus || (rmemoryActive ? "online" : "offline");
 
   return (
     <Box flexDirection="column" paddingX={1} marginY={1}>
@@ -75,4 +71,3 @@ export function Banner({ classifierStatus, embeddingStatus, workspacePath }: Ban
     </Box>
   );
 }
-

@@ -12,8 +12,8 @@ const DEFAULT_HEADLESS_ALLOWED_TOOLS = [
   "read", "read_file", "view_file", "view", "glob", "grep", "ripgrep_search",
   "list_directory", "list_dir", "find_files", "git_status", "git_diff", "get_git_diff",
   "inspect_port", "find_process", "get_remote_service_status", "list_tools", "describe_tool",
-  "read_shared_memory", "rmemory_status", "rmemory_search", "search_history", "inspect_session", "query_history",
-  "rmemory_conversation_search", "rmemory_read_cos", "list_skills", "get_skill", "get_tools", "describe_tools",
+  "read_shared_memory", "search_history", "inspect_session", "query_history",
+  "list_skills", "get_skill", "get_tools", "describe_tools",
 ];
 
 const DEFAULT_DAEMON_JOB_TIMEOUT_MS = 5 * 60 * 1000;
@@ -683,17 +683,9 @@ export class DaemonScheduler {
       const workPromise = job.kind === "reminder"
         ? Promise.resolve(job.prompt)
         : job.kind === "system-memory-retention-sweep"
-        ? Promise.all([
-            import("../memoryRetentionSweep.js").then(({ runMemoryRetentionSweep }) =>
-              runMemoryRetentionSweep({ projectPath: job.workspace, apply: true })),
-            // The rmemory sweep only marks vectors expired; it never reclaims
-            // history.db space. Report what an aged-session prune would remove
-            // (dry run) so the sweep stays non-destructive by contract. Actual
-            // deletion requires the explicit `superagent memory prune` command.
-            import("../storage/historySessions.js").then(({ pruneExpiredSessions }) =>
-              pruneExpiredSessions(90, true)),
-          ]).then(([memoryResult, historyResult]) =>
-            JSON.stringify({ memory: memoryResult, history: historyResult }))
+        ? import("../storage/historySessions.js").then(({ pruneExpiredSessions }) =>
+            pruneExpiredSessions(90, true),
+          ).then(historyResult => JSON.stringify({ history: historyResult }))
         : this.agentRunner
           ? this.agentRunner(executionPrompt, job.workspace, job.mode, abortController.signal)
           : this.defaultHeadlessRunner({ ...job, prompt: executionPrompt }, abortController.signal, daemonSessionId);
@@ -811,20 +803,6 @@ export class DaemonScheduler {
         this.log("Could not persist version-bound skill execution metrics; task result is unchanged.");
       }
 
-      if (job.lastStatus === "error" || job.lastStatus === "timed_out") {
-        try {
-          const { bridgeRepeatedSkillFailures } = await import("../skills/skillLearningBridge.js");
-          const bridge = await bridgeRepeatedSkillFailures({
-            jobId: job.id, workspacePath: job.workspace,
-            pinnedSkillVersion: job.pinnedSkillVersion,
-          });
-          if (bridge.status === "created") {
-            this.log("Created quarantined skill regression advisory for owner review; run IDs are kept in memory evidence.");
-          }
-        } catch {
-          this.log("Could not persist quarantined skill learning advisory; task outcome remains unchanged.");
-        }
-      }
     }
     if (job.lastStatus === "success") return { success: true, output };
     return { success: false, error: error || job.lastError || "Daemon job failed." };

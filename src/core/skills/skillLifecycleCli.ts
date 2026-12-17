@@ -172,19 +172,6 @@ export async function handleSkillLifecycleCommand(args: string[]): Promise<boole
         workspace,
       });
       console.log("Recorded " + sentiment + " feedback for " + ref.name + "@" + ref.version + ". Feedback does not change evaluation or activation state.");
-      if (sentiment === "negative" && feedbackId) {
-        try {
-          const { bridgeNegativeSkillFeedback } = await import("./skillLearningBridge.js");
-          const advisory = await bridgeNegativeSkillFeedback({
-            skillName: ref.name, skillVersion: ref.version, workspacePath: workspace, feedbackId,
-          });
-          if (advisory.status === "created") {
-            console.log("Created a quarantined, owner-review-only RMemory advisory linked to feedback ID " + feedbackId + ".");
-          }
-        } catch {
-          console.log("RMemory learning advisory unavailable; feedback remains recorded in versioned metrics.");
-        }
-      }
       return true;
     }
     if (action === "revise") {

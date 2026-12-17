@@ -3,7 +3,7 @@
  * Usage: bun scripts/bench-compaction.ts [--json]
  */
 import { performance } from "node:perf_hooks";
-import { PruningStrategy } from "../src/core/context/strategies/PruningStrategy.js";
+import { SummarizationStrategy } from "../src/core/context/strategies/SummarizationStrategy.js";
 import { benchmarkCompaction } from "../src/core/context/ContextContinuity.js";
 import type { Message } from "../src/core/conversation.js";
 
@@ -31,7 +31,7 @@ for (const turns of [50, 200, 600]) {
   messages.push({ role: "user", content: "Finish webhook idempotency and verify all subscription tests", timestamp: turns * 3 + 5 });
   const original = structuredClone(messages);
   const started = performance.now();
-  const compacted = await new PruningStrategy().execute(messages, {
+  const compacted = await new SummarizationStrategy().execute(messages, {
     tokenBudget: Math.max(1000, Math.floor(JSON.stringify(messages).length / 12)),
     preserveRecent: 14,
   });

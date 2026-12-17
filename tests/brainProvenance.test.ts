@@ -11,7 +11,7 @@ afterEach(() => {
   delete process.env.SUPERAGENT_CONFIG_DIR;
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
-describe("Brain project origin and RMemory isolation", () => {
+describe("Brain project origin isolation", () => {
   it("binds to a registered origin and refuses other projects on resume", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "brain-project-provenance-"));
     roots.push(root); process.env.SUPERAGENT_CONFIG_DIR = root;

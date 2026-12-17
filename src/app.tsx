@@ -76,7 +76,6 @@ import { WizardHeaderRowsContext } from "./components/wizardHeaderContext.js";
 import { useWizardSubmit } from "./hooks/useWizardSubmit.js";
 import { useKeyboardHandler } from "./hooks/useKeyboardHandler.js";
 import { useMouseScroll, type SectionBoundary, type ChatLinePosition } from "./hooks/useMouseScroll.js";
-import { useRmemoryStatus } from "./hooks/useRmemoryStatus.js";
 import { useVisionStatus } from "./hooks/useVisionStatus.js";
 
 export { stripSgrMouseSequences } from "./utils/text.js";
@@ -396,7 +395,6 @@ export function App({
   }, [sessionId]);
   
   const [goalMode, setGoalMode] = useState<{ goal: string; startedAt: number } | null>(null);
-  const rmemoryStatus = useRmemoryStatus();
   const isVisionActive = useVisionStatus();
   const [toolTimeout, setToolTimeout] = useState<number | null>(null);
   const [toolStartTime, setToolStartTime] = useState<number | null>(null);
@@ -480,13 +478,6 @@ export function App({
       return getSettings().classifierEnabled !== false ? "online" : "offline";
     } catch {
       return "online";
-    }
-  });
-  const [embeddingStatus, setEmbeddingStatus] = useState<"offline" | "loading" | "online">(() => {
-    try {
-      return getSettings().enableRmemory ? "online" : "offline";
-    } catch {
-      return "offline";
     }
   });
   const [focusMode, setFocusMode] = useState<"input" | "history" | "subagents" | "procs" | "chat">("input");
@@ -2629,12 +2620,6 @@ export function App({
             } else if (status === "loaded") {
               setClassifierStatus("online");
             }
-          } else if (modelName === "embedding") {
-            if (status === "downloading" || status === "progress") {
-              setEmbeddingStatus("loading");
-            } else if (status === "loaded") {
-              setEmbeddingStatus("online");
-            }
           }
 
           setLines((prev) => {
@@ -3629,7 +3614,6 @@ export function App({
           {!viewedSubagentId && <ChatArea
             showBanner={showBanner}
             classifierStatus={classifierStatus}
-            embeddingStatus={embeddingStatus}
             workspacePath={workspacePath}
             primaryWorkspacePath={primaryWorkspacePath}
             sessionId={sessionId || agentRef.current?.sessionId || (process.env.SUPERAGENT_SESSION_PATH ? path.basename(process.env.SUPERAGENT_SESSION_PATH, ".json") : "")}
@@ -3830,7 +3814,6 @@ export function App({
         worktreeCount={worktreeCount}
         lastSpeed={lastSpeed}
         formatCompactNumber={formatCompactNumber}
-        rmemoryStatus={rmemoryStatus}
         activeDevHook={activeDevHook}
         workspace={workspacePath}
         isProcessing={isProcessing}

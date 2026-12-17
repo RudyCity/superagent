@@ -945,78 +945,6 @@ fn fixture() -> (PathBuf, String, Arc<Mutex<Vec<String>>>, u16) {
                         sse_text("remote-status-ok")
                     } else if last_content.contains("Muse watcher is not running.") {
                         sse_text("muse-ready-ok")
-                    } else if last_content.contains("would_migrate") {
-                        sse_text("mig-preview-ok")
-                    } else if last_content.contains("\"migrated\": 1") {
-                        sse_text("mig-apply-ok")
-                    } else if last_content.contains("\"fingerprint\"") {
-                        sse_text("arc-preview-ok")
-                    } else if last_content.contains("\"mode\": \"read_only\"") && last_content.contains("fake-model") {
-                        sse_text("arc-list-ok")
-                    } else if last_content.contains("\"inserted\": 2") {
-                        sse_text("arc-apply-ok")
-                    } else if last_content.contains("\"terminalEventId\"") {
-                        sse_text("ts-preview-ok")
-                    } else if last_content.contains("saved_candidate") {
-                        sse_text("ts-save-ok")
-                    } else if last_content.contains("slice host does not support native consolidation") {
-                        sse_text("consol-fail-ok")
-                    } else if last_content.contains("\"eligibleToMarkStale\"") {
-                        sse_text("retention-ok")
-                    } else if last_content.contains("\"truncated\"") {
-                        sse_text("exported-ok")
-                    } else if last_content.contains("\"mode\": \"preview_only\"")
-                        && last_content.contains("\"before\"")
-                    {
-                        let token = serde_json::from_str::<Value>(&last_content)
-                            .ok()
-                            .and_then(|v| {
-                                v.get("expectedUpdatedAt")
-                                    .and_then(|x| x.as_str())
-                                    .map(|s| s.to_string())
-                            })
-                            .unwrap_or_default();
-                        sse_tool(
-                            "call_93",
-                            "rmemory_revise",
-                            &serde_json::json!({"action": "apply", "id": "user-name", "content": "user name is Ada Lovelace", "expectedUpdatedAt": token}),
-                        )
-                    } else if last_content.contains("\"memoryId\": \"user-name\"") {
-                        let token = serde_json::from_str::<Value>(&last_content)
-                            .ok()
-                            .and_then(|v| {
-                                v.pointer("/metadata/updatedAt")
-                                    .and_then(|x| x.as_str())
-                                    .map(|s| s.to_string())
-                            })
-                            .unwrap_or_default();
-                        sse_tool(
-                            "call_92",
-                            "rmemory_review",
-                            &serde_json::json!({"action": "verify", "id": "user-name", "expectedUpdatedAt": token}),
-                        )
-                    } else if last_content.contains("\"status\": \"revised\"") {
-                        sse_text("revised-ok")
-                    } else if last_content.contains("\"status\": \"updated\"") {
-                        sse_text("reviewed-ok")
-                    } else if last_content.contains("\"requiresOwnerReview\"") {
-                        sse_text("suggest-ok")
-                    } else if last_content.contains("\"initializationState\"") {
-                        sse_text("rmflow-status-ok")
-                    } else if last_content.contains("\"atomicMemories\"") {
-                        sse_text("stats19-ok")
-                    } else if last_content.contains("Conversation message added.") {
-                        sse_text("conv-added-ok")
-                    } else if last_content.contains("phrase falcon") {
-                        sse_text("conv-ok")
-                    } else if last_content.contains("Memory saved successfully (project scope). ID: user-name,") {
-                        sse_text("saved19-ok")
-                    } else if last_content.contains("Deleted project-scope memory") {
-                        sse_text("deleted-ok")
-                    } else if last_content.contains("\"mode\": \"review_preview_only\"") {
-                        sse_text("conflicts-ok")
-                    } else if last_content.contains("user name is Ada") {
-                        sse_text("searched-ok")
                     } else if last_content.contains("worker-claimed-ok") {
                         sse_text("worker-claimed-relay-ok")
                     } else if last_content.contains("Claimed t1:") {
@@ -1437,48 +1365,6 @@ fn fixture() -> (PathBuf, String, Arc<Mutex<Vec<String>>>, u16) {
                         "call_84",
                         "team_close",
                         &serde_json::json!({}),
-                    )
-                } else if last_content.contains("revise the memory") {
-                    sse_tool(
-                        "call_91",
-                        "rmemory_revise",
-                        &serde_json::json!({"action": "preview", "id": "user-name", "content": "user name is Ada Lovelace"}),
-                    )
-                } else if last_content.contains("verify the memory") {
-                    sse_tool(
-                        "call_94",
-                        "rmemory_inspect",
-                        &serde_json::json!({"id": "user-name"}),
-                    )
-                } else if last_content.contains("preview retention") {
-                    sse_tool(
-                        "call_95",
-                        "rmemory_retention_review",
-                        &serde_json::json!({"action": "preview"}),
-                    )
-                } else if last_content.contains("review memory conflicts") {
-                    sse_tool(
-                        "call_96",
-                        "rmemory_review",
-                        &serde_json::json!({"action": "conflicts"}),
-                    )
-                } else if last_content.contains("delete the memory") {
-                    sse_tool(
-                        "call_97",
-                        "rmemory_delete",
-                        &serde_json::json!({"id": "user-name"}),
-                    )
-                } else if last_content.contains("search conversation memory") {
-                    sse_tool(
-                        "call_98",
-                        "rmemory_conversation_search",
-                        &serde_json::json!({"query": "falcon"}),
-                    )
-                } else if last_content.contains("add a conversation note") {
-                    sse_tool(
-                        "call_99",
-                        "rmemory_conversation_add",
-                        &serde_json::json!({"session_id": "sess-live-1", "role": "user", "content": "remember the launch code phrase falcon"}),
                     )
                 } else if last_content.contains("read the terminal delta") {
                     sse_tool(
@@ -2580,97 +2466,6 @@ fn fixture() -> (PathBuf, String, Arc<Mutex<Vec<String>>>, u16) {
                         "get_muse_direct_chat_readiness",
                         &serde_json::json!({}),
                     )
-                } else if last_content.contains("preview the legacy memory migration") {
-                    sse_tool(
-                        "call_311",
-                        "rmemory_migrate_legacy",
-                        &serde_json::json!({}),
-                    )
-                } else if last_content.contains("apply the legacy memory migration") {
-                    sse_tool(
-                        "call_312",
-                        "rmemory_migrate_legacy",
-                        &serde_json::json!({"dryRun": false}),
-                    )
-                } else if last_content.contains("list the memory archives") {
-                    sse_tool(
-                        "call_313",
-                        "rmemory_archive_recovery",
-                        &serde_json::json!({"action": "list"}),
-                    )
-                } else if last_content.contains("preview the memory archive") {
-                    sse_tool(
-                        "call_314",
-                        "rmemory_archive_recovery",
-                        &serde_json::json!({"action": "preview", "archive": "backup-1792600000000"}),
-                    )
-                } else if last_content.contains("apply the memory archive recovery") {
-                    let fp = std::env::var("SUPERAGENT_TEST_ARC_FP").unwrap_or_default();
-                    sse_tool(
-                        "call_315",
-                        "rmemory_archive_recovery",
-                        &serde_json::json!({"action": "apply", "archive": "backup-1792600000000", "fingerprint": fp}),
-                    )
-                } else if last_content.contains("preview the task summary") {
-                    sse_tool(
-                        "call_316",
-                        "rmemory_task_summary",
-                        &serde_json::json!({"action": "preview", "taskId": "t54", "terminalEventId": "term54"}),
-                    )
-                } else if last_content.contains("save the task summary") {
-                    sse_tool(
-                        "call_317",
-                        "rmemory_task_summary",
-                        &serde_json::json!({"action": "save", "taskId": "t54", "terminalEventId": "term54"}),
-                    )
-                } else if last_content.contains("call native rmemory stats") {
-                    sse_tool(
-                        "call_318",
-                        "rmemory_native",
-                        &serde_json::json!({"method": "stats"}),
-                    )
-                } else if last_content.contains("consolidate the rmemory index") {
-                    sse_tool(
-                        "call_319",
-                        "rmemory_consolidate",
-                        &serde_json::json!({}),
-                    )
-                } else if last_content.contains("suggest memories") {
-                    sse_tool(
-                        "call_100",
-                        "rmemory_suggest",
-                        &serde_json::json!({"text": "Decision: use SQLite for storage\nPreference: prefer concise answers always"}),
-                    )
-                } else if last_content.contains("show rmemory status") {
-                    sse_tool(
-                        "call_101",
-                        "rmemory_status",
-                        &serde_json::json!({}),
-                    )
-                } else if last_content.contains("show rmemory stats") {
-                    sse_tool(
-                        "call_102",
-                        "rmemory_stats",
-                        &serde_json::json!({}),
-                    )
-                } else if last_content.contains("export memories") {
-                    sse_tool(
-                        "call_103",
-                        "rmemory_export",
-                        &serde_json::json!({}),
-                    )
-                } else if last_content.contains("search rmemory") {
-                    sse_tool(
-                        "call_104",
-                        "rmemory_search",
-                        &serde_json::json!({"query": "Ada"}),
-                    )
-                } else if last_content.contains("save a rmemory fact") {
-                    sse_tool(
-                        "call_105",
-                        "rmemory_save",
-                        &serde_json::json!({"id": "user-name", "content": "user name is Ada", "type": "preference", "scope": "project"}),
-                    )
                 } else if last_content.contains("take a snapshot") {
                     sse_tool(
                         "call_121",
@@ -3770,7 +3565,6 @@ fn fixture() -> (PathBuf, String, Arc<Mutex<Vec<String>>>, u16) {
         "settings": {
             "concurrencyLimit": 4,
             "contextWorkingLimit": 1000,
-            "rmemoryEmbeddingProvider": "openai",
             "loopStagnationHintAt": 0,
             "selfdev": {"enabled": false, "maxBatchSize": 99999, "storePath": "  "}
         }
@@ -4078,8 +3872,6 @@ fn config_route_matches_typescript_contract() {
     assert_eq!(settings["concurrencyLimit"], 4);
     assert_eq!(settings["rateLimitRpm"], 60);
     assert_eq!(settings["promptContextBudget"], 8000);
-    assert_eq!(settings["rmemoryEmbeddingModel"], "text-embedding-3-small");
-    assert_eq!(settings["rmemoryEmbeddingDimensions"], 1536);
     assert_eq!(settings["loopStagnationHintAt"], 8);
     assert_eq!(settings["selfdev"]["enabled"], false);
     assert_eq!(settings["selfdev"]["maxBatchSize"], 100);
@@ -4562,13 +4354,13 @@ fn agent_context_and_compaction() {
         "Scoped rules marker SCOPED-999\n",
     )
     .unwrap();
-    std::fs::create_dir_all(dir.join(".agents").join("skills").join("karpathy-guidelines")).unwrap();
+    std::fs::create_dir_all(dir.join(".agents").join("skills").join("instruction-fidelity")).unwrap();
     std::fs::write(
         dir.join(".agents")
             .join("skills")
-            .join("karpathy-guidelines")
+            .join("instruction-fidelity")
             .join("SKILL.md"),
-        "---\nname: karpathy-guidelines\n---\n# Karpathy Marker Guideline\nbody text\n",
+        "---\nname: instruction-fidelity\n---\n# Instruction Fidelity Marker Guideline\nbody text\n",
     )
     .unwrap();
 
@@ -4648,7 +4440,7 @@ fn agent_context_and_compaction() {
     assert!(main_req.contains("SCOPED-999"), "scoped rules in system prompt");
     assert!(main_req.contains("# ACTIVE WORKSPACE"), "workspace grounding in system prompt");
     assert!(main_req.contains("MANDATORY SKILLS"), "skill headers section in system prompt");
-    assert!(main_req.contains("Karpathy Marker Guideline"), "skill header text in system prompt");
+    assert!(main_req.contains("Instruction Fidelity Marker Guideline"), "skill header text in system prompt");
     let main_body_text = main_req
         .split("\r\n\r\n")
         .nth(1)
@@ -14305,7 +14097,7 @@ fn domain_scope_prompt_flow() {
         "identity kept"
     );
     assert!(
-        !writing.contains("- KARPATHY_GUIDELINES:") && !writing.contains("- ZERO_DEFECT:"),
+        !writing.contains("- ZERO_DEFECT:"),
         "engineering-only mandates must be stripped for writing: {writing}"
     );
     assert!(
@@ -14324,8 +14116,7 @@ fn domain_scope_prompt_flow() {
     assert!(out.contains("Hello"), "engineering turn: {out}");
     let engineering = prompt_since(mark);
     assert!(
-        engineering.contains("- KARPATHY_GUIDELINES:")
-            && engineering.contains("- ZERO_DEFECT:")
+        engineering.contains("- ZERO_DEFECT:")
             && engineering.contains("- POST_CHANGE_INTEGRITY:"),
         "engineering mandates must be retained: {engineering}"
     );
@@ -14335,7 +14126,7 @@ fn domain_scope_prompt_flow() {
     let _ = run_turn(&mut engine, "cari berita terkini tentang otters", "scope-res-001");
     let research = prompt_since(mark);
     assert!(
-        !research.contains("- KARPATHY_GUIDELINES:"),
+        !research.contains("- ZERO_DEFECT:"),
         "research prompt must be scoped"
     );
 
@@ -14344,7 +14135,7 @@ fn domain_scope_prompt_flow() {
     let _ = run_turn(&mut engine, "hello there how are you", "scope-casual-1");
     let casual = prompt_since(mark);
     assert!(
-        casual.contains("- KARPATHY_GUIDELINES:"),
+        casual.contains("- ZERO_DEFECT:"),
         "ambiguous prompt must stay unscoped: {casual}"
     );
 
@@ -14357,7 +14148,7 @@ fn domain_scope_prompt_flow() {
     );
     let noexec = prompt_since(mark);
     assert!(
-        !noexec.contains("- KARPATHY_GUIDELINES:"),
+        !noexec.contains("- ZERO_DEFECT:"),
         "no-execution prompt must be scoped"
     );
 

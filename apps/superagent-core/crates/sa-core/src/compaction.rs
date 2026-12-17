@@ -104,7 +104,6 @@ pub(crate) fn ctx_active_user_request(msgs: &[Value]) -> String {
             let text = content_text_of(m).trim().to_string();
             if !text.is_empty()
                 && !is_summary_text_value(m)
-                && !text.starts_with("[RMemory Agent Memory Context]")
             {
                 return text;
             }
@@ -1258,4 +1257,3 @@ pub(crate) fn load_history_messages(req: &TurnRequest) -> Result<(Vec<Value>, Ve
     }
     Ok((out, seqs))
 }
-

@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from "vitest";
 import { getSkillsTool, useSkillTool } from "../src/core/tools/otherTools.js";
 import * as configModule from "../src/core/config.js";
-import * as rmemoryUtilModule from "../src/core/rmemoryUtil.js";
 import fs from "fs";
 
 const origExists = fs.existsSync.bind(fs);
@@ -89,7 +88,6 @@ describe("get_skills Tool", () => {
     vi.spyOn(configModule, "getInstalledSkills").mockReturnValue(mockSkills);
 
     // Simulate embedding failure → tool falls back to TF-IDF keyword matching
-    vi.spyOn(rmemoryUtilModule, "searchSkillsByQuery").mockRejectedValue(new Error("Embedding unavailable"));
 
     // TF-IDF fallback: "React" matches only React Basics by keyword
     const reactResult = await getSkillsTool.execute({ query: "React" }, "/cwd");
@@ -104,32 +102,6 @@ describe("get_skills Tool", () => {
     // TF-IDF fallback: "angular" matches nothing
     const emptyResult = await getSkillsTool.execute({ query: "angular" }, "/cwd");
     expect(emptyResult).toBe("No skills found matching query: angular");
-  });
-
-  it("should support RMemory semantic filtering when embedding is available", async () => {
-    const mockSkills = [
-      {
-        name: "React Basics",
-        description: "Learn standard react components",
-        author: "web-dev",
-        path: "/path/to/react-basics/SKILL.md",
-      },
-      {
-        name: "Vue Basics",
-        description: "Learn Vue framework essentials",
-        author: "web-dev",
-        path: "/path/to/vue-basics/SKILL.md",
-      },
-    ];
-    vi.spyOn(configModule, "getInstalledSkills").mockReturnValue(mockSkills);
-
-    // Mock semantic search to only return Vue Basics (simulates embedding match)
-    const spySearch = vi.spyOn(rmemoryUtilModule, "searchSkillsByQuery").mockResolvedValue([mockSkills[1]]);
-
-    const result = await getSkillsTool.execute({ query: "Vue UI library" }, "/cwd");
-    expect(result).toContain("Vue Basics");
-    expect(result).not.toContain("React Basics");
-    expect(spySearch).toHaveBeenCalledWith("vue ui library", mockSkills, 8);
   });
 
   it("should fall back to smart keyword matching when AI returns empty or fails", async () => {
@@ -148,7 +120,6 @@ describe("get_skills Tool", () => {
       },
     ]);
     // Simulate embedding failure → TF-IDF fallback takes over
-    vi.spyOn(rmemoryUtilModule, "searchSkillsByQuery").mockRejectedValue(new Error("Embedding unavailable"));
 
     const result = await getSkillsTool.execute({ query: "rbac role user management" }, "/cwd");
     expect(result).toContain("auth-implementation-patterns");
@@ -165,7 +136,6 @@ describe("get_skills Tool", () => {
       },
     ]);
     // Simulate embedding failure → TF-IDF fallback, skill still included in results
-    vi.spyOn(rmemoryUtilModule, "searchSkillsByQuery").mockRejectedValue(new Error("Embedding unavailable"));
 
     const result = await getSkillsTool.execute({ query: "testing" }, "/cwd");
     expect(result).toContain("Mock Skill");

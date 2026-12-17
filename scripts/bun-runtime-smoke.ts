@@ -50,15 +50,7 @@ try {
     }
   } finally { sqlite.close(); }
 
-  const { RMemory } = await import('r-memory');
-  const instance = new RMemory({
-    dbPath: path.join(temp, 'vectors.db'), collectionName: 'smoke',
-    embeddingProvider: { dimensions: 3, embedText: async () => [0.1, 0.2, 0.3] },
-  } as any);
-  try {
-    if (typeof instance.addMemory !== 'function') throw new Error('RMemory Bun adapter unavailable');
-  } finally { instance.close?.(); }
-  console.log('BUN_RUNTIME_SMOKE_OK CLI+ProcessPool+SQLite+RMemory', process.versions.bun);
+  console.log('BUN_RUNTIME_SMOKE_OK CLI+ProcessPool+SQLite', process.versions.bun);
 } catch (error) {
   console.error('BUN_RUNTIME_SMOKE_FAILED', error);
   process.exitCode = 1;

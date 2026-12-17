@@ -53,20 +53,6 @@ process.once("unhandledRejection", (reason) => {
   process.exit(1);
 });
 
-if (process.argv.includes("--sync-history-only")) {
-  try {
-    const { syncAllHistoryToRMemory } = await import("./core/historySearch.js");
-    await syncAllHistoryToRMemory();
-  } catch (err) {
-    console.error("History sync background process failed:", err);
-  }
-  try {
-    const { closeHistoryDb } = await import("./core/config.js");
-    closeHistoryDb();
-  } catch {}
-  process.exit(0);
-}
-
 if (process.argv[2] === "studio" || process.argv[2] === "motion") {
   const { handleMotionCliCommand } = await import("./core/commands/motionCliHandler.js");
   process.exit(await handleMotionCliCommand(process.argv.slice(3)));
@@ -75,12 +61,6 @@ if (process.argv[2] === "studio" || process.argv[2] === "motion") {
 if (process.argv[2] === "vision-to-code") {
   const { handleVisionToCodeCliCommand } = await import("./core/vision/cli/visionCliCommand.js");
   process.exit(await handleVisionToCodeCliCommand(process.argv.slice(3), { cwd: process.cwd() }));
-}
-
-if (process.argv[2] === "memory") {
-  const { handleMemorySweepCliCommand } = await import("./core/commands/memorySweepCliHandler.js");
-  const exitCode = await handleMemorySweepCliCommand(process.argv.slice(3));
-  process.exit(exitCode);
 }
 
 if (process.argv[2] === "channel-host") {
@@ -455,7 +435,6 @@ Commands:
   login             Manage provider authentication (add, list, use, remove)
   preset            Manage model presets (list, use, show)
   session           Manage conversation sessions (list, export, clear --empty, import)
-  memory            Review RMemory retention (sweep [--apply])
   daemon            Manage background daemon & cron scheduler (start, stop, status, list, add, remove, run)
   drain all         Gracefully drain and stop all background services, Core, tunnels, and daemons
   stop all          Alias for drain all

@@ -314,8 +314,6 @@ export async function handlePresetStep(
         delete presetModels.MODEL_SINGLE_SUBAGENT_CLASSIFIER;
       } else if (tier === "advisor") {
         delete presetModels.MODEL_SINGLE_SUBAGENT_ADVISOR;
-      } else if (tier === "rmemory") {
-        delete presetModels.MODEL_SINGLE_SUBAGENT_RMEMORY;
       } else if (tier === "superagent") {
         delete presetModels.MODEL_SINGLE_SUPERAGENT;
         delete presetModels.MODEL_SINGLE_SUPERAGENT_VISION;
@@ -673,9 +671,6 @@ export async function handlePresetStep(
     } else if (tier === "advisor") {
       presetModels.MODEL_SINGLE_SUBAGENT_ADVISOR = finalModelName;
       presetModels.MODEL_SINGLE_SUBAGENT_ADVISOR_VISION = String(supportsVision);
-    } else if (tier === "rmemory") {
-      presetModels.MODEL_SINGLE_SUBAGENT_RMEMORY = finalModelName;
-      presetModels.MODEL_SINGLE_SUBAGENT_RMEMORY_VISION = String(supportsVision);
     } else if (tier === "default") {
       presetModels.MODEL = finalModelName;
       presetModels.MODEL_VISION = String(supportsVision);

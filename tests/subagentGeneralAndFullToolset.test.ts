@@ -41,12 +41,6 @@ const FORBIDDEN = [
   // memory writes / curation (audit M4/M5). save_shared_memory is NOT here:
   // curated subagent toolsets grant it, but its runtime guard binds subagent
   // writes to team scope inside the active team (see memoryWriteTierGuard).
-  "rmemory_save",
-  "rmemory_conversation_add",
-  "rmemory_revise",
-  "rmemory_review",
-  "rmemory_retention_review",
-  "rmemory_task_summary",
 ];
 
 describe("general toolset", () => {

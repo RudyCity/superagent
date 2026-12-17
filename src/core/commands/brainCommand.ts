@@ -10,7 +10,7 @@ import { cliBridgeTool } from "../tools/cliBridgeTool.js";
 import { summarizeBrainEvents } from "../brain/brainObservability.js";
 import { getRootConfigDir } from "../config/paths.js";
 import { brainStorageUsage, previewBrainRetention, prepareBrainCleanup, confirmBrainCleanup } from "../brain/brainStorageManager.js";
-import { annotateBrainArtifact, searchBrainArtifacts, brainResumeContext, brainRMemoryCandidate } from "../brain/brainIndex.js";
+import { annotateBrainArtifact, searchBrainArtifacts, brainResumeContext } from "../brain/brainIndex.js";
 import { promoteBrainDelegation } from "../brain/brainDelegationArtifacts.js";
 import { recoverBrainArtifactPromotion } from "../brain/brainArtifactTransaction.js";
 import { reconcileBrainSessionJobs } from "../brain/brainTaskRecovery.js";
@@ -107,22 +107,6 @@ export const brainCommand: SlashCommand = {
           say(await promoteBrainDelegation(owner, currentSessionId, tokens[1], tokens[2]));
           break;
         }
-        case "remember": {
-          if (!currentSessionId || !tokens[1]) throw new Error("Usage: /brain remember <artifacts/file> (current session, explicit RMemory write)");
-          const candidate = brainRMemoryCandidate(owner, currentSessionId, tokens[1]);
-          const project = verifyBrainProject(owner, currentSessionId, ctx.agent?.workingDirectory || process.cwd());
-          const { rmemorySaveTool } = await import("../tools/rmemoryTools.js");
-          const result = await rmemorySaveTool.execute({
-            id: candidate.assertionKey,
-            content: candidate.content,
-            type: "task-summary",
-            scope: "project",
-            assertionKey: candidate.assertionKey,
-            retentionClass: candidate.retentionClass,
-          }, project.canonicalRoot);
-          say(result);
-          break;
-        }
         case "storage": {
           const id = explicitSessionId || currentSessionId;
           say({ sessionId: id, ...brainStorageUsage(inspectBrainSession(owner, id).path) });
@@ -201,7 +185,7 @@ export const brainCommand: SlashCommand = {
             "",
             "Arguments: create [sessionId]; inspect/files/storage/resume [sessionId]; search <query>;",
             "  annotate <artifacts/file> <summary>; promote <jobId> [outputFilename];",
-            "  remember <artifacts/file>; retention [7|30|90]; clean <sessionId>;",
+            "  retention [7|30|90]; clean <sessionId>;",
             "  clean.confirm <sessionId> <challenge>;",
             "  task.create <title>; task.claim <taskId> [agentId]; task.resume <taskId>;",
             "  task.checkpoint <taskId> <agentId> <note>; task.transfer <taskId> <from> <to>;",

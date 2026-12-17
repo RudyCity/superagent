@@ -6,7 +6,7 @@ import os from "os";
 /**
  * Phase 2 characterization lock for shared visibility (team/subagent) —
  * pins the CURRENT rules of shared-memory reads, workspace-state injection,
- * RMemory project identity, and team-board workspace visibility before the
+ * and team-board workspace visibility before the
  * unified scope vocabulary lands. [CONTRACT-CHANGE] marks rules the rewrite
  * intentionally unifies.
  */
@@ -71,17 +71,6 @@ describe("shared visibility characterization (rewrite lock)", () => {
     const single = buildWorkspaceStateBlock({ cwd: projA, tier: "single" });
     expect(single.text).toContain(projA);
     expect(single.text).toContain("tier: Single Agent");
-  });
-
-  it("getRMemoryProjectId: stable p_<16hex> identity, path-sensitive, win32 case-insensitive", async () => {
-    const { getRMemoryProjectId } = await import("../src/core/rmemoryUtil.js");
-    const idA = getRMemoryProjectId(projA);
-    expect(idA).toMatch(/^p_[0-9a-f]{16}$/);
-    expect(getRMemoryProjectId(projA)).toBe(idA);
-    expect(getRMemoryProjectId(projB)).not.toBe(idA);
-    if (process.platform === "win32") {
-      expect(getRMemoryProjectId(projA.toUpperCase())).toBe(idA);
-    }
   });
 
   it("team board: NULL-workspace legacy board visible from any workspace; bound board hidden elsewhere", async () => {

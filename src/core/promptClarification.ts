@@ -6,7 +6,7 @@ import path from "path";
 import os from "os";
 import { EventEmitter } from "events";
 
-// Lazy-loaded Transformers.js v3 pipeline (shared with RMemory; Bun-native runtime).
+// Lazy-loaded Transformers.js v3 pipeline (Bun-native runtime).
 let translationPipelinePromise: Promise<any> | null = null;
 
 /**

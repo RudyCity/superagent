@@ -13,7 +13,6 @@ import { getCurrentSkillQuery, getModeGuidance, getToolDiscoveryGuidance, getExe
 // A static import here would cause `toolsets.ts` to receive a partial module
 // snapshot during evaluation, leaving `manageSubagentsTool` / `defineSubagentTool`
 // in TDZ and crashing the toolset runtime allowlist.
-import { isRmemoryActive } from "../rmemoryUtil.js";
 import { redactMemorySecrets } from "../memoryLifecycle.js";
 import { HistoryCompactor } from "./HistoryCompactor.js";
 import { buildBudgetedPromptContext } from "./PromptContextBudget.js";
@@ -133,13 +132,6 @@ export class ContextBuilder {
 
     const goalModeAddendum = isGoalMode ? String.fromCharCode(10) + 'GOAL: ' + agent.goalMode : "";
 
-    try {
-      await (agent as any).prepopulateRmemoryContext();
-    } catch (err: any) {
-      agent.writeToLogFile("WARN", `Failed to prepopulate RMemory Memory context: ${err.message}`);
-    }
-
-
     await agent.compactHistoryIfNeeded(signal);
 
     let supportsNativeTools = true;
@@ -235,14 +227,6 @@ export class ContextBuilder {
         const { injectWorkspaceOverview } = await import("../workspaceDiscovery.js");
         activeSystemPrompt = injectWorkspaceOverview(baseSystemPrompt, agent.workspaceCache);
       } catch {}
-    }
-
-    if (!(await isRmemoryActive())) {
-      activeSystemPrompt = activeSystemPrompt
-        .replace(/'save_shared_memory' or 'rmemory_memory_save'/g, "'save_shared_memory'")
-        .replace(/or 'rmemory_memory_save'/g, "")
-        .replace(/, 'rmemory_memory_save'/g, "")
-        .replace(/rmemory_[a-zA-Z0-9_]+/g, "");
     }
 
     try {
@@ -450,17 +434,11 @@ export class ContextBuilder {
       }
     } catch {}
 
-    // Keep all recalled-memory tiers under one 2,500-character allowance,
-    // accounting for the RMemory block already added to the conversation. Redact
-    // each assembled tier at the final prompt boundary as well as at storage.
+    // Keep all recalled-memory tiers under one 2,500-character allowance and
+    // redact each assembled tier at the final prompt boundary as well as at
+    // storage.
     const totalMemoryCharBudget = 2500;
-    let remainingMemoryChars = Math.max(
-      0,
-      totalMemoryCharBudget - Math.min(
-        totalMemoryCharBudget,
-        Math.max(0, Math.trunc(Number((agent as any)._bootstrapRMemoryContextChars || 0))),
-      ),
-    );
+    let remainingMemoryChars = totalMemoryCharBudget;
     const capMemoryTier = (value: string, tierCap: number): string => {
       const redacted = redactMemorySecrets(String(value || ""));
       const limit = Math.max(0, Math.min(remainingMemoryChars, tierCap));

@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::browser_tools::NO_BROWSER_CONTROL_CONNECTION_MSG;
 use crate::host::{current_config, resolve_path, state, TurnRequest};
-use crate::rmemory_tools::rm_arg_string;
+use crate::remember_tools::rm_arg_string;
 
 pub(crate) fn load_model_config_json() -> Value {
     let text = std::fs::read_to_string(

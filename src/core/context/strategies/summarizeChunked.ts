@@ -197,7 +197,7 @@ export interface ChunkedSummaryOptions {
   messages: Message[];
   model: any;
   abortSignal?: AbortSignal;
-  /** Prompt-log label, e.g. "PinningStrategy:summarizeMessages". */
+/** Prompt-log label, e.g. "SummarizationStrategy:summarizeMessages". */
   label: string;
   modelName?: string;
   tokenBudget?: number;

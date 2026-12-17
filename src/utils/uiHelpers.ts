@@ -186,9 +186,6 @@ export function reconstructChatLines(msgs: Message[]): ChatLine[] {
     const stringContent = m.content ? contentToString(m.content) : "";
 
     if (m.role === "user") {
-      if (stringContent.startsWith("[RMemory Agent Memory Context]:")) {
-        continue;
-      }
       loadedLines.push({
         type: "user",
         content: `❯ ${stringContent}`,
@@ -361,9 +358,6 @@ export function reconstructDashboardLogs(msgs: Message[]): string[] {
   for (const m of msgs) {
     const stringContent = m.content ? contentToString(m.content) : "";
     if (m.role === "user") {
-      if (stringContent.startsWith("[RMemory Agent Memory Context]:")) {
-        continue;
-      }
       const skillPrefixMatch = stringContent.match(
         /^I would like you to use the following skill:\s*"(.*?)"\.\nPlease read its instruction file at\s*"(.*?)"/
       );
@@ -456,5 +450,4 @@ export function reconstructDashboardLogs(msgs: Message[]): string[] {
 
   return loadedLogs;
 }
-
 

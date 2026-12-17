@@ -158,13 +158,7 @@ export const PARENT_APPROVAL_FORBIDDEN_TOOLS: ReadonlySet<string> = new Set([
   "team_close",
   "manage_core",
   "manage_mcp",
-  "rmemory_save",
-  "rmemory_conversation_add",
   "save_shared_memory",
-  "rmemory_revise",
-  "rmemory_review",
-  "rmemory_retention_review",
-  "rmemory_task_summary",
   "superagent_tool_execute",
   REQUEST_PARENT_APPROVAL_TOOL_NAME,
 ]);

@@ -5,5 +5,4 @@ import "./guidelinesSettingsCommand.js";
 import "./compactCommand.js";
 import "./contextCommand.js";
 import "./terminalCommand.js";
-import "./pinCommand.js";
 import "./compactionHistoryCommand.js";

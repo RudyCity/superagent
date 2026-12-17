@@ -736,7 +736,6 @@ export async function handleProviderStep(
         setTierModel(presetMode, "coder", finalModelName, undefined, supportsVision);
         setTierModel(presetMode, "reviewer", finalModelName, undefined, supportsVision);
         setTierModel(presetMode, "classifier", finalModelName, undefined, supportsVision);
-        setTierModel(presetMode, "rmemory", finalModelName, undefined, supportsVision);
         setTierModel(presetMode, "advisor", finalModelName, undefined, supportsVision);
         targetLabel = "All Subagent Models";
         switchActiveProvider(profileName);

@@ -18,9 +18,7 @@ import type { SharedMemoryEntry } from "../tools/sharedMemoryTools.js";
  * (ensureMemoryRepoMigrated): `shared-memory.json` rows are copied in and
  * the file renamed to `.migrated`; `pinned_knowledge` rows are copied when
  * the repo has no pinned kind yet. The legacy stores are left intact as
- * the rollback path. There is NO shadow-sync to RMemory anymore: writes
- * go to this table only (the former best-effort dual-writes could diverge
- * silently; RMemory conversation sync is a separate ingestion path).
+ * the rollback path. Writes go to this table only.
  */
 
 const SHARED_TTL_MS = 7 * 24 * 60 * 60 * 1000;

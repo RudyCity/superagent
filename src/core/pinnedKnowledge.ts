@@ -9,9 +9,29 @@
 import fs from "fs";
 import path from "path";
 import { getRootConfigDir, ensureGlobalConfigDir } from "./config/paths.js";
-import type { PinnedMessage, AgentTag } from "./context/ContextManager.js";
 import { savePinnedKnowledgeToDb, deletePinnedKnowledgeFromDb, deletePinnedKnowledgeByPinFromDb, updatePinnedKnowledgeTagInDb, deleteSessionFromPinnedKnowledgeDb, getAllPinnedKnowledgeFromDb } from "./storage/historyPinnedKnowledge.js";
 import { countPinnedEntries, listOldestPinnedEntryIds } from "./storage/memoryRepo.js";
+
+export interface AgentTag {
+  tier: string;
+  subagentType?: string;
+  worktreePath?: string;
+  workingDirectory?: string;
+  sessionLabel?: string;
+}
+
+export interface PinnedMessage {
+  id: string;
+  role: string;
+  content: string;
+  timestamp: number;
+  pinnedAt: number;
+  originalIndex: number;
+  agentTag?: AgentTag;
+  toolCalls?: Array<{ id: string; name: string; args: Record<string, unknown> }>;
+  toolResults?: Array<{ toolCallId: string; name: string; result: string; isError?: boolean }>;
+  tag?: string;
+}
 
 export interface KnowledgeEntry {
   /** Unique ID for this knowledge entry */
@@ -149,7 +169,6 @@ export function addToKnowledge(
     enforceMaxEntriesLimit();
   }
 
-  // No RMemory shadow-sync (Phase D-3): MemoryRepo is the single store.
   return entry.id;
 }
 
@@ -296,8 +315,7 @@ export async function searchKnowledge(
 ): Promise<KnowledgeEntry[]> {
   const limit = options?.limit || 20;
 
-  // Local BM25 search over MemoryRepo entries only (Phase D-3): the former
-  // RMemory-first shadow search is gone with the shadow writes.
+  // Local BM25 search over MemoryRepo entries only.
   const store = readStore();
   let entries = store.entries;
 

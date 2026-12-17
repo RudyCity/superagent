@@ -139,7 +139,7 @@ export interface HistorySession {
 /** Build a display label from firstChat/lastChat, falling back to displayName */
 export function formatSessionLabel(s: HistorySession): string {
   const clean = (t?: string) => t
-    ?.replace(/\[(RMemory|TencentDB|Emergency|Context|SYS|System)[^\]]*\]/gi, "")
+    ?.replace(/\[(TencentDB|Emergency|Context|SYS|System)[^\]]*\]/gi, "")
     .replace(/<\/?user_request>/gi, "")
     .replace(/<[^>]+>/g, "")
     .replace(/^(\/[a-zA-Z0-9_-]+\s*)+/g, "")
@@ -322,5 +322,4 @@ export function listHistorySessionsPaginated(options: {
 
   return { sessions: paginated, totalCount, hasMore };
 }
-
 

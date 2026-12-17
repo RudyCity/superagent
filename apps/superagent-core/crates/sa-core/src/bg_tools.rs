@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::action_errors::{format_unknown_action_error, format_unknown_action_error_note};
 use crate::background_logs::{perform_list_logs, perform_log_grep, perform_log_slice, ResolvedLog};
-use crate::rmemory_tools::rm_arg_string;
+use crate::remember_tools::rm_arg_string;
 use crate::host::{
     ask_permission, command_refs_protected, current_config, kill_process_tree,
     kill_specific_process, now_ms_i64, rand_hex, read_archived_tool_output,

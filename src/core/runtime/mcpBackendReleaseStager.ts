@@ -159,7 +159,6 @@ export async function stageVerifiedBackendArchive(input:{
     if(build.mode!=="compiled"||build.digest!==meta.compiledDigest||
        build.sourceDigest!==meta.sourceDigest)throw Error("MCP_BACKEND_RELEASE_BUILD_MISMATCH");
     if(!fs.existsSync(path.join(temporary,"node_modules/ink")) ||
-       !fs.existsSync(path.join(temporary,"node_modules/r-memory"))||
        !fs.existsSync(path.join(temporary,"node_modules/sharp")))
       throw Error("MCP_BACKEND_RELEASE_DEPENDENCIES_MISSING");
     const destination=backendReleaseDirectory(build.digest,config);

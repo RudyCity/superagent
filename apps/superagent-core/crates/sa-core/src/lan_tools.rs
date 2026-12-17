@@ -7,7 +7,7 @@ use crate::host::{
     cdp_coord_sha_hex, hidden_command, run_hidden, run_ps_encoded, yolo_mode, TurnRequest,
 };
 use crate::plugin_tools::pl_content_matches;
-use crate::rmemory_tools::rm_arg_string;
+use crate::remember_tools::rm_arg_string;
 use crate::plugin_tools::pl_split_shell_words;
 
 fn lan_ipv4_value(s: &str) -> Option<u32> {

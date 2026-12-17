@@ -8,8 +8,7 @@ pub(crate) struct TimeSnapshot {
     step: i64,
 }
 
-const TIME_CONTEXT_SYNTHETIC_PREFIXES: [&str; 2] = [
-    "[RMemory Agent Memory Context]:",
+const TIME_CONTEXT_SYNTHETIC_PREFIXES: [&str; 1] = [
     "[System Conversation Summary]:",
 ];
 const MAX_CLIENT_TIME_ZONE_LENGTH: usize = 64;

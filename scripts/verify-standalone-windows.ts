@@ -141,7 +141,7 @@ if (import.meta.main) {
   const portableCli = path.join(bins, `superagent-${triple}.exe`);
   const context = windowsNativeCiContext();
   for (const item of [portableBun, portableCli, path.join(stage, "node_modules", "ink"),
-    path.join(stage, "node_modules", "sharp"), path.join(stage, "node_modules", "r-memory"),
+  path.join(stage, "node_modules", "sharp"),
     path.join(stage, "node_modules", "typescript"),
     path.join(stage, "dist", "cli.js"), path.join(stage, "standalone-manifest.json")]) {
     check(fs.existsSync(item), "Missing bundle input: " + item);

@@ -27,11 +27,6 @@ export const DEFAULT_CONFIG: GlobalModelConfig = {
     teamCoordination: true,
     teamLeaseMs: 600000,
     teamMaxMembers: 6,
-    // RMemory defaults ON. An explicit per-user OFF still takes precedence.
-    enableRmemory: true,
-    rmemoryEmbeddingProvider: "local",
-    rmemoryEmbeddingModel: "onnx-community/embeddinggemma-300m-ONNX",
-    rmemoryEmbeddingDimensions: 768,
     enableAdvisor: true,
     advisorWarningThreshold: 3,
     advisorPauseThreshold: 5,

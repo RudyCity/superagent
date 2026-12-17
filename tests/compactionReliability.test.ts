@@ -2,8 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import type { Message } from "../src/core/conversation.js";
 import { ContextManager } from "../src/core/context/ContextManager.js";
 import { SummarizationStrategy } from "../src/core/context/strategies/SummarizationStrategy.js";
-import { PinningStrategy } from "../src/core/context/strategies/PinningStrategy.js";
-import { PruningStrategy } from "../src/core/context/strategies/PruningStrategy.js";
 import { HistoryCompactor } from "../src/core/agent/HistoryCompactor.js";
 
 const user = (content: string, timestamp: number): Message => ({ role: "user", content, timestamp });
@@ -31,47 +29,6 @@ describe("compaction reliability regressions", () => {
     expect(summaryCount(second.messages)).toBe(1);
     expect(String(second.messages[0].content)).toContain("use Bun only");
     expect(second.messages.at(-1)?.content).toBe("Continue verification");
-  });
-
-  it("folds previous summaries into pinned compaction and keeps chronological order", async () => {
-    const strategy = new PinningStrategy();
-    const firstUser = user("Original project scope", 1);
-    const old = user("[System Conversation Summary]: Decision: retain invoices for 30 days.", 2);
-    const messages: Message[] = [
-      firstUser, old, assistant("Old response", 3), user("Handle receipts", 4),
-      assistant("Old follow up", 5), user("Newest task: repair checkout", 6),
-    ];
-    const pinnedId = "user:1:Original project scope";
-    const result = await strategy.execute(messages, {
-      pinnedMessageIds: new Set([pinnedId]), preserveRecent: 6, tokenBudget: 3000,
-    });
-    expect(summaryCount(result.messages)).toBe(1);
-    expect(String(result.messages[0].content)).toContain("retain invoices for 30 days");
-    const timestamps = result.messages.slice(1).map((m) => m.timestamp);
-    expect(timestamps).toEqual([...timestamps].sort((a, b) => a - b));
-    expect(result.messages.at(-1)?.content).toBe("Newest task: repair checkout");
-  });
-
-  it("prunes byte-heavy results without mutating the original session or inventing a generic goal", async () => {
-    const input: Message[] = [
-      user("Build a digital checkout", 1), assistant("Inspecting file", 2),
-      { role: "tool", content: "", timestamp: 3, toolResults: [
-        { toolCallId: "r1", name: "read_file", result: "output:" + "x".repeat(12000) },
-      ] },
-      user("Finish the checkout validation", 4), assistant("Inspecting logs", 5),
-      { role: "tool", content: "", timestamp: 6, toolResults: [
-        { toolCallId: "r2", name: "run_command", result: "logs:" + "y".repeat(15000) },
-      ] },
-    ];
-    const original = structuredClone(input);
-    const result = await new PruningStrategy().execute(input, {
-      preserveRecent: 5, byteBudget: 2600,
-    });
-    expect(input).toEqual(original);
-    expect(String(result.messages[0].content)).toContain("checkout");
-    expect(String(result.messages[0].content)).not.toContain("Audit and refine coding assistant prompts");
-    expect(result.messages.some((m) => m.role === "user" && String(m.content).includes("Finish the checkout"))).toBe(true);
-    expect(result.messages.slice(1)[0]?.role).not.toBe("tool");
   });
 
   it("does not swallow AbortError and replace history using emergency recovery", async () => {
@@ -105,24 +62,6 @@ describe("compaction reliability regressions", () => {
     await HistoryCompactor.contextManagerCompact(agent);
     expect(getModel).not.toHaveBeenCalled();
     expect(saveHistory).not.toHaveBeenCalled();
-    manager.dispose();
-  });
-
-  it("rotates the automatic active-user pin while preserving the initial request", () => {
-    const manager = new ContextManager({ model: "test", contextWindowLimit: 10000 });
-    const messages = [
-      user("Original goal", 1),
-      user("# Tasks", 2),
-      user("Continue feature A", 3),
-    ];
-    manager.autoPinKeyMessages(messages);
-    const activeKey = "user:3:Continue feature A";
-    expect(manager.getPinnedMessages().has(activeKey)).toBe(true);
-    expect(manager.getPinnedMessages().has("user:1:Original goal")).toBe(true);
-    manager.autoPinKeyMessages([...messages, user("Fix feature B", 4)]);
-    expect(manager.getPinnedMessages().has(activeKey)).toBe(false);
-    expect(manager.getPinnedMessages().has("user:4:Fix feature B")).toBe(true);
-    expect(manager.getPinnedMessages().has("user:2:# Tasks")).toBe(false);
     manager.dispose();
   });
 
@@ -167,20 +106,11 @@ describe("compaction reliability regressions", () => {
     manager.dispose();
   });
 
-  it("recognizes normal, legacy and emergency summary labels without pinning them as user requests", async () => {
+  it("recognizes normal, legacy and emergency summary labels", async () => {
     const { isCompactionSummaryText } = await import("../src/core/context/CompactionStrategy.js");
     expect(isCompactionSummaryText("[System Conversation Summary]: decisions")).toBe(true);
     expect(isCompactionSummaryText("[System Conversation Summary of older turns]: note")).toBe(true);
     expect(isCompactionSummaryText("[Emergency Summary - Context Pruned]: note")).toBe(true);
     expect(isCompactionSummaryText("Normal user request")).toBe(false);
-
-    const manager = new ContextManager({ model: "test", contextWindowLimit: 10000 });
-    manager.autoPinKeyMessages([
-      user("[Emergency Summary - Context Pruned]: old context", 1),
-      user("New current request", 2),
-    ]);
-    expect(manager.getPinnedMessages().has("user:1:[Emergency Summary - Context Pruned]: old context")).toBe(false);
-    expect(manager.getPinnedMessages().has("user:2:New current request")).toBe(true);
-    manager.dispose();
   });
 });

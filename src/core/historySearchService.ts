@@ -1,6 +1,6 @@
 import fs from "fs";
 import path from "path";
-import { listHistorySessions, getConfig, getSettings } from "./config.js";
+import { listHistorySessions, getConfig } from "./config.js";
 import { searchMessagesInDb, loadSessionFromDb } from "./storage/historySessions.js";
 
 const stopWords = new Set([
@@ -166,138 +166,6 @@ async function searchHybridImpl(
   const effectiveWorkspaceDir = workspaceDir || process.cwd();
   if (onDebug) {
     onDebug(`[DEBUG] Starting history search for query: "${query}" (isMulti: ${isMulti}, crossSession: ${crossSession})`);
-  }
-
-  const settings = getSettings();
-  if (settings.enableRmemory) {
-    if (onDebug) {
-      onDebug("[DEBUG] RMemory is active. Performing semantic history search.");
-    }
-    try {
-      const { getRMemoryClient, getRMemoryProjectId, getRMemorySessionKey } = await import("./rmemoryUtil.js");
-      const client = getRMemoryClient(3000);
-      // crossSession broadens sessions within the workspace, not project authorization.
-      const res = await client.searchConversation({ query, limit: 30, projectId: getRMemoryProjectId(effectiveWorkspaceDir) });
-      const messages = res.messages || [];
-      if (messages.length > 0) {
-        const grouped = new Map<string, typeof messages>();
-        for (const msg of messages) {
-          if (msg.session_id) {
-            if (!grouped.has(msg.session_id)) {
-              grouped.set(msg.session_id, []);
-            }
-            grouped.get(msg.session_id)!.push(msg);
-          }
-        }
-
-        const sessions = listHistorySessions(isMulti, crossSession, effectiveWorkspaceDir);
-        const sessionMap = new Map(sessions.flatMap(s => [
-          [s.id, s], [getRMemorySessionKey(s.filePath), s],
-        ] as const));
-
-        const lines: string[] = [
-          "----------------------------------------------------------------------",
-          `[RMEMORY SEMANTIC SEARCH] Found relevant history for "${query}"`,
-          "----------------------------------------------------------------------",
-        ];
-
-        const sessionMessagesMap = new Map<string, Array<{ role: string; content: string }>>();
-
-        for (const [sid, msgs] of grouped.entries()) {
-          const sessionMeta = sessionMap.get(sid);
-          if (!crossSession && !sessionMeta) {
-            continue;
-          }
-
-          const displayName = sessionMeta ? sessionMeta.displayName : `Session ${sid}`;
-          lines.push(`📁 ${displayName}`);
-
-          // Fetch full conversation messages for context
-          let sessionMsgs = sessionMessagesMap.get(sid);
-          if (!sessionMsgs) {
-            if (sessionMeta) {
-              try {
-                const raw = fs.readFileSync(sessionMeta.filePath, "utf-8");
-                if (raw.trim()) {
-                  const parsed = JSON.parse(raw);
-                  let rawMsgs: any[] = [];
-                  if (parsed && typeof parsed === "object" && Array.isArray(parsed.messages)) {
-                    rawMsgs = parsed.messages;
-                  } else if (Array.isArray(parsed)) {
-                    rawMsgs = parsed;
-                  }
-                  const fromFile = rawMsgs
-                    .filter(m => m.role === "user" || m.role === "assistant")
-                    .map(m => ({
-                      role: m.role,
-                      content: typeof m.content === "string" ? m.content : String(m.content || ""),
-                    }));
-                  if (fromFile.length > 0) {
-                    sessionMsgs = fromFile;
-                  }
-                }
-              } catch {}
-            }
-            if (!sessionMsgs) {
-              try {
-                const dbResult = loadSessionFromDb(sessionMeta?.id || sid);
-                if (dbResult.session && dbResult.messages.length > 0) {
-                  sessionMsgs = dbResult.messages
-                    .filter(m => m.role === "user" || m.role === "assistant")
-                    .map(m => ({
-                      role: m.role,
-                      content: typeof m.content === "string" ? m.content : String(m.content || ""),
-                    }));
-                }
-              } catch {}
-            }
-            if (!sessionMsgs) {
-              sessionMsgs = await client.getConversationMessages(sid);
-            }
-            sessionMessagesMap.set(sid, sessionMsgs);
-          }
-
-          // Show context around each matched message (up to 3 matches per session)
-          const shownMatches = msgs.slice(0, 3);
-          for (const matchMsg of shownMatches) {
-            const matchIdx = sessionMsgs.findIndex(
-              m => m.content.trim() === matchMsg.content.trim() && m.role === matchMsg.role
-            );
-            if (matchIdx !== -1) {
-              const start = Math.max(0, matchIdx - 1);
-              const end = Math.min(sessionMsgs.length - 1, matchIdx + 1);
-              for (let i = start; i <= end; i++) {
-                const m = sessionMsgs[i];
-                const marker = i === matchIdx ? "→" : " ";
-                const roleStr = m.role.toUpperCase();
-                const contentClean = m.content.replace(/\r?\n/g, " ");
-                const preview = contentClean.length > 90 ? contentClean.slice(0, 87) + "..." : contentClean;
-                lines.push(`     ${marker} [${roleStr}] ${preview}`);
-              }
-            } else {
-              // Fallback to match message only
-              const roleStr = matchMsg.role.toUpperCase();
-              const contentClean = matchMsg.content.replace(/\r?\n/g, " ");
-              const preview = contentClean.length > 90 ? contentClean.slice(0, 87) + "..." : contentClean;
-              lines.push(`      → [${roleStr}] ${preview}`);
-            }
-          }
-          lines.push("----------------------------------------------------------------------");
-        }
-
-        if (lines.length > 3) {
-          const finalResult = lines.join("\n").trim();
-          const config = getConfig();
-          const cacheKey = `${query}:${isMulti}:${crossSession}:${effectiveWorkspaceDir}:${config.model || ""}:${config.provider || ""}`;
-          semanticSearchCache.set(cacheKey, { sig: "rmemory", result: finalResult });
-          return finalResult;
-        }
-      }
-    } catch (err: any) {
-      if (onDebug) {
-        onDebug(`[DEBUG] RMemory semantic search failed: ${err.message}. Falling back to hybrid search.`);
-      }
-    }
   }
 
   const sessions = listHistorySessions(isMulti, crossSession, effectiveWorkspaceDir);
@@ -539,7 +407,7 @@ export interface HybridSearchOptions {
  * (r-rewrite Phase D-2). The four former parallel implementations now sit
  * behind it as backends with unchanged behavior:
  *  - FTS: SQLite FTS5 + LIKE fallback (storage/historySessions.searchMessagesInDb)
- *  - Hybrid: RMemory semantic recall, falling back to local BM25/TF-IDF fuzzy
+ *  - Hybrid: local BM25/TF-IDF fuzzy
  *    (the former historySearch.searchHistory body, moved verbatim above)
  *  - Delegate: delegate chat history index substring scan, reached via a
  *    dynamic import to avoid a static cycle with delegate/historySync

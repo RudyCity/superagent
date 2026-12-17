@@ -1,7 +1,6 @@
 /* Injected-context guard for every surface that replays saved history.
    The Core prepends model-only blocks to the transcript before a turn runs:
-   the [RMemory Agent Memory Context] recall block, compaction/restoration
-   notices and raw <relevant-memories> payloads. They are prompt material, not
+   compaction/restoration notices and raw <relevant-memories> payloads. They are prompt material, not
    chat turns, so drawing them produces a giant "System" bubble at the top of
    a reopened chat. The TUI and T-Line already drop these lines; this module is
    the single predicate the panel uses so the rule cannot drift per renderer. */
@@ -9,7 +8,6 @@
   "use strict";
 
   const INJECTED_PREFIXES = [
-    "[RMemory",
     "[TencentDB",
     "[Emergency",
     "[Context",
@@ -17,7 +15,6 @@
   ];
 
   const INJECTED_MARKERS = [
-    "Agent Memory Context",
     "Emergency Summary",
     "Context Restoration"
   ];

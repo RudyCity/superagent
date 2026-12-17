@@ -4,8 +4,7 @@
  * Subagents are read-only for long-term memory (audit M4/M5): they PROPOSE
  * durable facts as a final `MEMORY_CANDIDATES <json-array>` line in their
  * report, and the primary agent validates + persists accepted entries
- * (`rmemory_save` for global/project facts, `save_shared_memory` scope
- * "team" for team findings). This module extracts and validates those
+ * (`save_shared_memory` scope "team" for team findings). This module extracts and validates those
  * proposals from a subagent report and renders a distinct section that the
  * runtime appends to the parent-visible result, so proposals are never
  * buried in prose — and never auto-persisted.
@@ -114,7 +113,7 @@ export function surfaceSubagentMemoryCandidates(reportText: string): string {
   const lines: string[] = [
     "",
     "## MEMORY CANDIDATES (subagent proposal — parent validates & persists)",
-    "Subagents are read-only for long-term memory. Verify each evidence ref, dedupe via rmemory_search/read_shared_memory, then persist accepted entries yourself (rmemory_save for global/project facts; save_shared_memory scope:\"team\" for team findings). Persist nothing unverifiable or ephemeral.",
+    "Subagents are read-only for long-term memory. Verify each evidence ref, dedupe via read_shared_memory, then persist accepted entries yourself with save_shared_memory (scope:\"team\" for team findings). Persist nothing unverifiable or ephemeral.",
     "```json",
     JSON.stringify(extraction.candidates, null, 2),
     "```",

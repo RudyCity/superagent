@@ -8,9 +8,6 @@ import {
   CompactionOptions,
 } from "./CompactionStrategy.js";
 import { SummarizationStrategy } from "./strategies/SummarizationStrategy.js";
-import { PruningStrategy } from "./strategies/PruningStrategy.js";
-import { PinningStrategy } from "./strategies/PinningStrategy.js";
-import { RMemoryStrategy } from "./strategies/RMemoryStrategy.js";
 import { SemanticAnalyzer } from "./SemanticAnalyzer.js";
 import { CompactionHistory } from "./CompactionHistory.js";
 import { getSettings } from "../config/jsonConfig.js";
@@ -32,8 +29,6 @@ export interface ContextManagerConfig {
   /** Working-set cap for compaction; 0/undefined derives it from the window. */
   contextWorkingLimit?: number;
   historyFilePath?: string;
-  /** Canonical project identity used by all context-compaction memory reads/writes. */
-  projectId?: string;
   llmModel?: any;
   abortSignal?: AbortSignal;
 }
@@ -60,29 +55,6 @@ export interface CompactionTelemetry {
   emergency?: boolean;
 }
 
-/** Metadata about the agent that created/pinned the message */
-export interface AgentTag {
-  tier: string;              // "master" | "superagent" | "subagent" | "single"
-  subagentType?: string;     // e.g. "researcher", "coder"
-  worktreePath?: string;     // git worktree path for superagents
-  workingDirectory?: string; // effective CWD
-  sessionLabel?: string;     // human-readable label like "Superagent #3"
-}
-
-/** Full pinned message data — stores real content without truncation */
-export interface PinnedMessage {
-  id: string;                // message ID: "${index}:${role}:${timestamp}"
-  role: string;              // "user" | "assistant" | "system" | "tool"
-  content: string;           // full, untruncated content
-  timestamp: number;         // original message timestamp
-  pinnedAt: number;          // when the message was pinned
-  originalIndex: number;     // original index in conversation
-  agentTag?: AgentTag;       // which agent produced this message
-  toolCalls?: Array<{ id: string; name: string; args: Record<string, unknown> }>;
-  toolResults?: Array<{ toolCallId: string; name: string; result: string; isError?: boolean }>;
-  tag?: string;              // optional user-defined tag/label
-}
-
 export class ContextManager {
   private state: ContextState = "IDLE";
   private tokenTracker: TokenTracker;
@@ -90,10 +62,7 @@ export class ContextManager {
   private semanticAnalyzer: SemanticAnalyzer;
   private history: CompactionHistory;
   private eventEmitter: EventEmitter;
-  // BudgetedPruningStrategy removed: implemented and instantiated here but
-  // never selectable by any caller (dead code); see git history.
   private config: ContextManagerConfig;
-  private pinnedMessages: Map<string, PinnedMessage> = new Map();
   private readonly continuity: ContextContinuityStore;
   private lastQualityScore = 100;
   /** Provider-usage / estimate ratio learned from real prompt token counts. */
@@ -124,24 +93,7 @@ export class ContextManager {
       abortSignal: config.abortSignal,
     });
 
-    const pinningStrategy = new PinningStrategy({
-      model: config.llmModel,
-      abortSignal: config.abortSignal,
-    });
-
-    this.strategies = [
-      pinningStrategy,
-      new RMemoryStrategy({
-        model: config.llmModel,
-        abortSignal: config.abortSignal,
-        projectId: config.projectId,
-        historyFilePath: config.historyFilePath,
-      }),
-      summarizationStrategy,
-      new PruningStrategy(),
-    ];
-
-    // (Budgeted pruning was removed: it was never reachable from any caller.)
+    this.strategies = [summarizationStrategy];
   }
 
   getContinuity(): ContextContinuityStore { return this.continuity; }
@@ -183,16 +135,9 @@ export class ContextManager {
   }
 
   setLLMModel(model: any, abortSignal?: AbortSignal): void {
-    for (const s of this.strategies) {
-      if (s.name === "summarization" && typeof (s as any).setConfig === "function") {
-        (s as SummarizationStrategy).setConfig({ model, abortSignal });
-      }
-      if (s.name === "pinning" && typeof (s as any).setConfig === "function") {
-        (s as any).setConfig({ model, abortSignal });
-      }
-      if (s.name === "rmemory" && typeof (s as any).setConfig === "function") {
-        (s as any).setConfig({ model, abortSignal });
-      }
+    const strategy = this.strategies.find((item) => item.name === "summarization");
+    if (strategy && typeof (strategy as any).setConfig === "function") {
+      (strategy as SummarizationStrategy).setConfig({ model, abortSignal });
     }
   }
 
@@ -259,55 +204,6 @@ export class ContextManager {
     return { shouldCompact: false, reason: "approaching-threshold" };
   }
 
-  /**
-   * Scan messages and automatically pin those containing critical planning metadata
-   */
-  public autoPinKeyMessages(messages: Message[]): void {
-    // A previous turn's active request is no longer the active request.
-    // Keep explicit pins and enduring plans; rotate only automatic current pins.
-    for (const [id, pinnedMsg] of this.pinnedMessages.entries()) {
-      if (isCompactionSummaryText(pinnedMsg.content) || pinnedMsg.tag === "auto-current") {
-        this.pinnedMessages.delete(id);
-      }
-    }
-    let activeUserIndex = -1;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const msg = messages[i];
-      const body = contentToString(msg.content);
-      if (msg.role === "user" && !isCompactionSummaryText(body) &&
-          !body.startsWith("[RMemory Agent Memory Context]")) {
-        activeUserIndex = i;
-        break;
-      }
-    }
-
-    for (let i = 0; i < messages.length; i++) {
-      const msg = messages[i];
-      const content = contentToString(msg.content);
-
-      // Pin the initial user request and the active user request
-      // (Do NOT pin conversation summaries, tool results, or casual references)
-      const isInitialUserMsg = msg.role === "user" && i === 0 && !isCompactionSummaryText(content);
-
-      if (isInitialUserMsg || i === activeUserIndex) {
-        const contentPrefix = content.slice(0, 64);
-        const stableId = `${msg.role}:${msg.timestamp}:${contentPrefix}`;
-
-        // Add to pinned messages if not already pinned
-        if (!this.pinnedMessages.has(stableId)) {
-          this.addPinnedMessage(stableId, {
-            role: msg.role,
-            content: content,
-            timestamp: msg.timestamp,
-            pinnedAt: Date.now(),
-            originalIndex: i,
-            tag: i === activeUserIndex && !isInitialUserMsg ? "auto-current" : "auto-goal"
-          });
-        }
-      }
-    }
-  }
-
   async compact(
     messages: Message[],
     strategy?: CompactionStrategy,
@@ -326,7 +222,6 @@ export class ContextManager {
     }
     const startedAt = Date.now();
     this.setState("CHECKING");
-    this.autoPinKeyMessages(messages);
 
     try {
       const selectedStrategy = strategy || this.selectStrategy(messages);
@@ -345,7 +240,6 @@ export class ContextManager {
 
       const result = await selectedStrategy.execute(messages, {
         tokenBudget: options?.tokenBudget ?? defaultBudget,
-        pinnedMessageIds: options?.pinnedMessageIds ?? new Set(this.pinnedMessages.keys()),
         byteBudget: options?.byteBudget,
         preserveRecent: options?.preserveRecent,
         abortSignal: options?.abortSignal ?? abortSignal,
@@ -427,59 +321,7 @@ export class ContextManager {
       this.setState("FAILED");
       this.continuity.failure();
       this.emit("compaction:fail", error);
-      // Cancellation is an explicit user action, not a compaction failure:
-      // never overwrite the conversation via a recovery strategy after abort.
-      if (abortSignal?.aborted || (error instanceof Error && error.name === "AbortError")) throw error;
-      if ((error instanceof Error && error.name === "CompactionBusyError")) throw error;
-      const recovered = await this.recover(messages, error as Error);
-      recovered.messages = preserveContextFacts(messages, recovered.messages);
-      const quality = validateCompaction(messages, recovered.messages);
-      if (!quality.passed) throw new Error("Recovery quality gate failed: " + quality.missing.join(", "));
-      recovered.metadata.quality = quality;
-      this.lastQualityScore = quality.score;
-      const recoveredBefore = this.estimateTokensForAll(messages).total;
-      const recoveredBreakdown = this.estimateTokensForAll(recovered.messages);
-      const recoveredAfter = recoveredBreakdown.total;
-      this.lastCompactionInfo = {
-        strategy: recovered.metadata.strategy,
-        at: Date.now(),
-        durationMs: Date.now() - startedAt,
-        tokensBefore: recoveredBefore,
-        tokensAfter: recoveredAfter,
-        messagesBefore: messages.length,
-        messagesAfter: recovered.messages.length,
-        summaryChunks:
-          typeof recovered.metadata.summaryChunks === "number" ? recovered.metadata.summaryChunks : undefined,
-        summaryMs:
-          typeof recovered.metadata.summaryMs === "number" ? recovered.metadata.summaryMs : undefined,
-        usedFallback: true,
-        emergency: true,
-      };
-      this.lastCompactionFingerprint = {
-        rawTotal: Math.round((recoveredBreakdown.total + recoveredBreakdown.strippedTokens) * this.calibrationRatio),
-        messageCount: recovered.messages.length,
-      };
-      if (this.lastCompactionFingerprint.rawTotal > this.calculateThreshold()) {
-        recovered.metadata.postCompactionRawOverThreshold = true;
-        this.emit("compaction:oversized", {
-          strategy: recovered.metadata.strategy,
-          rawTotal: this.lastCompactionFingerprint.rawTotal,
-          threshold: this.calculateThreshold(),
-        });
-      }
-      const snapshot = this.continuity.capture(messages, recoveredBefore);
-      recovered.metadata.snapshotId = snapshot.messages.length ? snapshot.id : undefined;
-      recovered.metadata.pendingPersistence = {
-        event: {
-          id: this.generateId(), timestamp: Date.now(), strategy: recovered.metadata.strategy,
-          messagesBefore: messages.length, messagesAfter: recovered.messages.length,
-          tokensBefore: this.estimateTokensForAll(messages).total,
-          tokensAfter: this.estimateTokensForAll(recovered.messages).total,
-          summary: recovered.metadata.summary, reason: "emergency",
-        },
-        durationMs: Date.now() - startedAt, quality: quality.score, fallback: true,
-      };
-      return recovered;
+      throw error;
     } finally {
       this.setState("IDLE");
     }
@@ -544,77 +386,6 @@ export class ContextManager {
     this.tokenTracker.setModel(model);
   }
 
-  addPinnedMessage(messageId: string, data?: Partial<PinnedMessage>): void {
-    if (data) {
-      // Store full pinned message data
-      const pinned: PinnedMessage = {
-        id: messageId,
-        role: data.role || "unknown",
-        content: data.content || "",
-        timestamp: data.timestamp || Date.now(),
-        pinnedAt: data.pinnedAt || Date.now(),
-        originalIndex: data.originalIndex ?? -1,
-        agentTag: data.agentTag,
-        toolCalls: data.toolCalls,
-        toolResults: data.toolResults,
-        tag: data.tag,
-      };
-      this.pinnedMessages.set(messageId, pinned);
-    } else {
-      // Backward-compatible: just store ID with minimal data
-      if (!this.pinnedMessages.has(messageId)) {
-        this.pinnedMessages.set(messageId, {
-          id: messageId,
-          role: "unknown",
-          content: "",
-          timestamp: Date.now(),
-          pinnedAt: Date.now(),
-          originalIndex: -1,
-        });
-      }
-    }
-  }
-
-  removePinnedMessage(messageId: string): void {
-    this.pinnedMessages.delete(messageId);
-  }
-
-  /** Backward-compatible: returns just the set of pinned message IDs */
-  getPinnedMessages(): Set<string> {
-    return new Set(this.pinnedMessages.keys());
-  }
-
-  /** Returns full pinned message data as a Map */
-  getPinnedMessagesFull(): Map<string, PinnedMessage> {
-    return new Map(this.pinnedMessages);
-  }
-
-  /** Get a single pinned message by ID */
-  getPinnedMessage(messageId: string): PinnedMessage | undefined {
-    return this.pinnedMessages.get(messageId);
-  }
-
-  /** Update tag/label on a pinned message */
-  setPinnedMessageTag(messageId: string, tag: string): boolean {
-    const pinned = this.pinnedMessages.get(messageId);
-    if (!pinned) return false;
-    pinned.tag = tag;
-    return true;
-  }
-
-  /** Restore pinned messages from serialized data (for session restore) */
-  restorePinnedMessages(data: PinnedMessage[]): void {
-    this.pinnedMessages.clear();
-    for (const item of data) {
-      this.pinnedMessages.set(item.id, item);
-    }
-  }
-
-  /** Serialize pinned messages for persistence */
-  serializePinnedMessages(): PinnedMessage[] {
-    return Array.from(this.pinnedMessages.values());
-  }
-
   getHistory() {
     return this.history.getHistory();
   }
@@ -660,8 +431,7 @@ export class ContextManager {
   private selectStrategy(messages: Message[]): CompactionStrategy {
     const context = this.buildCompactionContext(messages);
 
-    // Automatic path prefers AI summarization (Pinning first, see the
-    // strategies array order). Budgeted pruning was removed as unreachable.
+    // Automatic path uses AI summarization.
     for (const strategy of this.strategies) {
       if (strategy.canHandle(context)) {
         return strategy;
@@ -675,8 +445,6 @@ export class ContextManager {
     return {
       messages,
       tokenBudget: this.calculateThreshold(),
-      hasPinnedMessages: this.pinnedMessages.size > 0,
-      pinnedMessageIds: new Set(this.pinnedMessages.keys()),
     };
   }
 
@@ -687,35 +455,6 @@ export class ContextManager {
 
     if (!result.metadata || !result.metadata.strategy) {
       throw new Error("Compaction result missing metadata");
-    }
-  }
-
-  private async recover(
-    messages: Message[],
-    error: Error
-  ): Promise<CompactionResult> {
-    this.setState("RECOVERING");
-    console.error("Compaction failed, attempting recovery:", error.message);
-
-    try {
-      const pruningStrategy = new PruningStrategy();
-      return await pruningStrategy.execute(messages, {
-        preserveRecent: 20,
-        // Budget-aware recovery: an unbounded keep-20 could still exceed
-        // the provider limit and loop straight back into overflow.
-        tokenBudget: Math.floor(this.calculateThreshold() * 0.6),
-      });
-    } catch (recoveryError) {
-      console.error("Recovery failed:", recoveryError);
-      return {
-        messages: messages.slice(-20),
-        metadata: {
-          strategy: "emergency-truncation",
-          reason: "all-strategies-failed",
-          messagesBefore: messages.length,
-          messagesAfter: Math.min(20, messages.length),
-        },
-      };
     }
   }
 
@@ -735,6 +474,5 @@ export class ContextManager {
 
   public dispose(): void {
     this.eventEmitter.removeAllListeners();
-    this.pinnedMessages.clear();
   }
 }

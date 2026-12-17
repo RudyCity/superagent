@@ -1,6 +1,6 @@
 /**
- * Owner-scoped Brain artifact metadata: no duplicated chat history or RMemory store.
- * Explicit human/agent-authored summaries become RMemory candidates, not implicit
+ * Owner-scoped Brain artifact metadata: no duplicated chat history or memory store.
+ * Explicit human/agent-authored summaries become annotated artifacts, not implicit
  * global memories or automatic cross-tenant writes.
  */
 import fs from "node:fs";
@@ -125,29 +125,6 @@ export function brainResumeContext(owner: string, sessionId: string, root = getR
     evidence: files.filter(v => v.path.startsWith("evidence/")),
     records,
     pendingScratch: files.filter(v => v.path.startsWith("scratch/")).slice(0, 80),
-    historyNote: "Chat history is stored in SuperAgent History SQLite; RMemory is a separate memory service.",
-  };
-}
-export function brainRMemoryCandidate(owner: string, sessionId: string, filePath: string, root = getRootConfigDir()) {
-  const { index } = paths(owner, sessionId, root);
-  const record = readIndex(index).records.find(v => v.path === filePath);
-  if (!record) throw new Error("Annotate artifact before exporting an RMemory candidate.");
-  const { dir } = paths(owner, sessionId, root);
-  const source = path.join(dir, validateDestination(filePath));
-  assertNoSymlink(dir, source);
-  const stat = fs.lstatSync(source);
-  if (!stat.isFile() || stat.nlink !== 1 || stat.size !== record.bytes ||
-    crypto.createHash("sha256").update(fs.readFileSync(source)).digest("hex") !== record.sha256) {
-    throw new Error("Brain artifact changed since annotation; re-annotate before RMemory promotion.");
-  }
-  if (record.summary.length > 800) throw new Error("Invalid memory candidate.");
-  return {
-    type: "task-summary",
-    scope: "project",
-    assertionKey: `brain:${sessionId}:${record.sha256.slice(0, 16)}`,
-    retentionClass: "task-summary",
-    content: `Brain artifact ${record.path} (session ${sessionId}): ${record.summary}. Tags: ${record.tags.join(", ")}.`,
-    source: "brain-artifact-metadata",
-    requiresExplicitRMemorySave: true,
+    historyNote: "Chat history is stored in SuperAgent History SQLite; long-term memory is a separate service.",
   };
 }

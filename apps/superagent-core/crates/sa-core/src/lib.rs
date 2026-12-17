@@ -41,7 +41,7 @@ pub mod prompt_capability;
 pub mod provider;
 pub mod ssh_proxy;
 pub mod prompt_domain;
-pub mod rmemory_tools;
+pub mod remember_tools;
 pub mod rune_natives;
 pub mod selfdev_tools;
 pub mod service_tools;

@@ -1,7 +1,7 @@
 /**
  * SuperAgent-owned runtime acceptance. Never touches a user's live port 7888,
  * MCP registrations or persistent memory. Tests compiled CLI, isolated server,
- * worker pool, bun:sqlite, and RMemory using Bun alone.
+ * worker pool, and bun:sqlite using Bun alone.
  */
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';

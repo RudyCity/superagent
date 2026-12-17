@@ -461,10 +461,7 @@ describe("Slash Commands: /settings & /setting-*", () => {
     expect(content).toContain("ACTIVE SERVER SESSIONS:");
   });
 
-  it("should trigger model downloads via /setting-rmemory download and /setting-classifier download", async () => {
-    await handleSlashCommand("/setting-rmemory download", mockCtx as any);
-    expect(addedLines.some((l) => l.content.includes("Triggering download for RMemory local embedding model"))).toBe(true);
-
+  it("should trigger model download via /setting-classifier download", async () => {
     await handleSlashCommand("/setting-classifier download", mockCtx as any);
     expect(addedLines.some((l) => l.content.includes("Senopati System-1 ONNX classifier"))).toBe(true);
   });
@@ -516,34 +513,6 @@ describe("Slash Commands: /settings & /setting-*", () => {
     handleSlashCommand("/setting-capacity 15", mockCtx as any);
     expect(getSettings().rateLimitCapacity).toBe(15);
     expect(addedLines[addedLines.length - 1].content).toContain("Rate limit capacity set to: 15");
-  });
-
-  it("should support /setting-rmemory command variants to update settings", async () => {
-    // Show usage when empty
-    await handleSlashCommand("/setting-rmemory", mockCtx as any);
-    expect(addedLines[addedLines.length - 1].content).toContain("Usage: /setting-rmemory");
-
-    // Toggle off
-    await handleSlashCommand("/setting-rmemory off", mockCtx as any);
-    expect(getSettings().enableRmemory).toBe(false);
-    expect(addedLines[addedLines.length - 1].content).toContain("DISABLED");
-
-    // Toggle on
-    await handleSlashCommand("/setting-rmemory on", mockCtx as any);
-    expect(getSettings().enableRmemory).toBe(true);
-    expect(addedLines[addedLines.length - 1].content).toContain("ENABLED");
-
-    // Set provider
-    await handleSlashCommand("/setting-rmemory provider openai", mockCtx as any);
-    expect(getSettings().rmemoryEmbeddingProvider).toBe("openai");
-
-    // Set model
-    await handleSlashCommand("/setting-rmemory model custom-model", mockCtx as any);
-    expect(getSettings().rmemoryEmbeddingModel).toBe("custom-model");
-
-    // Set dimensions
-    await handleSlashCommand("/setting-rmemory dimensions 512", mockCtx as any);
-    expect(getSettings().rmemoryEmbeddingDimensions).toBe(512);
   });
 
   it("should configure max agent loop iterations when running /setting-max-iterations", () => {

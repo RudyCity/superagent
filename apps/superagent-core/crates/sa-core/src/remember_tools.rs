@@ -1,6 +1,6 @@
-// RMemory tool family backed by the external `remember` service (MCP
+// Memory tool family backed by the external `remember` service (MCP
 // JSON-RPC over loopback HTTP). The former slice-local SQLite store and its
-// 21 rmemory_* tools were removed; the model-facing surface now mirrors
+// 21 legacy memory tools were removed; the model-facing surface now mirrors
 // remember's 15 MCP tools.
 
 use std::io::{Read, Write};
@@ -46,7 +46,7 @@ const REMEMBER_MUTATING_TOOLS: &[&str] = &[
     "remember_reflect",
 ];
 
-pub(crate) fn rmemory_project_id(workspace: &str) -> String {
+pub(crate) fn remember_project_id(workspace: &str) -> String {
     let normalized = normalized_project_path(workspace);
     let stable = if cfg!(windows) {
         normalized.to_lowercase()
@@ -106,7 +106,7 @@ fn remember_data_dir() -> PathBuf {
     } else {
         PathBuf::from(cfg.config_dir)
     };
-    base.join("rmemory")
+    base.join("remember")
 }
 
 fn generate_token() -> String {
@@ -654,7 +654,7 @@ pub(crate) fn execute_remember_tool(
     if !is_remember_tool(name) {
         return (format!("Error: unknown remember tool '{name}'"), true);
     }
-    let project_id = rmemory_project_id(&req.workspace);
+    let project_id = remember_project_id(&req.workspace);
     let mut object = args.as_object().cloned().unwrap_or_else(Map::new);
     let requested = object
         .get("tenant")
@@ -794,7 +794,7 @@ pub(crate) fn remember_add_entry(
     object.insert("metadata".to_string(), metadata);
     object.insert(
         "tenant".to_string(),
-        json!(rmemory_project_id(workspace)),
+        json!(remember_project_id(workspace)),
     );
     if let Some(agent) = agent {
         object.insert("agent".to_string(), json!(agent));
@@ -810,7 +810,7 @@ pub(crate) fn remember_get_entry(
 ) -> Result<Option<Value>, String> {
     let arguments = json!({
         "id": id,
-        "tenant": rmemory_project_id(workspace)
+        "tenant": remember_project_id(workspace)
     });
     match mcp_call("remember_get", arguments) {
         Ok(text) => serde_json::from_str(&text)
@@ -826,7 +826,7 @@ pub(crate) fn remember_reflect_store(
     prune_after_days: u64,
 ) -> Result<Value, String> {
     let arguments = json!({
-        "tenant": rmemory_project_id(workspace),
+        "tenant": remember_project_id(workspace),
         "prune_after_days": prune_after_days,
         "dry_run": false
     });
@@ -1121,7 +1121,7 @@ mod tests {
     fn remember_rejects_unknown_tool_and_foreign_tenant() {
         let req = request("C:/tmp/remember-test-workspace");
         let (text, is_err) =
-            execute_remember_tool(&req, "rmemory_search", &json!({"query": "x"}));
+            execute_remember_tool(&req, "old_memory_search", &json!({"query": "x"}));
         assert!(is_err);
         assert!(text.contains("unknown remember tool"));
         let (text, is_err) = execute_remember_tool(

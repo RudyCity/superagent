@@ -43,7 +43,6 @@ describe("ContextContinuityStore", () => {
   it("ignores summary and memory injection when selecting the current user request", () => {
     expect(activeUserRequest([...data,
       user("[System Conversation Summary]: old transcript", 6),
-      user("[RMemory Agent Memory Context]: injected", 7),
     ])).toBe("Fix the webhook retry");
   });
 

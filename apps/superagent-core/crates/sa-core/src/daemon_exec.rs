@@ -902,9 +902,9 @@ fn bridge_repeated_skill_failures(
     if !valid {
         return Ok("insufficient_evidence".to_string());
     }
-    let memory_project_id = crate::rmemory_tools::rmemory_project_id(workspace);
+    let memory_project_id = crate::remember_tools::remember_project_id(workspace);
     let memory_id = format!("skill-regression-{name}-{version}");
-    if crate::rmemory_tools::remember_get_entry(workspace, &memory_id)?.is_some() {
+    if crate::remember_tools::remember_get_entry(workspace, &memory_id)?.is_some() {
         return Ok("already_exists".to_string());
     }
     let now_ms = now_ms_i64();
@@ -943,7 +943,7 @@ fn bridge_repeated_skill_failures(
     let content = format!(
         "[project:{memory_project_id}] Skill '{name}' encountered repeated execution failures. Review project-specific preconditions and the linked run IDs before invoking or revising this skill. This is unverified advisory evidence."
     );
-    let stored = crate::rmemory_tools::remember_add_entry(
+    let stored = crate::remember_tools::remember_add_entry(
         workspace,
         &memory_id,
         &content,
@@ -1088,9 +1088,9 @@ fn bridge_negative_skill_feedback(
     if !name_ok || !version_ok || !feedback_ok {
         return Err("Invalid version-bound negative feedback reference.".to_string());
     }
-    let project_id = crate::rmemory_tools::rmemory_project_id(workspace);
+    let project_id = crate::remember_tools::remember_project_id(workspace);
     let memory_id = format!("skill-feedback-{skill_name}-{skill_version}");
-    if crate::rmemory_tools::remember_get_entry(workspace, &memory_id)?.is_some() {
+    if crate::remember_tools::remember_get_entry(workspace, &memory_id)?.is_some() {
         return Ok("already_exists".to_string());
     }
     let now_ms = now_ms_i64();
@@ -1121,7 +1121,7 @@ fn bridge_negative_skill_feedback(
     let content = format!(
         "[project:{project_id}] Skill '{skill_name}' received negative user feedback on immutable version {skill_version}. Review the linked feedback evidence and preconditions before using or revising it."
     );
-    let stored = crate::rmemory_tools::remember_add_entry(
+    let stored = crate::remember_tools::remember_add_entry(
         workspace,
         &memory_id,
         &content,
@@ -5696,7 +5696,7 @@ fn history_prune_dry_run(db_path: &str) -> Value {
 /// Maintenance pass backed by remember reflect: consolidate related memories and prune
 /// superseded entries older than 30 days, followed by the history-retention dry run.
 fn run_memory_sweep(db_path: &str, workspace: &str) -> Result<String, String> {
-    let memory = crate::rmemory_tools::remember_reflect_store(workspace, 30)?;
+    let memory = crate::remember_tools::remember_reflect_store(workspace, 30)?;
     let history = history_prune_dry_run(db_path);
     Ok(json!({ "memory": memory, "history": history }).to_string())
 }

@@ -5,34 +5,6 @@ import os from "os";
 import { randomUUID } from "node:crypto";
 
 const headlessAgentHarness = vi.hoisted(() => ({ instances: [] as any[] }));
-const retentionSweepHarness = vi.hoisted(() => ({
-  runMemoryRetentionSweep: vi.fn(async () => ({
-    mode: "applied",
-    projectId: "p-test",
-    scanned: 2,
-    eligibleToExpire: 1,
-    skippedQuarantined: 0,
-    byScope: { project: 1, global: 0 },
-    exportTruncated: false,
-    items: [],
-    markedExpired: 1,
-    conflicts: 0,
-    skipped: 0,
-    failed: 0,
-    results: [{ id: "old-memory", scope: "project", status: "marked_expired" }],
-  })),
-}));
-const skillLearningHarness = vi.hoisted(() => ({
-  bridgeRepeatedSkillFailures: vi.fn(async () => ({
-    status: "insufficient_evidence",
-    evidenceRunIds: [] as string[],
-  })),
-}));
-
-vi.mock("../src/core/skills/skillLearningBridge.js", () => ({
-  bridgeRepeatedSkillFailures: skillLearningHarness.bridgeRepeatedSkillFailures,
-}));
-
 const gatewayHarness = vi.hoisted(() => ({
   config: null as any,
   adapters: {} as Record<string, { sendReply: (...args: any[]) => Promise<boolean> }>,
@@ -44,10 +16,6 @@ vi.mock("../src/core/gateway/gatewayManager.js", () => ({
     getConfig: () => gatewayHarness.config,
     getAdapter: (channel: string) => gatewayHarness.adapters[channel],
   },
-}));
-
-vi.mock("../src/core/memoryRetentionSweep.js", () => ({
-  runMemoryRetentionSweep: retentionSweepHarness.runMemoryRetentionSweep,
 }));
 
 vi.mock("../src/core/agent.js", () => ({
@@ -151,8 +119,6 @@ describe("DaemonScheduler", () => {
 
   beforeEach(() => {
     originalConfigDir = process.env.SUPERAGENT_CONFIG_DIR;
-    retentionSweepHarness.runMemoryRetentionSweep.mockClear();
-    skillLearningHarness.bridgeRepeatedSkillFailures.mockClear();
     headlessAgentHarness.instances.length = 0;
     gatewayHarness.config = {
       enabled: true,
@@ -496,7 +462,7 @@ describe("DaemonScheduler", () => {
     expect(failureRuns[0].errorMessage).toContain("[REDACTED_AUTH]");
   });
 
-  it("runs the system memory retention sweep as built-in maintenance without invoking the LLM runner", async () => {
+  it("runs the system history retention sweep as built-in maintenance without invoking the LLM runner", async () => {
     const agentRunner = vi.fn(async () => "the LLM runner must not execute the system task");
     scheduler.setAgentRunner(agentRunner);
     const job = scheduler.addJob({
@@ -510,11 +476,7 @@ describe("DaemonScheduler", () => {
     const result = await scheduler.triggerJobNow(job.id);
     expect(result.success).toBe(true);
     expect(agentRunner).not.toHaveBeenCalled();
-    expect(retentionSweepHarness.runMemoryRetentionSweep).toHaveBeenCalledWith({
-      projectPath: fs.realpathSync(tmpDir),
-      apply: true,
-    });
-    expect(result.output).toContain("marked_expired");
+    expect(result.output).toContain("history");
     const run = listDaemonRuns({ jobId: job.id, limit: 1 })[0];
     expect(run.status).toBe("success");
     expect(JSON.parse(run.executionPolicyJson)).toMatchObject({
@@ -685,40 +647,6 @@ describe("DaemonScheduler", () => {
     expect(result.error).toMatch(/symbolic-link|symlink traversal/i);
     expect(runner).not.toHaveBeenCalled();
     expect(listDaemonRuns({ jobId: job.id, limit: 1 })[0]).toMatchObject({ status: "error" });
-  });
-
-  it("bridges repeated failures of an actually executed pinned skill, preserving the run outcome", async () => {
-    // Skip expensive lifecycle setup here: the positive fully-approved pin test
-    // separately validates that resolvePinnedSkill cannot bypass approval.
-    (scheduler as any).resolvePinnedSkill = vi.fn(async () => ({
-      reference: "learning-probe@abcdef123456",
-      content: "# Safe approved workflow\nReview preconditions.",
-      contentSha256: "abcdef123456",
-    }));
-    const runner = vi.fn(async () => { throw new Error("provider rejected invocation"); });
-    scheduler.setAgentRunner(runner);
-    const job = scheduler.addJob({
-      name: "Pinned skill failure learning",
-      cronExpression: "0 4 * * *",
-      prompt: "Apply the pinned workflow",
-      workspace: tmpDir,
-      pinnedSkillVersion: "learning-probe@abcdef123456",
-    });
-
-    const first = await scheduler.triggerJobNow(job.id);
-    const second = await scheduler.triggerJobNow(job.id);
-    expect(first.success).toBe(false);
-    expect(second.success).toBe(false);
-    expect(runner).toHaveBeenCalledTimes(2);
-    const runs = listDaemonRuns({ jobId: job.id, limit: 5 });
-    expect(runs).toHaveLength(2);
-    expect(runs.map(run => run.status)).toEqual(["error", "error"]);
-    expect(skillLearningHarness.bridgeRepeatedSkillFailures).toHaveBeenCalledTimes(2);
-    expect(skillLearningHarness.bridgeRepeatedSkillFailures).toHaveBeenLastCalledWith({
-      jobId: job.id,
-      workspacePath: fs.realpathSync(tmpDir),
-      pinnedSkillVersion: "learning-probe@abcdef123456",
-    });
   });
 
   it("runs a scheduler job with a fully approved pinned skill and records the immutable version", async () => {

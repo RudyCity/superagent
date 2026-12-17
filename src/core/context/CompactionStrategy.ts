@@ -9,8 +9,6 @@ export function isCompactionSummaryText(value: string): boolean {
 export interface CompactionContext {
   messages: Message[];
   tokenBudget: number;
-  hasPinnedMessages: boolean;
-  pinnedMessageIds?: Set<string>;
 }
 
 export interface CompactionCost {
@@ -35,7 +33,6 @@ export interface CompactionOptions {
   tokenBudget?: number;
   preserveRecent?: number;
   customPrompt?: string;
-  pinnedMessageIds?: Set<string>;
   byteBudget?: number;
   /** Pass AbortSignal so long-running strategies (e.g. LLM summarization) can be cancelled. */
   abortSignal?: AbortSignal;

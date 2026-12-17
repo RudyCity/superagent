@@ -12,7 +12,7 @@ import {
   setMasterTokens,
   setLastMasterPromptTokens
 } from "./tools/state.js";
-import type { ContextManager, ContextManagerConfig, PinnedMessage } from "./context/index.js";
+import type { ContextManager, ContextManagerConfig } from "./context/index.js";
 import { getActivePreset, saveSessionPreset } from "./config/jsonConfig.js";
 import { cleanAssistantResponse } from "../utils/text.js";
 import { saveSessionToDb, loadSessionFromDb } from "./storage/historySessions.js";
@@ -84,8 +84,6 @@ export class Conversation {
   private compactLocked = false;
   private sessionHistoryFilePath: string | null = null;
   public lastCapturedTimestamp = 0;
-  /** Pinned messages loaded from file, waiting for ContextManager to be initialized */
-  private pendingPinnedMessages: PinnedMessage[] | null = null;
   /**
    * P2: index of the single rolling eviction-summary message inside `messages`,
    * or -1 when none exists. Tracked so repeated evictions merge into that one
@@ -107,14 +105,9 @@ export class Conversation {
     this.contextConfig = { ...config };
     this.contextManager = new CM(config);
 
-    // Restore any pinned messages that were loaded from file before ContextManager existed
-    if (this.pendingPinnedMessages && this.pendingPinnedMessages.length > 0) {
-      this.contextManager.restorePinnedMessages(this.pendingPinnedMessages);
-      this.pendingPinnedMessages = null;
-    }
   }
 
-  /** Reconnect snapshots and pin state to the resumed session, never the prior one. */
+  /** Reconnect snapshots to the resumed session, never the prior one. */
   async rebindContextManagerForSession(filePath: string): Promise<void> {
     if (this.contextConfig) {
       await this.initContextManager({ ...this.contextConfig, historyFilePath: filePath });
@@ -170,8 +163,7 @@ export class Conversation {
       const text = contentToString(m.content);
       // The rolling eviction summary is bookkeeping, not a user request: keep it
       // out of preview/display-name derivation.
-      return !text.startsWith("[RMemory Agent Memory Context]:") &&
-        !text.startsWith(EVICTION_SUMMARY_PREFIX);
+      return !text.startsWith(EVICTION_SUMMARY_PREFIX);
     });
     const firstUser = userMessages[0];
     const lastUser = userMessages[userMessages.length - 1];
@@ -191,7 +183,7 @@ export class Conversation {
     }
 
     const formatSnippet = (text: string, maxLen = 45) => {
-      let clean = text.replace(/\[(RMemory|TencentDB|Emergency|Context|SYS|System)[^\]]*\]/gi, '')
+      let clean = text.replace(/\[(TencentDB|Emergency|Context|SYS|System)[^\]]*\]/gi, '')
         .replace(/<\/?user_request>/gi, '')
         .replace(/<[^>]+>/g, '')
         .replace(/^(\/[a-zA-Z0-9_-]+\s*)+/g, '')
@@ -226,10 +218,6 @@ export class Conversation {
         historyFilePath: inst.historyFilePath || (agent && typeof agent.getCurrentHistoryFilePath === "function" ? agent.getCurrentHistoryFilePath() : undefined)
       };
     });
-
-    const pinnedMessages = this.contextManager
-      ? this.contextManager.serializePinnedMessages()
-      : (this.pendingPinnedMessages || []);
 
     let activePreset: any = undefined;
     try {
@@ -267,8 +255,7 @@ export class Conversation {
         timestamp: m.timestamp || Date.now(),
         sequenceOrder: idx,
         turnId: this.currentTurnId,
-      })),
-      pinnedMessages ? JSON.stringify(pinnedMessages) : undefined
+      }))
     );
   }
 
@@ -288,7 +275,6 @@ export class Conversation {
       if (m.role !== "user") return false;
       const text = contentToString(m.content);
       return (
-        !text.startsWith("[RMemory Agent Memory Context]:") &&
         !text.startsWith(EVICTION_SUMMARY_PREFIX) &&
         !text.startsWith("[SYS]") &&
         !text.startsWith("ADVISOR") &&
@@ -313,7 +299,7 @@ export class Conversation {
     }
 
     const formatSnippet = (text: string, maxLen = 45) => {
-      let clean = text.replace(/\[(RMemory|TencentDB|Emergency|Context|SYS|System)[^\]]*\]/gi, '')
+      let clean = text.replace(/\[(TencentDB|Emergency|Context|SYS|System)[^\]]*\]/gi, '')
         .replace(/<\/?user_request>/gi, '')
         .replace(/<[^>]+>/g, '')
         .replace(/^(\/[a-zA-Z0-9_-]+\s*)+/g, '')
@@ -348,10 +334,6 @@ export class Conversation {
         historyFilePath: inst.historyFilePath || (agent && typeof agent.getCurrentHistoryFilePath === "function" ? agent.getCurrentHistoryFilePath() : undefined)
       };
     });
-
-    const pinnedMessages = this.contextManager
-      ? this.contextManager.serializePinnedMessages()
-      : (this.pendingPinnedMessages || []);
 
     let activePreset: any = undefined;
     try {
@@ -389,15 +371,13 @@ export class Conversation {
         timestamp: m.timestamp || Date.now(),
         sequenceOrder: idx,
         turnId: this.currentTurnId,
-      })),
-      pinnedMessages ? JSON.stringify(pinnedMessages) : undefined
+      }))
     );
   }
 
   async loadFromFile(filePath: string): Promise<void> {
     if (this.compactLocked) throw new Error("Cannot change sessions during compaction");
     this.sessionHistoryFilePath = filePath;
-    this.pendingPinnedMessages = null;
     try {
       const sid = path.basename(filePath, ".json");
       const dbResult = loadSessionFromDb(sid);
@@ -427,12 +407,6 @@ export class Conversation {
         // A freshly loaded transcript has brand-new indices: never inherit the
         // previous session's summary pointer.
         this.evictionSummaryIndex = -1;
-        if (dbResult.pinnedMessagesJson) {
-          try {
-            const pinned = JSON.parse(dbResult.pinnedMessagesJson);
-            if (Array.isArray(pinned)) this.pendingPinnedMessages = pinned;
-          } catch {}
-        }
         if (dbResult.session.activePreset) {
           try {
             const preset = JSON.parse(dbResult.session.activePreset);
@@ -659,7 +633,6 @@ export class Conversation {
       const text = contentToString(m.content);
       if (m.role === "user") {
         if (this.isEvictionSummary(m)) continue;
-        if (text.startsWith("[RMemory Agent Memory Context]:")) continue;
         if (text.trim()) {
           requests.push(clip(text, 160));
           lastUserInstruction = clip(text, 200);
@@ -733,47 +706,10 @@ export class Conversation {
 
   addMessage(msg: Message): void {
     this.messages.push(msg);
-    this.autoPinCriticalContext(msg);
     if (this.messages.length > this.maxHistory) {
       this.evictOldestMessages(this.messages.length - this.maxHistory);
     }
     this.stripOldToolResults(2);
-  }
-
-  /**
-   * Auto-pin critical continuity context so it survives compaction/eviction:
-   * - the first user instruction (original task + constraints), pinned once;
-   * - the most recent tool error body, refreshed on each new failure.
-   * No-op when ContextManager is not initialized. Never throws.
-   */
-  private autoPinCriticalContext(msg: Message): void {
-    if (!this.contextManager) return;
-    try {
-      if (msg.role === "user") {
-        const text = contentToString(msg.content).trim();
-        if (text && !this.isEvictionSummary(msg) && !text.startsWith("[RMemory Agent Memory Context]:")) {
-          if (!this.contextManager.getPinnedMessagesFull().has("auto:first-instruction")) {
-            this.contextManager.addPinnedMessage("auto:first-instruction", {
-              role: "user",
-              content: text.slice(0, 2000),
-              tag: "auto-pin",
-            });
-          }
-        }
-      }
-      const results = msg.toolResults || [];
-      for (const tr of results) {
-        if (tr.isError && tr.result?.trim()) {
-          this.contextManager.addPinnedMessage("auto:last-error", {
-            role: "user",
-            content: `[Last tool error] ${tr.name}: ${tr.result.slice(0, 1000)}`,
-            tag: "auto-pin",
-          });
-        }
-      }
-    } catch {
-      // Pinning is best-effort continuity; never break the addMessage hot path.
-    }
   }
 
   addUserMessage(content: MessageContent): void {
@@ -840,10 +776,6 @@ export class Conversation {
   clear(): void {
     this.messages = [];
     this.evictionSummaryIndex = -1;
-    this.pendingPinnedMessages = null;
-    if (this.contextManager) {
-      this.contextManager.restorePinnedMessages([]);
-    }
     setHistoricalSuperagentTokens(0);
     setMasterTokens(0, 0);
     setLastMasterPromptTokens(0);
@@ -867,8 +799,7 @@ export class Conversation {
     // assistant/tool messages, leaving the agent with no current objective.
     const activeRequest = [...this.messages].reverse().find((m) =>
       m.role === "user" &&
-      !/\[(?:System Conversation Summary|Emergency Summary - Context Pruned)/.test(contentToString(m.content)) &&
-      !contentToString(m.content).startsWith("[RMemory Agent Memory Context]")
+      !/\[(?:System Conversation Summary|Emergency Summary - Context Pruned)/.test(contentToString(m.content))
     );
 
     // Capture any existing rolling summary before splicing shifts indexes,

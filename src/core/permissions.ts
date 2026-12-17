@@ -1385,7 +1385,6 @@ const READ_ONLY_MODE_TOOLS = new Set([
   "search_history",
   "search_pinned_knowledge",
   "load_pinned_session",
-  "rmemory_search",
   "git_status",
   "git_diff",
   "git_log",

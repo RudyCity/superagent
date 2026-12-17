@@ -19,7 +19,6 @@ const {
   getLocalOfficeCliPath,
   isOfficeCliInstalledLocally,
   isOfficeCliInstalledGlobally,
-  isRmemoryInstalled
 } = await import("../src/core/androidSetup.js");
 
 describe("androidSetup", () => {
@@ -122,8 +121,4 @@ describe("androidSetup", () => {
     expect(installed).toBe(true);
   });
 
-  it("should check if r-memory is installed", async () => {
-    const installed = await isRmemoryInstalled();
-    expect(typeof installed).toBe("boolean");
-  });
 });

@@ -21,7 +21,7 @@ import { getRootConfigDir } from "../../config/paths.js";
 import { cliBridgeTool } from "../../tools/cliBridgeTool.js";
 import { MAX_DELEGATE_TIMEOUT_MS, MIN_DELEGATE_TIMEOUT_MS } from "../../tools/cliBridgeTimeouts.js";
 import { beginBrainTransfer, inspectBrainTransfer, appendBrainTransfer, finishBrainTransfer, abortBrainTransfer, cleanupBrainTransfers } from "../../brain/brainTransfers.js";
-import { annotateBrainArtifact, searchBrainArtifacts, brainResumeContext, brainRMemoryCandidate } from "../../brain/brainIndex.js";
+import { annotateBrainArtifact, searchBrainArtifacts, brainResumeContext } from "../../brain/brainIndex.js";
 import { promoteBrainDelegation, promoteBrainDelegationBatch } from "../../brain/brainDelegationArtifacts.js";
 import { recoverBrainArtifactPromotion } from "../../brain/brainArtifactTransaction.js";
 import { recordBrainEvent, summarizeBrainEvents } from "../../brain/brainObservability.js";
@@ -44,7 +44,7 @@ export const BRAIN_MCP_TOOL_DEFS = [
           "storage", "metrics", "retention.preview", "cleanup.prepare", "cleanup.confirm",
           "artifact.import", "artifact.read", "cleanup",
           "transfer.begin", "transfer.status", "transfer.append", "transfer.finish", "transfer.abort", "transfer.gc",
-          "artifact.annotate", "artifact.search", "session.resume", "memory.candidate", "delegate.promote", "delegate.promote.batch", "artifact.recover",
+            "artifact.annotate", "artifact.search", "session.resume", "delegate.promote", "delegate.promote.batch", "artifact.recover",
           "delegate.start", "delegate.get", "delegate.tail", "delegate.cancel", "delegate.jobs",
           "task.create", "task.list", "task.get", "task.claim", "task.status", "task.checkpoint",
           "task.handoff", "task.transfer", "task.resume", "task.reconcile", "task.delegate.start", "task.autostart",
@@ -360,7 +360,6 @@ async function dispatchBrainMcpToolInternal(
       case "artifact.annotate": return result(annotateBrainArtifact(principal, id, String(args.filePath || ""), String(args.summary || ""), args.tags as string[] | undefined));
       case "artifact.search": return result(searchBrainArtifacts(principal, String(args.query || "")));
       case "session.resume": return result(brainResumeContext(principal, id));
-      case "memory.candidate": return result(brainRMemoryCandidate(principal, id, String(args.filePath || "")));
       case "delegate.promote": return result(await promoteBrainDelegation(principal, id, String(args.jobId || ""), typeof args.filename === "string" ? args.filename : undefined, typeof args.sourceArtifactPath==="string"?args.sourceArtifactPath:undefined));
       case "delegate.promote.batch": return result(await promoteBrainDelegationBatch(principal,id,String(args.jobId||"")));
       case "artifact.recover": return result(recoverBrainArtifactPromotion(principal,id));

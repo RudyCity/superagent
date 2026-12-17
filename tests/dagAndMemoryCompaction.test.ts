@@ -1,17 +1,11 @@
-﻿import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import "./mocks/optionalEsmSpies.js";
 import fs from "fs";
 import os from "os";
 import path from "path";
 import { saveSharedMemoryTool } from "../src/core/tools/sharedMemoryTools.js";
 import * as configModule from "../src/core/config.js";
-import * as rmemoryUtilModule from "../src/core/rmemoryUtil.js";
 import * as execaModule from "execa";
-
-const mockUpdateAtomic = vi.fn().mockResolvedValue({ id: "1", updated_at: "now" });
-const mockDeleteAtomic = vi.fn().mockResolvedValue({ deleted_count: 1 });
-
-let settings = { enableRmemory: false };
 
 const isolatedConfigDir = path.join(os.tmpdir(), `superagent-dag-test-${process.pid}`);
 let originalConfigDir: string | undefined;
@@ -28,23 +22,12 @@ beforeEach(() => {
     fs.rmSync(isolatedConfigDir, { recursive: true, force: true });
   } catch {}
 
-  settings = { enableRmemory: false };
-  vi.spyOn(configModule, "getSettings").mockImplementation(() => settings);
-  vi.spyOn(configModule, "updateSettings" as any).mockImplementation((s: any) => { settings = { ...settings, ...s }; });
+  vi.spyOn(configModule, "getSettings").mockReturnValue({} as any);
+  vi.spyOn(configModule, "updateSettings" as any).mockImplementation(() => {});
   vi.spyOn(configModule, "getRootConfigDir").mockReturnValue("/dummy/config/dir");
   vi.spyOn(configModule, "ensureGlobalConfigDir").mockReturnValue("/dummy/config/dir");
   vi.spyOn(configModule, "getGlobalConfigDir").mockReturnValue("/dummy/config/dir");
 
-  vi.spyOn(rmemoryUtilModule, "getRMemoryClient").mockReturnValue({
-    updateAtomic: mockUpdateAtomic,
-    deleteAtomic: mockDeleteAtomic,
-  } as any);
-  vi.spyOn(rmemoryUtilModule, "isRmemoryActive").mockImplementation(async () => {
-    return !!settings.enableRmemory;
-  });
-
-  mockUpdateAtomic.mockClear();
-  mockDeleteAtomic.mockClear();
 });
 
 afterEach(() => {
@@ -65,8 +48,6 @@ describe("Shared Memory Compaction (MemoryRepo, D-3)", () => {
     // the DB file survives across tests. Clear rows instead of the dir.
     const { getHistoryDb } = await import("../src/core/storage/historyCore.js");
     getHistoryDb().prepare("DELETE FROM memory_records WHERE kind = 'shared'").run();
-    mockUpdateAtomic.mockClear();
-    mockDeleteAtomic.mockClear();
   });
 
   it("should prune memories older than 7 days and keep at most 30 entries", async () => {
@@ -120,21 +101,4 @@ describe("Shared Memory Compaction (MemoryRepo, D-3)", () => {
     expect(entries[0].projectPath).toBeUndefined();
   });
 
-  it("does not shadow-sync shared memory to RMemory (D-3: single store)", async () => {
-    const { saveSharedEntry, listSharedEntries } = await import("../src/core/storage/memoryRepo.js");
-    settings.enableRmemory = true;
-    saveSharedEntry({ key: "to-prune", value: "prune me", source: "system", scope: "project", projectPath: process.cwd(), timestamp: Date.now() - 10 * 24 * 60 * 60 * 1000 });
-
-    await saveSharedMemoryTool.execute({
-      key: "new-key",
-      value: "new-val",
-    }, process.cwd());
-
-    // No dual-write: the repo is the only store, prune is DB-local.
-    expect(mockUpdateAtomic).not.toHaveBeenCalled();
-    expect(mockDeleteAtomic).not.toHaveBeenCalled();
-    const keys = listSharedEntries().map((m) => m.key);
-    expect(keys).not.toContain("to-prune");
-    expect(keys).toContain("new-key");
-  });
 });

@@ -173,7 +173,6 @@ describe("countUserTurns", () => {
     const turns = countUserTurns([
       { role: "user", content: "first request" },
       { role: "assistant", content: "working" },
-      { role: "user", content: "[RMemory Agent Memory Context]: recalled facts" },
       { role: "user", content: "[System Conversation Summary]: earlier work" },
       { role: "tool", content: "" },
       { role: "user", content: [{ type: "text", text: "second request" }] },

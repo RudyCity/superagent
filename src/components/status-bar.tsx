@@ -31,7 +31,6 @@ export interface StatusBarProps {
   worktreeCount: number;
   lastSpeed: number | null;
   formatCompactNumber: (val: number) => string;
-  rmemoryStatus?: "online" | "offline" | "ready" | "disabled";
   activeDevHook?: string | null;
   workspace?: string;
   isProcessing?: boolean;
@@ -67,7 +66,6 @@ export const StatusBar = memo(function StatusBar(props: StatusBarProps) {
     formatCompactNumber,
     lastSpeed,
     isProcessing = false,
-    rmemoryStatus,
     activeChainName,
     activeChainNodeCount,
     activeLocks,
@@ -178,30 +176,6 @@ export const StatusBar = memo(function StatusBar(props: StatusBarProps) {
               <Text color={FOOTER_PALETTE.accent} bold>DETR: ON </Text>
             </>
           ) : null}
-          {rmemoryStatus === "online" && (
-            <>
-              <Text color="gray"> • </Text>
-              <Text color={FOOTER_PALETTE.memory} bold>Mem: ON</Text>
-            </>
-          )}
-          {rmemoryStatus === "offline" && (
-            <>
-              <Text color="gray"> • </Text>
-              <Text color={FOOTER_PALETTE.danger} bold>Mem: OFFLINE</Text>
-            </>
-          )}
-          {rmemoryStatus === "ready" && (
-            <>
-              <Text color="gray"> • </Text>
-              <Text color={FOOTER_PALETTE.memory} bold>Mem: READY</Text>
-            </>
-          )}
-          {(rmemoryStatus === "disabled" || !rmemoryStatus) && (
-            <>
-              <Text color="gray"> • </Text>
-              <Text color={FOOTER_PALETTE.muted}>Mem: OFF</Text>
-            </>
-          )}
         </Box>
         <Box flexShrink={0}>
           <Text color={FOOTER_PALETTE.accent} bold>

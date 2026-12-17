@@ -86,10 +86,6 @@ describe("tool registry consistency", () => {
       "run_command",
       "bash",
       "manage_mcp",
-      "rmemory_save",
-      "rmemory_conversation_add",
     ]));
-    expect(reviewerNames).not.toEqual(expect.arrayContaining(["rmemory_save", "rmemory_conversation_add"]));
-    expect(softwareTesterNames).not.toEqual(expect.arrayContaining(["rmemory_save", "rmemory_conversation_add"]));
   });
 });
