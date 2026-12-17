@@ -66,6 +66,8 @@ const BUILTIN_DESCRIPTIONS: Record<string, string> = {
   "/setting-procs-limit": "Set processes visible limit",
   "/setting-hide-timeline": "Hide or show the timeline lines connecting turns (on or off)",
   "/setting-hide-mcp-activity": "Hide or show MCP tool-call activity in the chat (on or off)",
+  "/setting-remember-auto-recall": "Enable or disable automatic project/global remember recall (on or off)",
+  "/setting-remember-auto-summarize": "Enable or disable storing LLM compaction summaries in remember (on or off)",
   "/setting-team-coordination": "Enable or disable the shared team goal/task board (on or off)",
   "/setting-max-subagents": "Set how many subagent rows are listed above the input (1-10)",
   "/setting-startup-prompt": "Configure whether to show or skip the startup setup prompt (on or off)",
@@ -720,6 +722,14 @@ export function getDashboardSuggestions(originalQuery: string, cursorPosition: n
       const possibilities = [
         "/setting-hide-mcp-activity on",
         "/setting-hide-mcp-activity off",
+      ];
+      return filterSuggestions(possibilities, query);
+    }
+
+    if (mainCommand === "/setting-remember-auto-recall" || mainCommand === "/setting-remember-auto-summarize") {
+      const possibilities = [
+        `${mainCommand} on`,
+        `${mainCommand} off`,
       ];
       return filterSuggestions(possibilities, query);
     }

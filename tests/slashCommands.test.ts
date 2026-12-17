@@ -626,6 +626,46 @@ describe("Slash Commands: /settings & /setting-*", () => {
     expect(DEFAULT_CONFIG.settings?.timeContextEnabled).toBe(true);
   });
 
+  it("should configure remember auto toggles via slash commands", () => {
+    handleSlashCommand("/setting-remember-auto-recall", mockCtx as any);
+    expect(addedLines[addedLines.length - 1].content).toContain("Usage: /setting-remember-auto-recall");
+
+    handleSlashCommand("/setting-remember-auto-recall invalid", mockCtx as any);
+    expect(addedLines[addedLines.length - 1].content).toContain("Usage: /setting-remember-auto-recall");
+
+    handleSlashCommand("/setting-remember-auto-recall off", mockCtx as any);
+    expect(getSettings().rememberAutoRecall).toBe(false);
+    expect(addedLines[addedLines.length - 1].content).toContain("recall disabled");
+
+    handleSlashCommand("/setting-remember-auto-recall on", mockCtx as any);
+    expect(getSettings().rememberAutoRecall).toBe(true);
+    expect(addedLines[addedLines.length - 1].content).toContain("recall enabled");
+
+    handleSlashCommand("/setting-remember-auto-summarize", mockCtx as any);
+    expect(addedLines[addedLines.length - 1].content).toContain("Usage: /setting-remember-auto-summarize");
+
+    handleSlashCommand("/setting-remember-auto-summarize off", mockCtx as any);
+    expect(getSettings().rememberAutoSummarize).toBe(false);
+    expect(addedLines[addedLines.length - 1].content).toContain("summarization disabled");
+
+    handleSlashCommand("/setting-remember-auto-summarize on", mockCtx as any);
+    expect(getSettings().rememberAutoSummarize).toBe(true);
+    expect(addedLines[addedLines.length - 1].content).toContain("summarization enabled");
+  });
+
+  it("defaults remember auto toggles to enabled", () => {
+    expect(DEFAULT_CONFIG.settings?.rememberAutoRecall).toBe(true);
+    expect(DEFAULT_CONFIG.settings?.rememberAutoSummarize).toBe(true);
+  });
+
+  it("suggests remember auto toggle commands and values", () => {
+    const commands = getDashboardSuggestions("/setting-remember-auto");
+    expect(commands).toContain("/setting-remember-auto-recall");
+    expect(commands).toContain("/setting-remember-auto-summarize");
+    expect(getDashboardSuggestions("/setting-remember-auto-recall ")).toContain("/setting-remember-auto-recall off");
+    expect(getDashboardSuggestions("/setting-remember-auto-summarize ")).toContain("/setting-remember-auto-summarize on");
+  });
+
   it("should return autocomplete suggestions for setting-hide-mcp-activity", () => {
     const s1 = getDashboardSuggestions("/setting-hide");
     expect(s1).toContain("/setting-hide-mcp-activity");
@@ -959,5 +999,4 @@ describe("Slash Command: /login", () => {
     expect(addedLines[0].content).toContain("Successfully updated provider profile: custom-p (custom)");
   });
 });
-
 

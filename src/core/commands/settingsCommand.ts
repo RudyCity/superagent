@@ -107,6 +107,8 @@ export const settingsCommand: SlashCommand = {
         `│ • Processes Limit    : ${s.maxProcsVisible} items`,
         `│ • Force Prompt Tools : ${s.forcePromptBasedToolCalling ? "ENABLED" : "DISABLED"}`,
         `│ • Time Context Block : ${s.timeContextEnabled !== false ? "ENABLED (per-step clock + zone)" : "DISABLED"}`,
+        `│ • Remember Auto Recall: ${s.rememberAutoRecall !== false ? "ENABLED (project + global)" : "DISABLED"}`,
+        `│ • Remember Auto Summary: ${s.rememberAutoSummarize !== false ? "ENABLED (LLM summaries -> episodic memory)" : "DISABLED"}`,
         `│ • Hide Timeline Line : ${s.hideTimeline ? "ENABLED" : "DISABLED"}`,
         `│ • MCP Activity (chat): ${s.hideMcpActivity !== false ? "HIDDEN (journal only)" : "VISIBLE"}`,
         `│ • Team Coordination: ${s.teamCoordination === true ? "ENABLED (shared board)" : "DISABLED"}`,
@@ -139,6 +141,8 @@ export const settingsCommand: SlashCommand = {
         "  /setting-hide-timeline <on|off>",
         "  /setting-hide-mcp-activity <on|off> (on = journal only, off = show in chat)",
         "  /setting-time-context <on|off> (per-step clock/zone block in every prompt)",
+        "  /setting-remember-auto-recall <on|off> (auto-inject project/global remember context)",
+        "  /setting-remember-auto-summarize <on|off> (store non-fallback LLM compaction summaries in remember)",
         "  /setting-team-coordination <on|off> (on = shared goal/task board tools)",
         "  /setting-fastpath-rules <0-300> (condensed AGENTS.md digest on the conversational fast path; 0 = off)",
         "  /setting-max-subagents <1-10> (subagent rows listed above the input)",
@@ -710,6 +714,86 @@ export const settingTimeContextCommand: SlashCommand = {
   }
 };
 
+// /setting-remember-auto-recall command
+export const settingRememberAutoRecallCommand: SlashCommand = {
+  name: "setting-remember-auto-recall",
+  description: "Enable or disable automatic project/global remember recall in the primary-agent system prompt",
+  execute(args, ctx) {
+    const now = Date.now();
+    const val = args.trim().toLowerCase();
+    if (!val || (val !== "on" && val !== "off")) {
+      const enabled = getSettings().rememberAutoRecall !== false;
+      ctx.addLine({
+        type: "system",
+        content:
+          "Usage: /setting-remember-auto-recall <on|off>\n" +
+          "  on  = relevant project/global remember memories are injected automatically into the system prompt\n" +
+          "  off = no automatic recall; remember tools stay available for explicit use\n" +
+          `Current value: ${enabled ? "on" : "off"}`,
+        timestamp: now,
+      });
+      return;
+    }
+    const enabled = val === "on";
+    try {
+      updateSettings({ rememberAutoRecall: enabled });
+      ctx.addLine({
+        type: "system",
+        content: enabled
+          ? "✓ Automatic remember recall enabled. Relevant project/global memories are injected into the primary-agent system prompt."
+          : "✓ Automatic remember recall disabled. No memory context is injected automatically; remember tools remain available.",
+        timestamp: now,
+      });
+    } catch (err: any) {
+      ctx.addLine({
+        type: "error",
+        content: `Failed to save setting: ${err.message}`,
+        timestamp: now,
+      });
+    }
+  }
+};
+
+// /setting-remember-auto-summarize command
+export const settingRememberAutoSummarizeCommand: SlashCommand = {
+  name: "setting-remember-auto-summarize",
+  description: "Enable or disable storing non-fallback LLM compaction summaries in remember",
+  execute(args, ctx) {
+    const now = Date.now();
+    const val = args.trim().toLowerCase();
+    if (!val || (val !== "on" && val !== "off")) {
+      const enabled = getSettings().rememberAutoSummarize !== false;
+      ctx.addLine({
+        type: "system",
+        content:
+          "Usage: /setting-remember-auto-summarize <on|off>\n" +
+          "  on  = non-fallback LLM compaction summaries are stored as episodic remember memories\n" +
+          "  off = compaction summaries stay local to session history only\n" +
+          `Current value: ${enabled ? "on" : "off"}`,
+        timestamp: now,
+      });
+      return;
+    }
+    const enabled = val === "on";
+    try {
+      updateSettings({ rememberAutoSummarize: enabled });
+      ctx.addLine({
+        type: "system",
+        content: enabled
+          ? "✓ Automatic remember summarization enabled. Non-fallback LLM compaction summaries are stored as episodic memories."
+          : "✓ Automatic remember summarization disabled. Compaction summaries are no longer persisted to remember.",
+        timestamp: now,
+      });
+    } catch (err: any) {
+      ctx.addLine({
+        type: "error",
+        content: `Failed to save setting: ${err.message}`,
+        timestamp: now,
+      });
+    }
+  }
+};
+
 // /setting-max-subagents command
 export const settingMaxSubagentsCommand: SlashCommand = {
   name: "setting-max-subagents",
@@ -1114,6 +1198,8 @@ registry.register(settingForcePromptToolsCommand);
 registry.register(settingHideTimelineCommand);
 registry.register(settingHideMcpActivityCommand);
 registry.register(settingTimeContextCommand);
+registry.register(settingRememberAutoRecallCommand);
+registry.register(settingRememberAutoSummarizeCommand);
 registry.register(settingTeamCoordinationCommand);
 registry.register(settingMaxSubagentsCommand);
 registry.register(settingStartupPromptCommand);
