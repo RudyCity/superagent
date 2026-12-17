@@ -491,38 +491,35 @@ fn run() -> i32 {
             return 1;
         }
     };
-    if let Err(error) = listener.set_nonblocking(true) {
-        eprintln!("superagent-core: could not set listener nonblocking: {error}");
-        return 1;
-    }
     println!("SuperAgent Core (Rune slice 1) listening on http://127.0.0.1:{}", cli.port);
     let _ = io::stdout().flush();
 
     // The Rune Vm is !Send, so it lives on this thread and requests are
     // dispatched into it serially over a channel. Connection threads own
     // socket I/O (including long-lived SSE streams) and never touch the Vm.
+    //
+    // Accepting runs on its own thread and the Vm blocks on the channel: the
+    // previous single loop polled `accept` and slept 2 ms per iteration, which
+    // put a ~5 ms floor on every API call (measured against a plain event loop
+    // at 0.1 ms) and made init/chat/approve feel sluggish.
     let (dispatch_tx, dispatch_rx) = mpsc::channel::<Dispatch>();
-    loop {
+    let accept_tx = dispatch_tx.clone();
+    std::thread::spawn(move || loop {
         match listener.accept() {
             Ok((stream, _)) => {
-                let tx = dispatch_tx.clone();
+                let tx = accept_tx.clone();
                 std::thread::spawn(move || handle_connection(stream, tx));
             }
-            Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {}
-            Err(_) => {}
+            // A failed accept is not fatal: back off briefly so a persistent
+            // error cannot spin the thread.
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
         }
-        loop {
-            match dispatch_rx.try_recv() {
-                Ok(d) => {
-                    let envelope = dispatch(&mut engine, &d.req);
-                    let _ = d.reply.send(envelope);
-                }
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => break,
-            }
-        }
-        std::thread::sleep(std::time::Duration::from_millis(2));
+    });
+    while let Ok(request) = dispatch_rx.recv() {
+        let envelope = dispatch(&mut engine, &request.req);
+        let _ = request.reply.send(envelope);
     }
+    0
 }
 
 
