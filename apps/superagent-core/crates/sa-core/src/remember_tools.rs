@@ -609,7 +609,7 @@ fn call_mcp_tool(
     Ok(text.to_string())
 }
 
-fn mcp_call(name: &str, arguments: Value) -> Result<String, String> {
+pub(crate) fn mcp_call(name: &str, arguments: Value) -> Result<String, String> {
     let mut guard = runtime_lock()
         .lock()
         .map_err(|_| "remember runtime lock poisoned".to_string())?;
@@ -785,6 +785,7 @@ pub(crate) fn remember_add_entry(
     tags: &[&str],
     metadata: Value,
     agent: Option<&str>,
+    importance: Option<f64>,
 ) -> Result<Value, String> {
     let mut object = Map::new();
     object.insert("content".to_string(), json!(content));
@@ -798,6 +799,9 @@ pub(crate) fn remember_add_entry(
     );
     if let Some(agent) = agent {
         object.insert("agent".to_string(), json!(agent));
+    }
+    if let Some(importance) = importance {
+        object.insert("importance".to_string(), json!(importance));
     }
     let text = mcp_call("remember_add", Value::Object(object))?;
     serde_json::from_str(&text)

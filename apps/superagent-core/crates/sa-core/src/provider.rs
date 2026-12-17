@@ -79,10 +79,23 @@ pub(crate) fn run_provider_turn_inner(
         return Err("Provider model is empty".to_string());
     }
 
+    let live = req.subagent.is_none();
+    let auto_memory = if live && crate::remember_auto::auto_memory_enabled() {
+        let query = crate::compaction::ctx_active_user_request(&messages);
+        crate::remember_auto::remember_auto_recall(&req.workspace, &query)
+    } else {
+        None
+    };
+    let mut system_prompt = req.system_prompt.clone();
+    if let Some(memory) = &auto_memory {
+        if !system_prompt.is_empty() {
+            system_prompt.push_str("\n\n");
+        }
+        system_prompt.push_str(memory);
+    }
     if compact {
         maybe_compact(req, &mut messages, &mut seqs);
     }
-    let live = req.subagent.is_none();
 
     let mut final_text = String::new();
     let mut all_calls: Vec<Value> = Vec::new();
@@ -98,10 +111,10 @@ pub(crate) fn run_provider_turn_inner(
             strip_old_tool_results(sp.as_deref(), &mut messages);
         }
         let mut req_messages: Vec<Value> = Vec::new();
-        if !req.system_prompt.is_empty() {
+        if !system_prompt.is_empty() {
             req_messages.push(serde_json::json!({
                 "role": "system",
-                "content": req.system_prompt,
+                "content": system_prompt,
             }));
         }
         req_messages.extend(messages.iter().cloned());
@@ -1247,4 +1260,3 @@ pub(crate) fn provider_http(
         usage: usage_captured,
     })
 }
-

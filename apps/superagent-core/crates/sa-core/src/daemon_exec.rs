@@ -951,6 +951,7 @@ fn bridge_repeated_skill_failures(
         &["skill-regression", "advisory", "quarantined"],
         metadata,
         Some("superagent-daemon"),
+        None,
     )?;
     let written = stored.get("metadata").cloned().unwrap_or(Value::Null);
     let evidence_ok = written
@@ -1129,6 +1130,7 @@ fn bridge_negative_skill_feedback(
         &["skill-feedback", "advisory", "quarantined"],
         metadata,
         Some("superagent-daemon"),
+        None,
     )?;
     let written = stored.get("metadata").cloned().unwrap_or(Value::Null);
     let evidence_ok = written

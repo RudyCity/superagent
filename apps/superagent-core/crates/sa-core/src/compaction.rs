@@ -434,7 +434,7 @@ const SUMMARY_SYSTEM_PROMPT: &str =
 
 pub(crate) fn build_final_prompt(material: &str) -> String {
     format!(
-        "You are a helper system node. Summarize the assistant conversation history into a clear, human-readable summary.\n\nStructure:\n### 🎯 User Goal\n- What the user requested.\n\n### 🛠️ Key Actions Taken\n- Key actions, research, writing, artifacts, commands, and decisions where relevant.\n\n### 🔍 Current State\n- Current state, open questions, and test/build status where relevant.\n\n### 📌 Decisions, Pending Work & Blockers\n- Explicit decisions and their reasons.\n- Unfinished tasks, pending checklist items, and next steps.\n- Blockers, errors, and failed attempts with their cause.\n\nKeep the summary natural, clear, direct, and formatted with clean Markdown bullet points. Preserve key file paths, function names, and technical decisions. Do not invent details that are absent below.\n\n---\nCONVERSATION MATERIAL:\n{material}"
+        "You are a helper system node. Summarize the assistant conversation history into a clear, human-readable summary.\n\nStructure:\n### 🎯 User Goal\n- What the user requested.\n\n### 🛠️ Key Actions Taken\n- Key actions, research, writing, artifacts, commands, and decisions where relevant.\n\n### 🔍 Current State\n- Current state, open questions, and test/build status where relevant.\n\n### 📌 Decisions, Pending Work & Blockers\n- Explicit decisions and their reasons.\n- Unfinished tasks, pending checklist items, and next steps.\n- Blockers, errors, and failed attempts with their cause.\n\nKeep the summary natural, clear, direct, and formatted with clean Markdown bullet points. Preserve key file paths, function names, and technical decisions. This summary is also stored in long-term memory for later recall, so keep durable user preferences, decisions, constraints, and unfinished tasks explicit. Do not invent details that are absent below.\n\n---\nCONVERSATION MATERIAL:\n{material}"
     )
 }
 
@@ -1171,6 +1171,22 @@ pub(crate) fn maybe_compact(req: &TurnRequest, messages: &mut Vec<Value>, seqs: 
     preserve_context_facts(messages, &mut result);
     let (quality_passed, quality_score, _q_missing, _q_warnings) =
         validate_compaction_quality(messages, &result);
+    if crate::remember_auto::auto_memory_enabled()
+        && !used_fallback
+        && req.subagent.is_none()
+        && !to_summarize.is_empty()
+        && !summary.trim().is_empty()
+    {
+        let _ = crate::remember_auto::remember_store_compaction_summary(
+            &req.workspace,
+            &req.session_id,
+            through_seq,
+            &summary,
+            quality_score,
+            quality_passed,
+            &req.provider_model,
+        );
+    }
     let tokens_after: i64 = sys_est + result.iter().map(msg_est).sum::<i64>();
     if let Ok(conn) = open_rw() {
         ensure_compaction_fallback_column(&conn);
