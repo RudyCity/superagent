@@ -767,6 +767,8 @@ pub struct TurnRequest {
     pub(crate) provider_model: String,
     pub(crate) provider_type: String,
     pub(crate) provider_error: String,
+    /// Ready-to-send header lines (`Name: value`) from a plugin provider recipe.
+    pub(crate) provider_headers: Vec<String>,
     pub(crate) system_prompt: String,
     pub(crate) model_limit: i64,
     pub(crate) working_limit: i64,

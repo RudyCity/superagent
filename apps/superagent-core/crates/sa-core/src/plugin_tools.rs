@@ -16,121 +16,133 @@ use crate::host::{
 };
 
 #[derive(Clone, Default)]
-struct PlRun {
-    exec: Option<String>,
-    import: Option<String>,
-    timeout_ms: Option<i64>,
+pub(crate) struct PlRun {
+    pub(crate) exec: Option<String>,
+    pub(crate) import: Option<String>,
+    pub(crate) timeout_ms: Option<i64>,
 }
 
 #[derive(Clone)]
-struct PlTool {
-    name: String,
-    description: String,
-    parameters: Value,
-    tier: String,
-    risk: String,
-    toolsets: Vec<String>,
-    run: PlRun,
+pub(crate) struct PlTool {
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) parameters: Value,
+    pub(crate) tier: String,
+    pub(crate) risk: String,
+    pub(crate) toolsets: Vec<String>,
+    pub(crate) run: PlRun,
 }
 
 #[derive(Clone)]
-struct PlCommand {
-    name: String,
-    aliases: Vec<String>,
-    description: String,
-    run: PlRun,
+pub(crate) struct PlCommand {
+    pub(crate) name: String,
+    pub(crate) aliases: Vec<String>,
+    pub(crate) description: String,
+    pub(crate) run: PlRun,
 }
 
 #[derive(Clone)]
-struct PlEvent {
-    event: String,
-    on_tools: Vec<String>,
-    can_deny: bool,
-    can_patch: bool,
-    run: PlRun,
+pub(crate) struct PlEvent {
+    pub(crate) event: String,
+    pub(crate) on_tools: Vec<String>,
+    pub(crate) can_deny: bool,
+    pub(crate) can_patch: bool,
+    pub(crate) run: PlRun,
 }
 
 #[derive(Clone)]
-struct PlPrompt {
-    id: String,
-    slot: String,
-    path: String,
-    priority: f64,
-    budget_tokens: f64,
+pub(crate) struct PlPrompt {
+    pub(crate) id: String,
+    pub(crate) slot: String,
+    pub(crate) path: String,
+    pub(crate) priority: f64,
+    pub(crate) budget_tokens: f64,
+    pub(crate) when: Value,
 }
 
 #[derive(Clone)]
-struct PlProvider {
-    id: String,
-    base_url: Option<String>,
-    run: Option<PlRun>,
+pub(crate) struct PlProvider {
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) description: String,
+    pub(crate) base_url: Option<String>,
+    pub(crate) env_keys: Vec<String>,
+    pub(crate) headers: Value,
+    pub(crate) run: Option<PlRun>,
 }
 
 #[derive(Clone)]
-struct PlChannel {
-    id: String,
-    run: Option<PlRun>,
+pub(crate) struct PlChannel {
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) allow_all: bool,
+    pub(crate) allowed_user_ids: Vec<String>,
+    pub(crate) run: Option<PlRun>,
 }
 
 #[derive(Clone)]
-struct PlHttp {
-    id: String,
-    method: String,
-    path: String,
-    auth: String,
-    verify: String,
-    allow_unsigned_loopback: bool,
-    max_body_bytes: i64,
-    run: Option<PlRun>,
+pub(crate) struct PlHttp {
+    pub(crate) id: String,
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) auth: String,
+    pub(crate) verify: String,
+    pub(crate) allow_unsigned_loopback: bool,
+    pub(crate) max_body_bytes: i64,
+    pub(crate) config_keys: Vec<String>,
+    pub(crate) run: Option<PlRun>,
 }
 
 #[derive(Clone)]
-struct PlUi {
-    id: String,
-    slot: String,
+pub(crate) struct PlUi {
+    pub(crate) id: String,
+    pub(crate) slot: String,
+    pub(crate) title: String,
+    pub(crate) view: Value,
 }
 
 #[derive(Clone, Default)]
-struct PlPermissions {
-    fs_read: Vec<String>,
-    fs_write: Vec<String>,
-    net: bool,
-    exec: Vec<(String, Option<String>)>,
-    env_read: Vec<String>,
+pub(crate) struct PlPermissions {
+    pub(crate) fs_read: Vec<String>,
+    pub(crate) fs_write: Vec<String>,
+    pub(crate) net: bool,
+    pub(crate) exec: Vec<(String, Option<String>)>,
+    pub(crate) env_read: Vec<String>,
 }
 
 #[derive(Clone)]
-struct PlManifest {
-    id: String,
-    name: String,
-    version: String,
-    description: String,
-    author: Option<String>,
-    schema: String,
-    legacy: bool,
-    dir_name: String,
-    dir: String,
-    source_file: String,
-    kind: Vec<String>,
-    engine_entry: Option<String>,
-    config_defaults: Value,
-    permissions: PlPermissions,
-    tools: Vec<PlTool>,
-    commands: Vec<PlCommand>,
-    events: Vec<PlEvent>,
-    prompts: Vec<PlPrompt>,
-    skills: Vec<String>,
-    providers: Vec<PlProvider>,
-    channels: Vec<PlChannel>,
-    http: Vec<PlHttp>,
-    ui: Vec<PlUi>,
+pub(crate) struct PlManifest {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) version: String,
+    pub(crate) description: String,
+    pub(crate) author: Option<String>,
+    pub(crate) schema: String,
+    pub(crate) legacy: bool,
+    pub(crate) dir_name: String,
+    pub(crate) dir: String,
+    pub(crate) source_file: String,
+    pub(crate) kind: Vec<String>,
+    pub(crate) engine_entry: Option<String>,
+    pub(crate) engine_superagent: Option<String>,
+    pub(crate) config_defaults: Value,
+    pub(crate) permissions: PlPermissions,
+    pub(crate) tools: Vec<PlTool>,
+    pub(crate) commands: Vec<PlCommand>,
+    pub(crate) events: Vec<PlEvent>,
+    pub(crate) prompts: Vec<PlPrompt>,
+    pub(crate) skills: Vec<String>,
+    pub(crate) providers: Vec<PlProvider>,
+    pub(crate) channels: Vec<PlChannel>,
+    pub(crate) http: Vec<PlHttp>,
+    pub(crate) ui: Vec<PlUi>,
 }
 
 #[derive(Clone)]
-struct PlIssue {
-    severity: String,
-    code: String,
-    message: String,
+pub(crate) struct PlIssue {
+    pub(crate) severity: String,
+    pub(crate) code: String,
+    pub(crate) message: String,
 }
 
 impl PlIssue {
@@ -150,7 +162,7 @@ impl PlIssue {
     }
 }
 
-fn pl_valid_slug(s: &str) -> bool {
+pub(crate) fn pl_valid_slug(s: &str) -> bool {
     // ^[a-z0-9][a-z0-9-]{1,48}$
     let b = s.as_bytes();
     if b.len() < 2 || b.len() > 49 {
@@ -188,7 +200,7 @@ fn pl_default_parameters() -> Value {
     serde_json::json!({"type": "object", "properties": {}, "required": []})
 }
 
-fn pl_normalize_run(raw: Option<&Value>, fallback_exec: Option<&str>) -> Option<PlRun> {
+pub(crate) fn pl_normalize_run(raw: Option<&Value>, fallback_exec: Option<&str>) -> Option<PlRun> {
     let mut run = PlRun::default();
     if let Some(obj) = raw.and_then(|v| v.as_object()) {
         let exec = pl_as_string(obj.get("exec"), "");
@@ -525,6 +537,10 @@ fn pl_parse_v2(
         .unwrap_or_default();
     let entry = pl_as_string(engine_raw.get("entry"), "");
     let entry_opt = if entry.is_empty() { None } else { Some(entry.clone()) };
+    let engine_superagent = {
+        let value = pl_as_string(engine_raw.get("superagent"), "");
+        if value.is_empty() { None } else { Some(value) }
+    };
 
     let mut tools: Vec<PlTool> = Vec::new();
     if let Some(Value::Array(raw_tools)) = contributes.get("tools") {
@@ -706,6 +722,7 @@ fn pl_parse_v2(
                 path: prompt_path,
                 priority: pl_as_number(obj.get("priority"), 0.0),
                 budget_tokens: pl_as_number(obj.get("budgetTokens"), 600.0),
+                when: obj.get("when").cloned().unwrap_or(Value::Null),
             });
         }
     }
@@ -735,8 +752,16 @@ fn pl_parse_v2(
             };
             let base_url = pl_as_string(obj.get("baseUrl"), "");
             providers.push(PlProvider {
-                id,
+                id: id.clone(),
+                label: pl_as_string(obj.get("label"), &id).trim().to_string(),
+                description: pl_as_string(obj.get("description"), "").trim().to_string(),
                 base_url: if base_url.is_empty() { None } else { Some(base_url) },
+                env_keys: pl_as_string_array(obj.get("envKeys")),
+                headers: obj
+                    .get("headers")
+                    .filter(|v| v.is_object())
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!({})),
                 run: pl_normalize_run(obj.get("run"), fallback.as_deref()),
             });
         }
@@ -776,7 +801,13 @@ fn pl_parse_v2(
                 ));
                 continue;
             }
-            channels.push(PlChannel { id, run: Some(run) });
+            channels.push(PlChannel {
+                label: pl_as_string(obj.get("label"), &id).trim().to_string(),
+                allow_all: obj.get("allowAll") == Some(&Value::Bool(true)),
+                allowed_user_ids: pl_as_string_array(obj.get("allowedUserIds")),
+                id,
+                run: Some(run),
+            });
         }
     }
 
@@ -856,7 +887,6 @@ fn pl_parse_v2(
                     ));
                 }
             }
-            let _ = config_keys;
             http.push(PlHttp {
                 id: pl_as_string(obj.get("id"), &format!("{}:{}", method, route_path))
                     .trim()
@@ -875,6 +905,7 @@ fn pl_parse_v2(
                 },
                 allow_unsigned_loopback: obj.get("allowUnsignedLoopback") == Some(&Value::Bool(true)),
                 max_body_bytes: clamped as i64,
+                config_keys,
                 run: Some(run),
             });
         }
@@ -901,7 +932,16 @@ fn pl_parse_v2(
                 ));
                 continue;
             }
-            ui.push(PlUi { id, slot });
+            ui.push(PlUi {
+                id,
+                slot,
+                title: pl_as_string(obj.get("title"), "").trim().to_string(),
+                view: obj
+                    .get("view")
+                    .filter(|v| v.is_object())
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!({})),
+            });
         }
     }
 
@@ -928,6 +968,7 @@ fn pl_parse_v2(
         source_file: source_file.to_string(),
         kind: Vec::new(),
         engine_entry: entry_opt,
+        engine_superagent,
         config_defaults,
         permissions: pl_normalize_permissions(raw.get("permissions")),
         tools,
@@ -1071,6 +1112,7 @@ fn pl_parse_legacy(
         source_file: source_file.to_string(),
         kind: Vec::new(),
         engine_entry: None,
+        engine_superagent: None,
         config_defaults: serde_json::json!({}),
         permissions: pl_normalize_permissions(None),
         tools,
@@ -1088,7 +1130,7 @@ fn pl_parse_legacy(
     (Some(manifest), issues)
 }
 
-fn pl_read_manifest(dir: &str, dir_name: &str) -> (Option<PlManifest>, Vec<PlIssue>) {
+pub(crate) fn pl_read_manifest(dir: &str, dir_name: &str) -> (Option<PlManifest>, Vec<PlIssue>) {
     for file_name in ["plugin.json", "hook.json"] {
         let candidate = Path::new(dir).join(file_name);
         if !candidate.is_file() {
@@ -1145,14 +1187,14 @@ fn pl_read_manifest(dir: &str, dir_name: &str) -> (Option<PlManifest>, Vec<PlIss
     )
 }
 
-struct PlResolved {
-    dir: String,
-    staged: bool,
-    manifest: PlManifest,
-    issues: Vec<PlIssue>,
+pub(crate) struct PlResolved {
+    pub(crate) dir: String,
+    pub(crate) staged: bool,
+    pub(crate) manifest: PlManifest,
+    pub(crate) issues: Vec<PlIssue>,
 }
 
-fn pl_resolve_plugin(workspace: &str, id: &str) -> Option<PlResolved> {
+pub(crate) fn pl_resolve_plugin(workspace: &str, id: &str) -> Option<PlResolved> {
     let slug = id.trim();
     if !pl_valid_slug(slug) {
         return None;
@@ -1196,7 +1238,7 @@ fn pl_master_key() -> Option<Vec<u8>> {
     }
 }
 
-fn pl_hmac_sha256(key: &[u8], msg: &[u8]) -> Vec<u8> {
+pub(crate) fn pl_hmac_sha256(key: &[u8], msg: &[u8]) -> Vec<u8> {
     use sha2::{Digest, Sha256};
     let mut key_block = [0u8; 64];
     if key.len() > 64 {
@@ -1317,7 +1359,7 @@ fn pl_trust_override(plugin_id: &str) -> Option<String> {
     }
 }
 
-fn pl_resolve_trust(manifest: &PlManifest) -> String {
+pub(crate) fn pl_resolve_trust(manifest: &PlManifest) -> String {
     if let Some(ov) = pl_trust_override(&manifest.id) {
         return ov;
     }
@@ -1330,7 +1372,7 @@ fn pl_resolve_trust(manifest: &PlManifest) -> String {
     "user".to_string()
 }
 
-fn pl_provenance_findings(manifest: &PlManifest) -> Vec<PlIssue> {
+pub(crate) fn pl_provenance_findings(manifest: &PlManifest) -> Vec<PlIssue> {
     if manifest.dir.is_empty() {
         return Vec::new();
     }
@@ -1370,7 +1412,7 @@ fn pl_provenance_findings(manifest: &PlManifest) -> Vec<PlIssue> {
     Vec::new()
 }
 
-fn pl_has_runtime_surfaces(m: &PlManifest) -> bool {
+pub(crate) fn pl_has_runtime_surfaces(m: &PlManifest) -> bool {
     if !m.providers.is_empty() || !m.channels.is_empty() || !m.http.is_empty() || !m.ui.is_empty() {
         return true;
     }
@@ -1383,7 +1425,7 @@ fn pl_has_runtime_surfaces(m: &PlManifest) -> bool {
         || any_import(m.providers.iter().filter_map(|p| p.run.clone()).collect())
 }
 
-fn pl_operator_findings(manifest: &PlManifest) -> Vec<PlIssue> {
+pub(crate) fn pl_operator_findings(manifest: &PlManifest) -> Vec<PlIssue> {
     if pl_trust_override(&manifest.id).is_some() {
         return Vec::new();
     }
@@ -1417,7 +1459,7 @@ fn pl_operator_findings(manifest: &PlManifest) -> Vec<PlIssue> {
     findings
 }
 
-fn pl_read_entry(manifest: &PlManifest) -> Option<(String, String)> {
+pub(crate) fn pl_read_entry(manifest: &PlManifest) -> Option<(String, String)> {
     let entry = manifest
         .engine_entry
         .clone()
@@ -1506,7 +1548,7 @@ fn pl_unlisted_exec_binaries(manifest: &PlManifest) -> Vec<String> {
     offenders
 }
 
-fn pl_validate_trust_policy(manifest: &PlManifest, trust: &str) -> (Vec<String>, Vec<String>) {
+pub(crate) fn pl_validate_trust_policy(manifest: &PlManifest, trust: &str) -> (Vec<String>, Vec<String>) {
     let mut errors: Vec<String> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     if trust == "staged" {
@@ -1569,7 +1611,7 @@ fn pl_validate_trust_policy(manifest: &PlManifest, trust: &str) -> (Vec<String>,
     (errors, warnings)
 }
 
-fn pl_analyze_entry(manifest: &PlManifest) -> (Vec<String>, Vec<String>) {
+pub(crate) fn pl_analyze_entry(manifest: &PlManifest) -> (Vec<String>, Vec<String>) {
     let mut errors: Vec<String> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     let Some((file, content)) = pl_read_entry(manifest) else {
@@ -1616,7 +1658,7 @@ fn pl_analyze_entry(manifest: &PlManifest) -> (Vec<String>, Vec<String>) {
     (errors, warnings)
 }
 
-fn pl_summarize_permissions(m: &PlManifest) -> Value {
+pub(crate) fn pl_summarize_permissions(m: &PlManifest) -> Value {
     serde_json::json!({
         "fsRead": m.permissions.fs_read,
         "fsWrite": m.permissions.fs_write,
@@ -1626,11 +1668,11 @@ fn pl_summarize_permissions(m: &PlManifest) -> Value {
     })
 }
 
-fn pl_compact_json(v: &Value) -> String {
+pub(crate) fn pl_compact_json(v: &Value) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| "{}".to_string())
 }
 
-fn pl_pretty_json(v: &Value) -> String {
+pub(crate) fn pl_pretty_json(v: &Value) -> String {
     serde_json::to_string_pretty(v).unwrap_or_else(|_| "{}".to_string())
 }
 
@@ -1818,9 +1860,29 @@ pub(crate) fn execute_plugin_scaffold(
     for (relative, content) in &files {
         let target = format!("{}/{}", dir, relative);
         if let Some(parent) = Path::new(&target).parent() {
-            let _ = std::fs::create_dir_all(parent);
+            if std::fs::create_dir_all(parent).is_err() {
+                let _ = std::fs::remove_dir_all(&dir);
+                return (
+                    pl_compact_json(&serde_json::json!({
+                        "ok": false,
+                        "error": format!("failed to create the staging directory for {relative}; the plugin was not staged"),
+                    })),
+                    false,
+                );
+            }
         }
-        let _ = std::fs::write(&target, content);
+        if std::fs::write(&target, content).is_err() {
+            // A silently ignored write used to leave a manifest-only staging
+            // folder that later reads as "already exists".
+            let _ = std::fs::remove_dir_all(&dir);
+            return (
+                pl_compact_json(&serde_json::json!({
+                    "ok": false,
+                    "error": format!("failed to write {relative}; the plugin was not staged"),
+                })),
+                false,
+            );
+        }
     }
     if !pl_record_provenance(&dir, &id, "0.1.0") {
         let _ = std::fs::remove_dir_all(&dir);
@@ -1967,7 +2029,7 @@ pub(crate) fn pl_split_shell_words(input: &str) -> Vec<String> {
     out
 }
 
-fn pl_restricted_env(allowlist: &[String]) -> Vec<(String, String)> {
+pub(crate) fn pl_restricted_env(allowlist: &[String]) -> Vec<(String, String)> {
     const KEYS: &[&str] = &[
         "PATH", "Path", "PATHEXT", "HOME", "USERPROFILE", "SystemRoot", "WINDIR", "TEMP", "TMP",
         "APPDATA", "LOCALAPPDATA", "ComSpec", "SHELL", "LANG", "LC_ALL",
@@ -2026,15 +2088,7 @@ pub(crate) fn execute_plugin_test(
             false,
         );
     };
-    let Some(exec) = contribution.run.exec.clone() else {
-        return (
-            pl_compact_json(&serde_json::json!({
-                "ok": false,
-                "error": "in-process handlers are not executable in M1",
-            })),
-            false,
-        );
-    };
+    let (contrib_name, contrib_run) = (contribution.name.clone(), contribution.run.clone());
     let confirmed = session_granted(&req.session_id)
         || yolo_mode() == "full"
         || yolo_mode() == "scoped"
@@ -2053,19 +2107,55 @@ pub(crate) fn execute_plugin_test(
         serde_json::json!({
             "api": 1,
             "plugin": resolved.manifest.id,
-            "contribution": {"type": "tool", "id": contribution.name},
+            "contribution": {"type": "tool", "id": contrib_name},
             "args": payload,
             "context": {"cwd": req.workspace, "dryRun": true},
             "config": resolved.manifest.config_defaults,
         })
         .to_string()
     };
-    let timeout_ms: u64 = contribution
-        .run
+    let timeout_ms: u64 = contrib_run
         .timeout_ms
         .unwrap_or(10_000)
         .clamp(1, 10_000) as u64;
     let started = std::time::Instant::now();
+    // `run.import` contributions are exercised through the same sidecar the
+    // runtime uses, so a dry run proves the handler really loads.
+    let Some(exec) = contrib_run.exec.clone() else {
+        let result = crate::plugin_sidecar::call_import(
+            &resolved.manifest,
+            contrib_run.import.as_deref(),
+            "tool",
+            &contrib_name,
+            &payload,
+            &req.workspace,
+            timeout_ms,
+        );
+        let duration_ms = started.elapsed().as_millis() as i64;
+        return match result {
+            Ok(value) => (
+                pl_pretty_json(&serde_json::json!({
+                    "ok": true,
+                    "mode": "import",
+                    "exitCode": 0,
+                    "durationMs": duration_ms,
+                    "stdout": value,
+                    "stderr": "",
+                })),
+                false,
+            ),
+            Err(error) => (
+                pl_pretty_json(&serde_json::json!({
+                    "ok": false,
+                    "mode": "import",
+                    "exitCode": -1,
+                    "durationMs": duration_ms,
+                    "error": error,
+                })),
+                false,
+            ),
+        };
+    };
     let words = pl_split_shell_words(&exec);
     let run_result = if words.is_empty() {
         Err("spawn:empty command".to_string())
@@ -2268,11 +2358,26 @@ fn pl_active_marker_path(workspace: &str) -> String {
     format!("{}/plugins/.active.json", workspace.trim_end_matches('/'))
 }
 
-fn pl_read_active_list(workspace: &str) -> Vec<String> {
-    let text = std::fs::read_to_string(pl_active_marker_path(workspace)).unwrap_or_default();
-    let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-    parsed
-        .get("active")
+/// Workspace keys that may name the same project in `activeHooks`.
+/// The TS host keyed by `process.cwd()` (backslash form on Windows); the Rust
+/// host receives a normalized workspace path. Both forms must resolve to the
+/// same activation list.
+pub(crate) fn pl_workspace_keys(workspace: &str) -> Vec<String> {
+    let trimmed = workspace.trim_end_matches('/');
+    let mut keys = vec![trimmed.to_string()];
+    let forward = trimmed.replace('\\', "/");
+    if !keys.contains(&forward) {
+        keys.push(forward.clone());
+    }
+    let back = forward.replace('/', "\\");
+    if !keys.contains(&back) {
+        keys.push(back);
+    }
+    keys
+}
+
+fn pl_string_array(value: Option<&Value>) -> Vec<String> {
+    value
         .and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()
@@ -2280,6 +2385,98 @@ fn pl_read_active_list(workspace: &str) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Activation state for one workspace. `None` means "no explicit list has ever
+/// been written", which the loader reads as "every non-quarantined plugin is
+/// active" (the TS `activeHooks === null` rule).
+pub(crate) fn pl_active_state(workspace: &str) -> Option<Vec<String>> {
+    let config = load_model_config_json();
+    if let Some(hooks) = config.get("activeHooks").and_then(|v| v.as_object()) {
+        let keys = pl_workspace_keys(workspace);
+        for key in &keys {
+            if let Some(list) = hooks.get(key) {
+                return Some(pl_string_array(Some(list)));
+            }
+        }
+        // Fallback: compare normalized forms so a differently-cased or
+        // differently-separated key still resolves.
+        let norm = |s: &str| s.replace('\\', "/").trim_end_matches('/').to_lowercase();
+        let target = norm(workspace);
+        for (key, list) in hooks {
+            if norm(key) == target {
+                return Some(pl_string_array(Some(list)));
+            }
+        }
+    }
+    let marker = pl_active_marker_path(workspace);
+    if !Path::new(&marker).is_file() {
+        return None;
+    }
+    let text = std::fs::read_to_string(&marker).unwrap_or_default();
+    let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    Some(pl_string_array(parsed.get("active")))
+}
+
+/// Canonical activation list for one workspace, empty when nothing is stored.
+pub(crate) fn pl_active_list(workspace: &str) -> Vec<String> {
+    pl_active_state(workspace).unwrap_or_default()
+}
+
+fn pl_write_model_config(config: &Value) -> bool {
+    let dir = std::path::PathBuf::from(current_config().config_dir);
+    let target = dir.join("model-config.json");
+    if std::fs::read_to_string(&target).is_ok() {
+        let _ = std::fs::copy(&target, dir.join("model-config.json.bak"));
+    }
+    let tmp = dir.join(format!(
+        ".model-config.json.{}.tmp",
+        std::process::id()
+    ));
+    let text = serde_json::to_string_pretty(config).unwrap_or_default();
+    if std::fs::write(&tmp, text).is_err() {
+        return false;
+    }
+    std::fs::rename(&tmp, &target).is_ok()
+}
+
+/// Persist one workspace activation list. Canonical target is
+/// `model-config.json → activeHooks`; while the TS fallback can still serve a
+/// turn the legacy `.active.json` marker is dual-written too.
+pub(crate) fn pl_save_active_list(workspace: &str, active: &[String]) -> bool {
+    let mut config = load_model_config_json();
+    if !config.is_object() {
+        config = serde_json::json!({});
+    }
+    let hooks = config
+        .as_object_mut()
+        .unwrap()
+        .entry("activeHooks".to_string())
+        .or_insert_with(|| serde_json::json!({}));
+    if !hooks.is_object() {
+        *hooks = serde_json::json!({});
+    }
+    let value = serde_json::json!(active);
+    for key in pl_workspace_keys(workspace) {
+        hooks
+            .as_object_mut()
+            .unwrap()
+            .insert(key, value.clone());
+    }
+    let config_ok = pl_write_model_config(&config);
+    let marker = pl_active_marker_path(workspace);
+    if let Some(parent) = Path::new(&marker).parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let marker_ok = std::fs::write(
+        &marker,
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&serde_json::json!({"active": active})).unwrap_or_default()
+        ),
+    )
+    .is_ok();
+    config_ok && marker_ok
 }
 
 pub(crate) fn execute_plugin_enable(
@@ -2349,7 +2546,7 @@ pub(crate) fn execute_plugin_enable(
     if !confirmed {
         return ("Permission denied by user".to_string(), true);
     }
-    let mut active_list = pl_read_active_list(&req.workspace);
+    let mut active_list = pl_active_list(&req.workspace);
     let already_active = !resolved.staged
         && active_list.iter().any(|d| d == &manifest.dir_name);
     let mut promoted_dir = format!("plugins/{}", manifest.id);
@@ -2389,18 +2586,15 @@ pub(crate) fn execute_plugin_enable(
     if !already_active && !active_list.iter().any(|d| d == &manifest.dir_name) {
         active_list.push(manifest.dir_name.clone());
     }
-    let marker = pl_active_marker_path(&req.workspace);
-    if let Some(parent) = Path::new(&marker).parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let _ = std::fs::write(
-        &marker,
-        format!(
-            "{}\n",
-            serde_json::to_string_pretty(&serde_json::json!({"active": active_list}))
-                .unwrap_or_default()
-        ),
-    );
+    let persisted = pl_save_active_list(&req.workspace, &active_list);
+    // Promote + activation must be callable in the same session: drop the cached
+    // registry so the next tool schema request re-reads the manifests.
+    crate::plugin_host::invalidate();
+    let registry = crate::plugin_host::loaded(&req.workspace);
+    let runtime_loaded = registry.tools.iter().any(|e| e.plugin_id == manifest.id)
+        || registry.commands.iter().any(|e| e.plugin_id == manifest.id)
+        || registry.events.iter().any(|e| e.plugin_id == manifest.id)
+        || registry.prompts.iter().any(|e| e.plugin_id == manifest.id);
     let tools: Vec<String> = manifest.tools.iter().map(|t| t.name.clone()).collect();
     let next: Vec<String> = if !tools.is_empty() {
         vec![
@@ -2416,21 +2610,21 @@ pub(crate) fn execute_plugin_enable(
     };
     (
         pl_pretty_json(&serde_json::json!({
-            "ok": false,
+            "ok": true,
             "id": manifest.id,
             "dir": promoted_dir,
             "promoted": resolved.staged,
             "alreadyActive": already_active,
             "active": true,
+            "statePersisted": persisted,
             "trust": expected_trust,
             "permissions": pl_summarize_permissions(manifest),
             "tools": tools,
-            "reloaded": false,
-            "reloadError": "slice host has no dynamic plugin runtime; restart the Core to load new plugin tools",
+            "reloaded": runtime_loaded,
+            "reason": if runtime_loaded { serde_json::Value::Null } else { serde_json::json!("runtime_not_wired") },
             "next": next,
             "note": "Activation is per project and reversible with /plugin disable <id>.",
         })),
         false,
     )
 }
-

@@ -148,7 +148,7 @@ fn redact_secrets(value: &mut Value) {
 }
 
 /// Resolve the active provider the same way core.rn `resolve_provider` does.
-fn resolve_provider_rs(config: &Value) -> (String, String, String, String, String) {
+pub(crate) fn resolve_provider_rs(config: &Value) -> (String, String, String, String, String) {
     let active_id = match config.get("activePresetId") {
         Some(Value::Object(o)) => match o.get("single") {
             Some(Value::String(s)) if !s.is_empty() => s.clone(),
@@ -245,6 +245,7 @@ fn build_turn_request(workspace: &str) -> TurnRequest {
         provider_model: model,
         provider_type: ptype,
         provider_error,
+        provider_headers: Vec::new(),
         system_prompt: MCP_INSTRUCTIONS.to_string(),
         model_limit: working,
         working_limit: working,

@@ -163,7 +163,15 @@ pub(crate) fn execute_invoke_subagent(
         None => def.system_prompt.clone(),
     };
     let role = def.role.clone();
-    let allowed = role_allowed_tools(&role);
+    let mut allowed = role_allowed_tools(&role);
+    // Plugin tools declared for the subagent tier reach delegated roles too.
+    for schema in crate::plugin_host::tool_schemas(&req.workspace, true) {
+        if let Some(name) = schema.pointer("/function/name").and_then(|v| v.as_str()) {
+            if !allowed.iter().any(|a| a == name) {
+                allowed.push(name.to_string());
+            }
+        }
+    }
     let file_scope: Vec<String> = args
         .get("fileScope")
         .and_then(|v| v.as_array())
@@ -285,6 +293,7 @@ pub(crate) fn execute_invoke_subagent(
         provider_model: req.provider_model.clone(),
         provider_type: req.provider_type.clone(),
         provider_error: req.provider_error.clone(),
+        provider_headers: req.provider_headers.clone(),
         system_prompt: nested_system,
         model_limit: req.model_limit,
         working_limit: req.working_limit,
@@ -445,4 +454,3 @@ pub(crate) fn execute_send_message(req: &TurnRequest, args: &Value) -> (String, 
     }
     (format!("Error: subagent '{target}' not found"), true)
 }
-

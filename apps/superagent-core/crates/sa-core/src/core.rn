@@ -1030,7 +1030,7 @@ fn preset_valid(config) {
 fn resolve_provider(config) {
     let preset = find_preset(config, active_preset_id(config));
     if jtype(preset) != "object" {
-        return #{ok: false, base_url: "", api_key: "", model: "", ptype: "", error: "No active model preset configured"};
+        return #{ok: false, base_url: "", api_key: "", model: "", ptype: "", error: "No active model preset configured", headers: "[]"};
     }
     let models = jget(preset, "models");
     let tier = if jtype(models) == "object" { jget(models, "superagent") } else { "null" };
@@ -1054,19 +1054,61 @@ fn resolve_provider(config) {
         }
     }
     if jtype(profile) != "object" {
-        return #{ok: false, base_url: "", api_key: "", model: model, ptype: "", error: "Provider profile not found: " + profile_id};
+        // P6: a plugin-contributed provider recipe can satisfy an otherwise
+        // missing profile (baseUrl only; the credential still comes from config).
+        let plugin_prov = sa_plugin_provider(profile_id);
+        if plugin_prov != "" {
+            let parsed_prov = jparse_any(plugin_prov);
+            if js(jget(parsed_prov, "ok")) == "true" {
+                let recipe = jget(parsed_prov, "json");
+                let recipe_url = js(jget(recipe, "baseUrl"));
+                if recipe_url != "" {
+                    return #{ok: true, base_url: recipe_url, api_key: js(jget(recipe, "apiKey")), model: model, ptype: "custom", error: "", headers: jstr(jget(recipe, "headerLines"))};
+                }
+            }
+        }
+        return #{ok: false, base_url: "", api_key: "", model: model, ptype: "", error: "Provider profile not found: " + profile_id, headers: "[]"};
     }
     let ptype = js(jget(profile, "provider"));
     if ptype == "" {
         ptype = "custom";
     }
+    let base_url = js(jget(profile, "baseUrl"));
+    let header_lines = "[]";
+    let recipe_key = "";
+    if base_url == "" {
+        let plugin_prov = sa_plugin_provider(profile_id);
+        if plugin_prov != "" {
+            let parsed_prov = jparse_any(plugin_prov);
+            if js(jget(parsed_prov, "ok")) == "true" {
+                let recipe = jget(parsed_prov, "json");
+                base_url = js(jget(recipe, "baseUrl"));
+            }
+        }
+    }
+    // Headers apply whenever a plugin recipe backs this provider id, even when
+    // the profile supplies its own baseUrl.
+    let plugin_recipe = sa_plugin_provider(profile_id);
+    if plugin_recipe != "" {
+        let parsed_recipe = jparse_any(plugin_recipe);
+        if js(jget(parsed_recipe, "ok")) == "true" {
+            let recipe_obj = jget(parsed_recipe, "json");
+            header_lines = jstr(jget(recipe_obj, "headerLines"));
+            recipe_key = js(jget(recipe_obj, "apiKey"));
+        }
+    }
+    let profile_key = sa_decrypt_secret(js(jget(profile, "apiKey")));
+    if profile_key == "" {
+        profile_key = recipe_key;
+    }
     #{
         ok: true,
-        base_url: js(jget(profile, "baseUrl")),
-        api_key: sa_decrypt_secret(js(jget(profile, "apiKey"))),
+        base_url: base_url,
+        api_key: profile_key,
         model: model,
         ptype: ptype,
         error: "",
+        headers: header_lines,
     }
 }
 
@@ -1432,7 +1474,7 @@ fn begin_turn_execution(session_id, workspace, client_mode, turn_id, state, msg_
     let prov = resolve_provider(config);
     let s = jget(config, "settings");
     let system_prompt = build_system_prompt(workspace, session_id, msg_json, client_mode, agent_profile);
-    let req = "{\"sessionId\":" + jstr(session_id) + ",\"workspace\":" + jstr(workspace) + ",\"clientMode\":" + jstr(client_mode) + ",\"agentProfile\":" + jstr(agent_profile) + ",\"systemPrompt\":" + jstr(system_prompt) + ",\"modelLimit\":" + format!("{}", ji(jget(s, "contextWindowLimit"))) + ",\"workingLimit\":" + format!("{}", ji(jget(s, "contextWorkingLimit"))) + ",\"provider\":{\"baseUrl\":" + jstr(prov.base_url) + ",\"apiKey\":" + jstr(prov.api_key) + ",\"model\":" + jstr(prov.model) + ",\"type\":" + jstr(prov.ptype) + ",\"error\":" + jstr(prov.error) + "}}";
+    let req = "{\"sessionId\":" + jstr(session_id) + ",\"workspace\":" + jstr(workspace) + ",\"clientMode\":" + jstr(client_mode) + ",\"agentProfile\":" + jstr(agent_profile) + ",\"systemPrompt\":" + jstr(system_prompt) + ",\"modelLimit\":" + format!("{}", ji(jget(s, "contextWindowLimit"))) + ",\"workingLimit\":" + format!("{}", ji(jget(s, "contextWorkingLimit"))) + ",\"provider\":{\"baseUrl\":" + jstr(prov.base_url) + ",\"apiKey\":" + jstr(prov.api_key) + ",\"model\":" + jstr(prov.model) + ",\"type\":" + jstr(prov.ptype) + ",\"error\":" + jstr(prov.error) + ",\"headerLines\":" + prov.headers + "}}";
     sa_start_turn(req);
 }
 
@@ -2062,6 +2104,37 @@ pub fn handle_request(req) {
         }
         sa_shutdown();
         return resp(200, "{\"success\":true,\"message\":\"Server shutting down...\"}");
+    }
+    // P6: plugin-contributed UI panels are data only, served to an authenticated
+    // client so the renderer never executes plugin code.
+    if method == "GET" && s_starts_with(path, "/api/plugins/") && s_ends_with(path, "/ui") {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        if s_len(path) > 16 {
+            let rest = s_slice(path, 13, s_len(path) - 13);
+            let ui_id = s_slice(rest, 0, s_len(rest) - 3);
+            if ui_id != "" {
+                return resp(200, sa_plugin_ui(ui_id));
+            }
+        }
+    }
+    // P6: plugin-contributed HTTP routes. Operator routes rely on the bearer gate
+    // above; public routes are POST webhooks verified by the host (HMAC).
+    if s_starts_with(path, "/api/plugin/") {
+        let authed = "false";
+        if authorized(req) {
+            authed = "true";
+        }
+        let plugin_req = "{\"method\":" + jstr(method) + ",\"path\":" + jstr(path) + ",\"headers\":" + jstr(jget(req, "headers")) + ",\"body\":" + jstr(js(jget(req, "body"))) + ",\"operatorAuthorized\":" + authed + "}";
+        let plugin_resp = sa_plugin_http(plugin_req);
+        if plugin_resp != "" {
+            let parsed_plugin = jparse_any(plugin_resp);
+            if js(jget(parsed_plugin, "ok")) == "true" {
+                let envelope = jget(parsed_plugin, "json");
+                return resp(ji(jget(envelope, "status")), js(jget(envelope, "body")));
+            }
+        }
     }
     resp(404, "{\"error\":\"not found\"}")
 }

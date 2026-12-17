@@ -4871,6 +4871,7 @@ fn skl_replay_model_executor(
         provider_model: model.clone(),
         provider_type: provider_type.clone(),
         provider_error: String::new(),
+        provider_headers: Vec::new(),
         system_prompt: String::new(),
         model_limit: 0,
         working_limit: 0,
@@ -5934,6 +5935,38 @@ fn notify_gateway(
                     json!({ "channel": channel_id, "text": summary }).to_string(),
                     true,
                 );
+            }
+        }
+        // P6: plugin-contributed channels deliver through their own run handler
+        // with the same `enabled` + allowed-target config shape as built-ins.
+        let plugin_workspace = job
+            .get("workspace")
+            .and_then(|v| v.as_str())
+            .filter(|w| !w.trim().is_empty())
+            .map(|w| w.to_string())
+            .unwrap_or_else(crate::plugin_host::process_workspace);
+        for channel in crate::plugin_host::surfaces_for(&plugin_workspace).channels {
+            let cfg = channel_cfg(&channel.id);
+            if !cfg_enabled(&cfg) {
+                continue;
+            }
+            let recipient = first_target(&cfg);
+            if recipient.is_empty() {
+                deliveries.push((
+                    channel.id.clone(),
+                    false,
+                    Some("no allowed target user is configured".to_string()),
+                ));
+                continue;
+            }
+            match crate::plugin_surfaces::channel_send_for(
+                &plugin_workspace,
+                &channel.id,
+                &recipient,
+                &summary,
+            ) {
+                Ok(()) => deliveries.push((channel.id.clone(), true, None)),
+                Err(error) => deliveries.push((channel.id.clone(), false, Some(error))),
             }
         }
     }

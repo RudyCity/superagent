@@ -2,7 +2,15 @@
 // for list/describe tools, and subagent role tables.
 use serde_json::Value;
 
+/// Static tool catalog. Building it allocates every description string, and
+/// the provider loop asks for it once per round, so it is built once and
+/// cloned from the cache afterwards.
 pub(crate) fn tool_schemas() -> Value {
+    static CACHE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    CACHE.get_or_init(build_tool_schemas).clone()
+}
+
+fn build_tool_schemas() -> Value {
     let mut schemas = serde_json::json!([
         {
             "type": "function",
@@ -74,12 +82,14 @@ pub(crate) fn tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "ripgrep_search",
-                "description": "Search file contents in the workspace (substring match per line). Extremely fast.",
+                "description": "Search file contents in the workspace with ripgrep regex semantics (smart-case, respects .gitignore/hidden files, skips node_modules/dist/.git). Results are paged: use offset/limit to continue beyond the first 200 matches.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "pattern": {"type": "string", "description": "The pattern to search for"},
-                        "path": {"type": "string", "description": "Optional subpath to search within"}
+                        "pattern": {"type": "string", "description": "Regex pattern; smart-case (lowercase-only patterns are case-insensitive)"},
+                        "path": {"type": "string", "description": "Optional subpath to search within"},
+                        "offset": {"type": "number", "description": "Zero-based offset into the match list (default 0)"},
+                        "limit": {"type": "number", "description": "Maximum matches in this page (default 200, max 200)"}
                     },
                     "required": ["pattern"]
                 }
@@ -1519,6 +1529,17 @@ pub(crate) fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "plugin_status",
+                "description": "Report the plugin runtime: armed tools, event hooks and prompt slots for this workspace, plus quarantine diagnostics.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {}
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "request_human_takeover",
                 "description": "Pauses an automated browser task and requests secure human-in-the-loop takeover on a specific Chrome CDP target tab (e.g. when encountering CAPTCHAs, OTP verification, Google sign-in, or manual approval). Automatically installs a verified human hold on the CDP target before issuing an invitation, fencing all agent mutations until explicit Return to Agent.",
                 "parameters": {
@@ -2739,6 +2760,7 @@ pub(crate) fn tool_description(name: &str, args: &Value) -> String {
         "get_remote_service_status" => format!("Remote service status ({})", get("service")),
         "get_muse_direct_chat_readiness" => "Muse direct chat readiness".to_string(),
         "plugin_scaffold" => format!("Scaffold plugin {}", get("id")),
+        "plugin_status" => "Plugin runtime status".to_string(),
         "plugin_validate" => format!("Validate plugin {}", get("id")),
         "plugin_test" => format!("Test plugin {}", get("id")),
         "plugin_diff" => format!("Diff plugin {}", get("id")),

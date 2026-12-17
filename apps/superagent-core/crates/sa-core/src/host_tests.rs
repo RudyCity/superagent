@@ -9415,6 +9415,101 @@ fn chrome_extras_flow() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Regression: a cooperative abort must land while the provider stream is open.
+///
+/// The TUI "Insert" action (and Esc/Ctrl+C / `/steer`) POSTs `/api/abort`, which
+/// only sets a per-session flag. If `provider_http` never checks that flag while
+/// it is blocked on the SSE body, the abort is ignored until the model finishes
+/// its whole answer with no tool calls, so "Insert" degrades into "Queue".
+#[test]
+fn provider_stream_honors_cooperative_abort() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind stub provider");
+    let port = listener.local_addr().expect("stub addr").port();
+    let _server = std::thread::spawn(move || {
+        let Ok((mut sock, _)) = listener.accept() else {
+            return;
+        };
+        let mut header_buf = [0u8; 8192];
+        let mut seen = String::new();
+        loop {
+            match sock.read(&mut header_buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    seen.push_str(&String::from_utf8_lossy(&header_buf[..n]));
+                    if seen.contains("\r\n\r\n") {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = sock.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+        );
+        // ~2.5s of streamed text: far longer than the abort deadline below.
+        for i in 0..25 {
+            let chunk =
+                format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"t{i}\"}}}}]}}\n\n");
+            if sock.write_all(chunk.as_bytes()).is_err() {
+                return;
+            }
+            let _ = sock.flush();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = sock.write_all(b"data: [DONE]\n\n");
+    });
+
+    let session = "sess_abort_mid_stream_test";
+    clear_session_abort(session);
+    let aborter = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        request_session_abort(session);
+    });
+
+    let req = TurnRequest {
+        session_id: session.to_string(),
+        workspace: ".".to_string(),
+        client_mode: "tline".to_string(),
+        agent_profile: "single".to_string(),
+        provider_base_url: format!("http://127.0.0.1:{port}/v1"),
+        provider_api_key: String::new(),
+        provider_model: "stub-model".to_string(),
+        provider_type: "openai".to_string(),
+        provider_error: String::new(),
+        provider_headers: Vec::new(),
+        system_prompt: String::new(),
+        model_limit: 0,
+        working_limit: 0,
+        subagent: None,
+    };
+
+    let started = Instant::now();
+    let mut streamed = 0usize;
+    let outcome =
+        crate::provider::provider_http(&req, "{}", true, &mut |_kind, _delta| streamed += 1);
+    let elapsed = started.elapsed();
+    let _ = aborter.join();
+    clear_session_abort(session);
+
+    assert_eq!(
+        outcome.err().as_deref(),
+        Some("__ABORTED__"),
+        "the provider stream must end with the cooperative abort error"
+    );
+    assert!(
+        streamed > 0,
+        "some text has to stream before the abort lands"
+    );
+    assert!(
+        elapsed < Duration::from_millis(1500),
+        "abort must not wait for the whole provider stream (elapsed {elapsed:?})"
+    );
+}
+
 #[test]
 fn cdp_debug_capture_flow() {
     let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -9983,6 +10078,10 @@ fn plugin_flow() {
         let active_text =
             std::fs::read_to_string(dir.join("plugins/.active.json")).unwrap_or_default();
         assert!(active_text.contains("wp-cli55"), "active marker missing id");
+        assert!(
+            crate::plugin_host::find_tool(&ws, "wp_cli55_run").is_some(),
+            "plugin_enable must hot-load the tool for the same session"
+        );
     }
     assert!(
         run_turn(&mut engine, "validate the installed wp plugin please", "plflow-006")
@@ -9992,8 +10091,712 @@ fn plugin_flow() {
         run_turn(&mut engine, "scaffold the wp plugin again please", "plflow-007")
             .contains("pl-dup-ok")
     );
+    let enable_requests = captured.lock().unwrap().join("\n---REQ---\n");
+    assert!(
+        enable_requests.contains("reloaded\\\": true"),
+        "plugin_enable payload must report that the runtime reloaded"
+    );
     unsubscribe_events(sub_id);
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P2–P5 of the plugin runtime design: an armed plugin contributes a callable
+/// tool, a veto-capable event hook, and a prompt slot, and disabling it removes
+/// the tool again.
+#[test]
+fn plugin_runtime_host_flow() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, config_dir, _captured, _stub_port) = fixture();
+    let ws = dir.to_string_lossy().replace('\\', "/");
+    let runtime = cli_test_bun();
+    let plugin = dir.join("plugins").join("demo");
+    std::fs::create_dir_all(plugin.join("prompts")).unwrap();
+
+    let manifest = serde_json::json!({
+        "$schema": "superagent.plugin/2",
+        "id": "demo",
+        "name": "Demo",
+        "version": "0.1.0",
+        "description": "Plugin runtime fixture",
+        "kind": ["tool", "command", "event", "prompt"],
+        "engine": {"superagent": ">=1.14.0", "runtime": "bun", "entry": "index.js"},
+        "permissions": {
+            "fs": {"read": [], "write": []},
+            "net": false,
+            "exec": [{"bin": runtime}],
+            "env": {"read": []}
+        },
+        "contributes": {
+            "tools": [{
+                "name": "demo_run",
+                "description": "Echo the contribution id",
+                "parameters": {"type": "object", "properties": {}},
+                "tier": "primary",
+                "risk": "read",
+                "run": {"exec": format!("\"{runtime}\" index.js")}
+            }],
+            "events": [{
+                "event": "pre_tool",
+                "onTools": ["run_command"],
+                "canDeny": true,
+                "run": {"exec": format!("\"{runtime}\" deny.js")}
+            }],
+            "commands": [{
+                "name": "demo",
+                "aliases": ["dm"],
+                "description": "Run the demo command",
+                "run": {"exec": format!("\"{runtime}\" index.js")}
+            }],
+            "prompts": [{
+                "id": "demo.guidance",
+                "slot": "task.guidance",
+                "when": {"regex": "demo"},
+                "path": "prompts/guidance.md",
+                "priority": 10,
+                "budgetTokens": 100
+            }]
+        }
+    });
+    std::fs::write(
+        plugin.join("plugin.json"),
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        plugin.join("index.js"),
+        "let buf = \"\";\nprocess.stdin.on(\"data\", (c) => buf += c);\nprocess.stdin.on(\"end\", () => {\n  const req = JSON.parse(buf || \"{}\");\n  const id = req.contribution ? req.contribution.id : \"legacy\";\n  process.stdout.write(\"DEMO-TOOL:\" + id);\n});\n",
+    )
+    .unwrap();
+    std::fs::write(
+        plugin.join("deny.js"),
+        "process.stdin.on(\"data\", () => {});\nprocess.stdin.on(\"end\", () => process.stdout.write(JSON.stringify({decision: \"deny\", reason: \"blocked by demo\"})));\n",
+    )
+    .unwrap();
+    std::fs::write(plugin.join("prompts").join("guidance.md"), "DEMO GUIDANCE LINE\n").unwrap();
+
+    crate::plugin_host::invalidate();
+    let registry = crate::plugin_host::loaded(&ws);
+    assert!(
+        registry.tools.iter().any(|t| t.tool.name == "demo_run"),
+        "armed plugin tool must register: {:?}",
+        registry.diagnostics
+    );
+    assert!(
+        crate::plugin_host::tool_schemas(&ws, false)
+            .iter()
+            .any(|s| s.pointer("/function/name").and_then(|v| v.as_str()) == Some("demo_run")),
+        "tool schema must reach the provider catalog"
+    );
+
+    let req = TurnRequest {
+        session_id: "plugin-runtime-session".to_string(),
+        workspace: ws.clone(),
+        client_mode: "tline".to_string(),
+        agent_profile: "single".to_string(),
+        provider_base_url: String::new(),
+        provider_api_key: String::new(),
+        provider_model: String::new(),
+        provider_type: String::new(),
+        provider_error: String::new(),
+        provider_headers: Vec::new(),
+        system_prompt: String::new(),
+        model_limit: 0,
+        working_limit: 0,
+        subagent: None,
+    };
+    let (output, is_error) = crate::plugin_host::execute_tool(&req, "demo_run", &serde_json::json!({}))
+        .expect("plugin tool must execute");
+    assert!(!is_error, "plugin tool failed: {output}");
+    assert!(output.contains("DEMO-TOOL:demo_run"), "stdout: {output}");
+
+    let denial = crate::plugin_host::run_event_decision(
+        &ws,
+        "pre_tool",
+        &serde_json::json!({"toolName": "run_command", "args": {}}),
+    )
+    .expect("veto hook must answer");
+    assert!(denial.denied, "canDeny hook must deny");
+    assert_eq!(denial.reason.as_deref(), Some("blocked by demo"));
+    assert!(
+        crate::plugin_host::run_event_decision(
+            &ws,
+            "pre_tool",
+            &serde_json::json!({"toolName": "read_file", "args": {}}),
+        )
+        .is_none(),
+        "onTools must narrow the hook"
+    );
+
+    let (command_output, command_error) = crate::plugin_host::run_command(&ws, "demo", "hello")
+        .expect("plugin command must be routed");
+    assert!(!command_error, "command failed: {command_output}");
+    assert!(
+        command_output.contains("DEMO-TOOL:demo"),
+        "command output: {command_output}"
+    );
+    assert!(
+        crate::plugin_host::run_command(&ws, "dm", "").is_some(),
+        "aliases must resolve"
+    );
+    assert!(
+        crate::plugin_host::run_command(&ws, "unknown-cmd", "").is_none(),
+        "an unknown command must not be claimed by the plugin host"
+    );
+
+    let matching = crate::plugin_host::prompt_block(&ws, "please demo this");
+    assert!(matching.contains("[plugin:demo/demo.guidance]"), "block: {matching}");
+    assert!(matching.contains("DEMO GUIDANCE LINE"), "block: {matching}");
+    assert!(
+        crate::plugin_host::prompt_block(&ws, "unrelated request").is_empty(),
+        "when.regex must gate the slot"
+    );
+
+    // Disabling persists through model-config.json activeHooks (canonical home).
+    let mut config = load_model_config_json();
+    if !config.is_object() {
+        config = serde_json::json!({});
+    }
+    config["activeHooks"] = serde_json::json!({ ws.clone(): [] });
+    std::fs::write(
+        format!("{config_dir}/model-config.json"),
+        serde_json::to_string_pretty(&config).unwrap(),
+    )
+    .unwrap();
+    crate::plugin_host::invalidate();
+    assert!(
+        crate::plugin_host::find_tool(&ws, "demo_run").is_none(),
+        "a deactivated plugin must not expose tools"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P3: an `run.import` contribution runs in the JavaScript sidecar and keeps
+/// module state (`activate` once, `handle` per call).
+#[test]
+fn plugin_sidecar_import_flow() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, config_dir, _captured, _stub_port) = fixture();
+    let ws = dir.to_string_lossy().replace('\\', "/");
+    {
+        let mut config = load_model_config_json();
+        if !config.is_object() {
+            config = serde_json::json!({});
+        }
+        // `run.import` is a runtime surface, so a project-scope plugin needs the
+        // explicit operator grant (unchanged trust policy).
+        config["plugins"] = serde_json::json!({"trust": {"importer": "user"}});
+        config["activeHooks"] = serde_json::json!({ ws.clone(): ["importer"] });
+        std::fs::write(
+            format!("{config_dir}/model-config.json"),
+            serde_json::to_string_pretty(&config).unwrap(),
+        )
+        .unwrap();
+    }
+    let plugin = dir.join("plugins").join("importer");
+    std::fs::create_dir_all(&plugin).unwrap();
+    let manifest = serde_json::json!({
+        "$schema": "superagent.plugin/2",
+        "id": "importer",
+        "name": "Importer",
+        "version": "0.1.0",
+        "description": "Sidecar fixture",
+        "kind": ["tool"],
+        "engine": {"superagent": ">=1.14.0", "runtime": "bun", "entry": "index.js"},
+        "permissions": {"fs": {"read": [], "write": []}, "net": false, "exec": [], "env": {"read": []}},
+        "contributes": {
+            "tools": [{
+                "name": "importer_run",
+                "description": "Report state kept across calls",
+                "parameters": {"type": "object", "properties": {}},
+                "tier": "primary",
+                "risk": "read",
+                "run": {"import": "handle", "timeoutMs": 20000}
+            }]
+        }
+    });
+    std::fs::write(
+        plugin.join("plugin.json"),
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        plugin.join("index.js"),
+        "let activations = 0;\nexport function activate() { activations += 1; }\nexport function handle(envelope) {\n  return \"IMPORT-OK:\" + envelope.contribution.id + \":activations=\" + activations;\n}\n",
+    )
+    .unwrap();
+
+    crate::plugin_host::invalidate();
+    let registry = crate::plugin_host::loaded(&ws);
+    assert!(
+        registry.tools.iter().any(|t| t.tool.name == "importer_run"),
+        "import plugin must arm after the operator grant: {:?}",
+        registry.diagnostics
+    );
+
+    let req = TurnRequest {
+        session_id: "plugin-sidecar-session".to_string(),
+        workspace: ws.clone(),
+        client_mode: "tline".to_string(),
+        agent_profile: "single".to_string(),
+        provider_base_url: String::new(),
+        provider_api_key: String::new(),
+        provider_model: String::new(),
+        provider_type: String::new(),
+        provider_error: String::new(),
+        provider_headers: Vec::new(),
+        system_prompt: String::new(),
+        model_limit: 0,
+        working_limit: 0,
+        subagent: None,
+    };
+    let (first, is_error) = crate::plugin_host::execute_tool(&req, "importer_run", &serde_json::json!({}))
+        .expect("sidecar tool must execute");
+    assert!(!is_error, "sidecar call failed: {first}");
+    assert!(first.contains("IMPORT-OK:importer_run:activations=1"), "first: {first}");
+    let (second, is_error) = crate::plugin_host::execute_tool(&req, "importer_run", &serde_json::json!({}))
+        .expect("sidecar tool must execute twice");
+    assert!(!is_error, "second sidecar call failed: {second}");
+    assert!(
+        second.contains("activations=1"),
+        "the module must stay loaded between calls: {second}"
+    );
+
+    crate::plugin_sidecar::shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6: providers, channels, HTTP routes and UI panels register from one manifest
+/// and each is reachable through its owning domain.
+#[test]
+fn plugin_surfaces_flow() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, config_dir, _captured, _stub_port) = fixture();
+    let ws = dir.to_string_lossy().replace('\\', "/");
+    let plugin = dir.join("plugins").join("surfaces");
+    std::fs::create_dir_all(&plugin).unwrap();
+    let manifest = serde_json::json!({
+        "$schema": "superagent.plugin/2",
+        "id": "surfaces",
+        "name": "Surfaces",
+        "version": "0.1.0",
+        "description": "P6 surface fixture",
+        "kind": ["provider", "channel", "http", "ui"],
+        "engine": {"superagent": ">=1.14.0", "runtime": "bun", "entry": "index.js"},
+        "permissions": {"fs": {"read": [], "write": []}, "net": true, "exec": [], "env": {"read": []}},
+        "contributes": {
+            "providers": [{
+                "id": "plugprov",
+                "label": "Plugin Provider",
+                "baseUrl": "https://plug.example/v1",
+                "envKeys": ["PLUG_KEY"],
+                "headers": {"X-Plugin": "1"}
+            }],
+            "channels": [{
+                "id": "plugchan",
+                "label": "Plugin Channel",
+                "allowAll": false,
+                "allowedUserIds": ["u1"],
+                "run": {"import": "onChannel"}
+            }],
+            "http": [
+                {"id": "op", "method": "GET", "path": "status", "auth": "operator",
+                 "run": {"import": "onStatus"}},
+                {"id": "hook", "method": "POST", "path": "hook", "auth": "public",
+                 "verify": "core", "maxBodyBytes": 4096, "run": {"import": "onHook"}}
+            ],
+            "ui": [{"id": "panel", "slot": "settings", "title": "Surfaces",
+                    "view": {"kind": "list", "items": [{"label": "Ready"}]}}]
+        }
+    });
+    std::fs::write(
+        plugin.join("plugin.json"),
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        plugin.join("index.js"),
+        "let pending = [{ text: \"inbound hi\" }];\nexport function onChannel(envelope) {\n  const a = envelope.args.action;\n  if (a === \"send\") return { ok: true, recipient: envelope.args.recipientId };\n  if (a === \"start\" || a === \"stop\") return { ok: true };\n  if (a === \"poll\") return pending.length ? pending.shift() : null;\n  if (a === \"normalize\") return { text: envelope.args.raw.text };\n  return null;\n}\nexport function onStatus() { return { status: 200, body: { ok: true, operator: true } }; }\nexport function onHook(envelope) { return { status: 202, body: { ok: true, bytes: envelope.args.rawBody.length } }; }\n",
+    )
+    .unwrap();
+
+    // Runtime surfaces are gated on the operator trust override.
+    {
+        let mut config = load_model_config_json();
+        if !config.is_object() {
+            config = serde_json::json!({});
+        }
+        config["plugins"] = serde_json::json!({
+            "trust": {"surfaces": "user"},
+            "webhookSecrets": {"surfaces": "s3cret"},
+        });
+        config["activeHooks"] = serde_json::json!({ ws.clone(): ["surfaces"] });
+        std::fs::write(
+            format!("{config_dir}/model-config.json"),
+            serde_json::to_string_pretty(&config).unwrap(),
+        )
+        .unwrap();
+    }
+    crate::plugin_host::invalidate();
+    crate::plugin_surfaces::reset_rate_limits();
+
+    // provider
+    assert_eq!(
+        crate::plugin_surfaces::provider_base_url_for(&ws, "plugprov").as_deref(),
+        Some("https://plug.example/v1")
+    );
+    let recipe = crate::plugin_surfaces::surface_provider(&ws, "plugprov").expect("recipe");
+    assert_eq!(
+        crate::plugin_surfaces::header_lines(&recipe.headers),
+        vec!["X-Plugin: 1".to_string()],
+        "static provider headers must survive registration"
+    );
+    // `envKeys` names the credential: the value is read from plugin config JSON,
+    // never from the process environment.
+    {
+        let mut config = load_model_config_json();
+        config["plugins"]["config"] = serde_json::json!({"surfaces": {"PLUG_KEY": "cfg-key-123"}});
+        std::fs::write(
+            format!("{config_dir}/model-config.json"),
+            serde_json::to_string_pretty(&config).unwrap(),
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        crate::plugin_surfaces::provider_api_key("plugprov", &recipe.env_keys, "surfaces"),
+        "cfg-key-123",
+        "envKeys must resolve from plugin config JSON"
+    );
+
+    // channel
+    assert!(matches!(
+        crate::plugin_surfaces::channel_allows("plugchan", "u1"),
+        Some(true)
+    ));
+    assert!(matches!(
+        crate::plugin_surfaces::channel_allows("plugchan", "intruder"),
+        Some(false)
+    ));
+    crate::plugin_surfaces::channel_send_for(&ws, "plugchan", "u1", "hello")
+        .expect("channel send must succeed");
+    // Inbound adapter contract: start → poll → normalize → queue.
+    crate::plugin_surfaces::channel_start(&ws, "plugchan").expect("channel start must succeed");
+    let drained = crate::plugin_surfaces::channel_drain(&ws, "plugchan")
+        .expect("channel drain must succeed");
+    assert_eq!(drained, 1, "one polled message must be normalized and queued");
+    let queued = std::fs::read_to_string(dir.join("plugins/gateway-inbound.jsonl"))
+        .expect("inbound queue file");
+    assert!(queued.contains("\"text\":\"inbound hi\""), "queue: {queued}");
+    crate::plugin_surfaces::channel_stop(&ws, "plugchan");
+
+    // http: operator route requires the bearer gate
+    let headers = serde_json::json!({});
+    let denied = crate::plugin_surfaces::http_dispatch(
+        "GET",
+        "/api/plugin/surfaces/status",
+        &headers,
+        "",
+        false,
+        crate::host::now_ms_i64(),
+    )
+    .expect("operator route must match");
+    assert_eq!(denied.status, 401);
+    let allowed = crate::plugin_surfaces::http_dispatch(
+        "GET",
+        "/api/plugin/surfaces/status",
+        &headers,
+        "",
+        true,
+        crate::host::now_ms_i64(),
+    )
+    .expect("operator route must match");
+    assert_eq!(allowed.status, 200, "body: {}", allowed.body);
+
+    // http: public webhook fails closed without a signature, then passes when signed
+    let hook_path = "/api/plugin/surfaces/hook";
+    let body = "{\"ping\":1}";
+    let unsigned = crate::plugin_surfaces::http_dispatch(
+        "POST",
+        hook_path,
+        &headers,
+        body,
+        true,
+        crate::host::now_ms_i64(),
+    )
+    .expect("public route must match");
+    assert_eq!(unsigned.status, 401, "body: {}", unsigned.body);
+    let now = crate::host::now_ms_i64();
+    let timestamp = format!("{}", now);
+    let signature = crate::plugin_surfaces::sign_payload("s3cret", &timestamp, body);
+    let signed_headers = serde_json::json!({
+        "x-superagent-timestamp": timestamp,
+        "x-superagent-signature": signature,
+    });
+    let signed = crate::plugin_surfaces::http_dispatch(
+        "POST",
+        hook_path,
+        &signed_headers,
+        body,
+        false,
+        now,
+    )
+    .expect("public route must match");
+    assert_eq!(signed.status, 202, "body: {}", signed.body);
+
+    // ui
+    let panels = crate::plugin_surfaces::ui_for_workspace(&ws, "surfaces");
+    assert_eq!(panels.as_array().map(|a| a.len()), Some(1));
+    assert_eq!(panels[0]["slot"], "settings");
+
+    // status reports all four groups
+    let status = crate::plugin_host::status_text(&ws);
+    let surfaces = &status["surfaces"];
+    assert_eq!(surfaces["providers"].as_array().map(|a| a.len()), Some(1));
+    assert_eq!(surfaces["channels"].as_array().map(|a| a.len()), Some(1));
+    assert_eq!(surfaces["http"].as_array().map(|a| a.len()), Some(2));
+    assert_eq!(surfaces["ui"].as_array().map(|a| a.len()), Some(1));
+
+    crate::plugin_sidecar::shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Items 2–3: an inbound plugin-channel message is normalized and routed into a
+/// real gateway session turn, and the poller entry point drives enabled channels.
+#[test]
+fn plugin_gateway_route_flow() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, config_dir, _captured, _stub_port) = fixture();
+    let ws = dir.to_string_lossy().replace('\\', "/");
+    let plugin = dir.join("plugins").join("gatechan");
+    std::fs::create_dir_all(&plugin).unwrap();
+    let manifest = serde_json::json!({
+        "$schema": "superagent.plugin/2",
+        "id": "gatechan",
+        "name": "Gateway channel",
+        "version": "0.1.0",
+        "description": "Inbound routing fixture",
+        "kind": ["channel"],
+        "engine": {"superagent": ">=1.14.0", "runtime": "bun", "entry": "index.js"},
+        "permissions": {"fs": {"read": [], "write": []}, "net": true, "exec": [], "env": {"read": []}},
+        "contributes": {
+            "channels": [{
+                "id": "gatechan",
+                "label": "Gateway channel",
+                "allowAll": true,
+                "allowedUserIds": [],
+                "run": {"import": "onChannel"}
+            }]
+        }
+    });
+    std::fs::write(
+        plugin.join("plugin.json"),
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        plugin.join("index.js"),
+        "let pending = [\n  { id: \"m1\", sender: \"u1\", text: \"hello gateway\" },\n  { id: \"m1\", sender: \"u1\", text: \"hello gateway\" },\n  { id: \"m2\", sender: \"u2\", text: \"second sender\" }\n];\nexport function onChannel(envelope) {\n  const a = envelope.args.action;\n  if (a === \"poll\") return pending.length ? pending.shift() : null;\n  if (a === \"normalize\") return { id: envelope.args.raw.id, senderId: envelope.args.raw.sender, text: envelope.args.raw.text };\n  return { ok: true };\n}\n",
+    )
+    .unwrap();
+    {
+        let mut config = load_model_config_json();
+        if !config.is_object() {
+            config = serde_json::json!({});
+        }
+        config["plugins"] = serde_json::json!({"trust": {"gatechan": "user"}});
+        config["activeHooks"] = serde_json::json!({ ws.clone(): ["gatechan"] });
+        std::fs::write(
+            format!("{config_dir}/model-config.json"),
+            serde_json::to_string_pretty(&config).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            format!("{config_dir}/gateway-config.json"),
+            serde_json::json!({"enabled": true, "channels": {"gatechan": {"enabled": true}}}).to_string(),
+        )
+        .unwrap();
+    }
+    crate::plugin_host::invalidate();
+
+    // Poller entry point: only channels enabled in gateway-config are drained.
+    let delivered = crate::plugin_gateway::poll_enabled_channels(&ws);
+    assert_eq!(delivered, 1, "one enabled channel must be drained");
+
+    // Three polled payloads, one of them a replay of another: dedupe keeps two.
+    let session_id = crate::plugin_gateway::gateway_session_id("gatechan", &ws, "u1");
+    let other_session = crate::plugin_gateway::gateway_session_id("gatechan", &ws, "u2");
+    assert_ne!(session_id, other_session, "senders must not share a session");
+    let db_path = crate::host::current_config().db_path;
+    let mut found_user = false;
+    for _ in 0..60 {
+        if let Ok(conn) = rusqlite::Connection::open(&db_path) {
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM messages WHERE session_id = ?1 AND role = 'user'",
+                    rusqlite::params![session_id],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            if count > 0 {
+                found_user = true;
+                let text: String = conn
+                    .query_row(
+                        "SELECT content FROM messages WHERE session_id = ?1 AND role = 'user' ORDER BY sequence_order LIMIT 1",
+                        rusqlite::params![session_id],
+                        |row| row.get(0),
+                    )
+                    .unwrap_or_default();
+                assert_eq!(text, "hello gateway");
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    assert!(
+        found_user,
+        "inbound message must be persisted as a turn in session {session_id}"
+    );
+    assert!(
+        session_id.starts_with("gateway-gatechan-"),
+        "session id shape: {session_id}"
+    );
+
+    // Replay protection: the duplicated id must not create a second turn, while
+    // the second sender lands in its own session.
+    let mut both_sessions = false;
+    for _ in 0..40 {
+        if let Ok(conn) = rusqlite::Connection::open(&db_path) {
+            let first: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM messages WHERE session_id = ?1 AND role = 'user'",
+                    rusqlite::params![session_id],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            let second: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM messages WHERE session_id = ?1 AND role = 'user'",
+                    rusqlite::params![other_session],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            if first > 0 && second > 0 {
+                assert_eq!(first, 1, "a replayed message must not create a second turn");
+                assert_eq!(second, 1, "the second sender needs its own turn");
+                both_sessions = true;
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    assert!(
+        both_sessions,
+        "both gateway sessions must receive exactly one user message"
+    );
+
+    // Nothing left to poll.
+    assert_eq!(crate::plugin_gateway::poll_enabled_channels(&ws), 0);
+    crate::plugin_sidecar::shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Item 1: a `/name args` chat message owned by a plugin command is routed to
+/// the contribution by the turn journal, answered in-session, and never reaches
+/// the model provider.
+#[test]
+fn plugin_command_route_flow() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, _config_dir, captured, _stub_port) = fixture();
+    let ws = dir.to_string_lossy().replace('\\', "/");
+    let runtime = cli_test_bun();
+    let plugin = dir.join("plugins").join("routercmd");
+    std::fs::create_dir_all(&plugin).unwrap();
+    let manifest = serde_json::json!({
+        "$schema": "superagent.plugin/2",
+        "id": "routercmd",
+        "name": "Router command",
+        "version": "0.1.0",
+        "description": "Slash-command router fixture",
+        "kind": ["command"],
+        "engine": {"superagent": ">=1.14.0", "runtime": "bun", "entry": "index.js"},
+        "permissions": {"fs": {"read": [], "write": []}, "net": false, "exec": [{"bin": runtime}], "env": {"read": []}},
+        "contributes": {
+            "commands": [{
+                "name": "routercmd",
+                "aliases": ["rc"],
+                "description": "Echo a routed marker",
+                "run": {"exec": format!("\"{runtime}\" index.js")}
+            }]
+        }
+    });
+    std::fs::write(
+        plugin.join("plugin.json"),
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        plugin.join("index.js"),
+        "let buf = \"\";\nprocess.stdin.on(\"data\", (c) => buf += c);\nprocess.stdin.on(\"end\", () => {\n  const req = JSON.parse(buf || \"{}\");\n  process.stdout.write(\"ROUTED-OK:\" + (req.args && req.args.args ? req.args.args : \"\"));\n});\n",
+    )
+    .unwrap();
+    crate::plugin_host::invalidate();
+
+    let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+    let post = |path: &str, body: Value| {
+        let mut headers = auth_headers(serde_json::json!({}));
+        headers["x-workspace-path"] = Value::String(ws.clone());
+        serde_json::json!({
+            "method": "POST",
+            "path": path,
+            "query": {},
+            "headers": headers,
+            "body": body.to_string(),
+        })
+    };
+    let init = dispatch(
+        &mut engine,
+        post("/api/init", serde_json::json!({"workspace": ws})),
+    );
+    assert_eq!(init["status"], 200, "init: {init}");
+    let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+    let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+    let chat = dispatch(
+        &mut engine,
+        post(
+            "/api/chat",
+            serde_json::json!({
+                "message": "/routercmd hello world",
+                "sessionId": sid,
+                "clientMessageId": "pcroute-001",
+            }),
+        ),
+    );
+    assert_eq!(chat["status"], 200, "chat: {chat}");
+    let events = collect_events(&rx, 30, |e| {
+        event_type(e) == "chat_turn_status"
+            && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+    });
+    let text: String = events
+        .iter()
+        .filter(|e| {
+            event_type(e) == "agent_event"
+                && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
+        })
+        .filter_map(|e| {
+            e.pointer("/event/content")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        })
+        .collect();
+    assert!(text.contains("ROUTED-OK:hello world"), "events: {events:?}");
+    assert!(
+        captured.lock().unwrap().is_empty(),
+        "a routed plugin command must not call the model provider"
+    );
+    unsubscribe_events(sub_id);
+    drop(rx);
+    crate::plugin_sidecar::shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -11876,6 +12679,7 @@ fn cli_flow() {
 }
 
 #[test]
+#[ignore = "requires a real Windows desktop with an actionable UIA window; run with --ignored"]
 fn desk_flow() {
     if !cfg!(windows) {
         return;
@@ -11923,7 +12727,10 @@ fn desk_flow() {
             break;
         }
     }
-    let (tpid, tnative) = chosen.expect("no real window with actionable UIA elements found");
+    let Some((tpid, tnative)) = chosen else {
+        eprintln!("desk_flow: no real window with actionable UIA elements; skipping (requires a desktop)");
+        return;
+    };
     std::env::set_var(
         "SUPERAGENT_TEST_DESK_TARGET",
         format!("{}|{}", tpid, tnative),

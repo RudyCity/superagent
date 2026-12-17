@@ -165,7 +165,55 @@ use crate::prompt_capability::{
     capability_line_for_tools, replace_capability_line, STUDIO_TOOLSET_NAMES,
 };
 
-pub(crate) fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description: &str) -> (String, bool) {
+/// Plugin event hooks wrap the executor: `pre_tool` may deny or patch, and
+/// `post_tool` observes the outcome. Neither can break the turn.
+pub(crate) fn execute_tool(
+    req: &TurnRequest,
+    tc: &ToolCallAccum,
+    args: &Value,
+    description: &str,
+) -> (String, bool) {
+    let mut effective = args.clone();
+    let context = serde_json::json!({
+        "toolName": tc.name,
+        "args": args,
+        "cwd": req.workspace,
+    });
+    if let Some(decision) = crate::plugin_host::run_event_decision(&req.workspace, "pre_tool", &context) {
+        if decision.denied {
+            return (
+                format!(
+                    "Error: Tool \"{}\" was blocked by plugin \"{}\": {}",
+                    tc.name,
+                    decision.plugin_id.clone().unwrap_or_else(|| "unknown".to_string()),
+                    decision.reason.clone().unwrap_or_else(|| "denied".to_string())
+                ),
+                true,
+            );
+        }
+        if let Some(patch) = decision.patch {
+            if let (Some(target), Some(patch_obj)) = (effective.as_object_mut(), patch.as_object()) {
+                for (key, value) in patch_obj {
+                    target.insert(key.clone(), value.clone());
+                }
+            }
+        }
+    }
+    let (result, is_error) = execute_tool_inner(req, tc, &effective, description);
+    crate::plugin_host::run_event(
+        &req.workspace,
+        "post_tool",
+        &serde_json::json!({
+            "toolName": tc.name,
+            "args": args,
+            "result": result,
+            "cwd": req.workspace,
+        }),
+    );
+    (result, is_error)
+}
+
+fn execute_tool_inner(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description: &str) -> (String, bool) {
     // Short-name aliases registered by TS systemTools/fileEditTools/
     // shellTools delegate to the canonical slice tools.
     let effective_name: &str = match tc.name.as_str() {
@@ -337,7 +385,22 @@ pub(crate) fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, 
             if query.is_empty() {
                 query = get_str("intent");
             }
-            (tool_catalog_text(&query), false)
+            let mut text = tool_catalog_text(&query);
+            let plugin_tools: Vec<String> = crate::plugin_host::tool_schemas(&req.workspace, req.subagent.is_some())
+                .iter()
+                .filter_map(|s| {
+                    s.pointer("/function/name")
+                        .and_then(|v| v.as_str())
+                        .map(|n| n.to_string())
+                })
+                .collect();
+            if !plugin_tools.is_empty() {
+                text.push_str(&format!(
+                    "\n\nPlugin-contributed tools (workspace plugins): {}",
+                    plugin_tools.join(", ")
+                ));
+            }
+            (text, false)
         }
         "describe_tool" => {
             let names: Vec<String> = args
@@ -353,7 +416,21 @@ pub(crate) fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, 
             if names.is_empty() {
                 return ("Error: describe_tool requires names:[...]".to_string(), true);
             }
-            (describe_tools_text(&names), false)
+            let mut text = describe_tools_text(&names);
+            for name in &names {
+                if let Some(entry) = crate::plugin_host::find_tool(&req.workspace, name) {
+                    text.push_str(&format!(
+                        "\n\n{}\n{}",
+                        serde_json::json!({"type": "function", "function": {
+                            "name": entry.tool.name,
+                            "description": entry.tool.description,
+                            "parameters": entry.tool.parameters,
+                        }}),
+                        format!("[plugin:{}] runtime={}", entry.plugin_id, if entry.tool.run.exec.is_some() { "exec" } else { "import" })
+                    ));
+                }
+            }
+            (text, false)
         }
         "glob" => execute_glob(req, tc, args, description),
         "define_subagent" => execute_define_subagent(args),
@@ -416,6 +493,10 @@ pub(crate) fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, 
         "plugin_test" => execute_plugin_test(req, tc, args, description),
         "plugin_diff" => execute_plugin_diff(req, args),
         "plugin_enable" => execute_plugin_enable(req, tc, args, description),
+        "plugin_status" => (
+            crate::plugin_tools::pl_pretty_json(&crate::plugin_host::status_text(&req.workspace)),
+            false,
+        ),
         "request_human_takeover" => execute_request_human_takeover(args),
         "takeover_status" => execute_takeover_status(args),
         "return_to_agent" => execute_return_to_agent(args),
@@ -504,6 +585,9 @@ pub(crate) fn execute_tool(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, 
                 None => ("Question expired or was dismissed".to_string(), true),
             }
         }
-        other => (format!("Unknown tool '{other}' in Rune slice"), true),
+        other => match crate::plugin_host::execute_tool(req, other, args) {
+            Some(outcome) => outcome,
+            None => (format!("Unknown tool '{other}' in Rune slice"), true),
+        },
     }
 }

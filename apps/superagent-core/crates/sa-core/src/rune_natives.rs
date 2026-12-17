@@ -889,6 +889,22 @@ pub(crate) fn sa_start_turn(req_json: &str) -> String {
         provider_model: pget("model"),
         provider_type: pget("type"),
         provider_error: pget("error"),
+        provider_headers: parsed
+            .pointer("/provider/headerLines")
+            .and_then(|v| v.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .map(|line| {
+                        line.chars()
+                            .filter(|c| *c != '\r' && *c != '\n')
+                            .collect::<String>()
+                    })
+                    .filter(|line| !line.trim().is_empty())
+                    .collect()
+            })
+            .unwrap_or_default(),
         system_prompt: get("systemPrompt"),
         model_limit: parsed.get("modelLimit").and_then(|v| v.as_i64()).unwrap_or(0),
         working_limit: parsed.get("workingLimit").and_then(|v| v.as_i64()).unwrap_or(0),
@@ -1671,6 +1687,75 @@ pub(crate) fn sa_platform() -> String {
     }
 }
 
+/// Plugin provider recipe by id (`""` when no plugin contributes it):
+/// `{baseUrl, label, headers}`. The Rune layer falls back to it when the
+/// configured profile has no baseUrl of its own.
+#[rune::function(keep)]
+pub(crate) fn sa_plugin_provider(id: &str) -> String {
+    let workspace = crate::plugin_host::process_workspace();
+    let lowered = id.to_lowercase();
+    match crate::plugin_surfaces::surface_provider(&workspace, &lowered) {
+        Some(provider) => serde_json::json!({
+            "id": provider.id,
+            "label": provider.label,
+            "baseUrl": provider.base_url,
+            "headers": provider.headers,
+            "headerLines": crate::plugin_surfaces::header_lines(&provider.headers),
+            "apiKey": crate::plugin_surfaces::provider_api_key(
+                &provider.id,
+                &provider.env_keys,
+                &provider.plugin_id,
+            ),
+            "plugin": provider.plugin_id,
+        })
+        .to_string(),
+        None => String::new(),
+    }
+}
+
+/// Dispatch `/api/plugin/<id>/<path>`. Returns `""` when no plugin route
+/// matches, otherwise `{status, body}` for the Rune layer to write out.
+#[rune::function(keep)]
+pub(crate) fn sa_plugin_http(req_json: &str) -> String {
+    let parsed: serde_json::Value = serde_json::from_str(req_json).unwrap_or(serde_json::Value::Null);
+    let method = parsed.get("method").and_then(|v| v.as_str()).unwrap_or("");
+    let path = parsed.get("path").and_then(|v| v.as_str()).unwrap_or("");
+    if !path.starts_with("/api/plugin/") {
+        return String::new();
+    }
+    let headers = parsed
+        .get("headers")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let body = parsed.get("body").and_then(|v| v.as_str()).unwrap_or("");
+    let operator = parsed
+        .get("operatorAuthorized")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    match crate::plugin_surfaces::http_dispatch(
+        method,
+        path,
+        &headers,
+        body,
+        operator,
+        now_ms_i64(),
+    ) {
+        Some(response) => serde_json::json!({
+            "status": response.status,
+            "body": response.body,
+        })
+        .to_string(),
+        None => String::new(),
+    }
+}
+
+/// Declarative UI panels for one plugin (`[]` when none).
+#[rune::function(keep)]
+pub(crate) fn sa_plugin_ui(plugin_id: &str) -> String {
+    let workspace = crate::plugin_host::process_workspace();
+    crate::plugin_surfaces::ui_for_workspace(&workspace, plugin_id).to_string()
+}
+
 /// Build the Rune `Module` holding every host native.
 pub fn module() -> Result<Module, rune::ContextError> {
     let mut m = Module::new();
@@ -1729,6 +1814,9 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_receipt_write__meta)?;
     m.function_meta(sa_receipt_note_turn__meta)?;
     m.function_meta(sa_platform__meta)?;
+    m.function_meta(sa_plugin_provider__meta)?;
+    m.function_meta(sa_plugin_http__meta)?;
+    m.function_meta(sa_plugin_ui__meta)?;
     m.function_meta(jget__meta)?;
     m.function_meta(js__meta)?;
     m.function_meta(ji__meta)?;
