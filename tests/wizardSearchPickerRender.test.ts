@@ -46,6 +46,13 @@ describe("WizardSearchPicker", () => {
     expect(output).toContain("more options below");
   });
 
+  it("renders provider names without their internal ordinals", () => {
+    const output = renderPicker("", 0, 6);
+    expect(output).not.toMatch(/\b\d+\.\s+OpenRouter/);
+    expect(output).not.toMatch(/\b\d+\.\s+OpenAI/);
+    expect(output).toContain("Custom OpenAI Endpoint");
+  });
+
   it("renders the no-results placeholder for an unmatched query", () => {
     const output = renderPicker("qqqqqq");
     expect(output).toContain("(no results)");

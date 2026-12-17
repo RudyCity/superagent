@@ -12,6 +12,18 @@ import { filterSuggestions } from "./text.js";
 /** Rendered in place of the list when a query matches no option. */
 export const PICKER_EMPTY_LABEL = "(no results)";
 
+/**
+ * Drop the leading "N. " ordinal a provider option carries internally.
+ *
+ * Provider lists keep their number in the underlying option string (the CRUD
+ * handlers and `resolveProviderTemplateChoice` parse it), but once the list is
+ * filterable the ordinal is just noise in the list — the user types a name, not
+ * a position. Display only: selection still submits the original string.
+ */
+export function stripOptionNumber(label: string): string {
+  return label.replace(/^\s*\d+\.\s+/, "");
+}
+
 export interface PickerView {
   /** Options to render for the current query (all options when the query is blank). */
   options: string[];

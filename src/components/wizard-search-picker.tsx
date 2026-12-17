@@ -4,6 +4,7 @@ import {
   buildPickerView,
   pickerTitle,
   PICKER_EMPTY_LABEL,
+  stripOptionNumber,
 } from "../utils/wizardPickerView.js";
 
 export interface WizardSearchPickerProps {
@@ -42,7 +43,11 @@ export function WizardSearchPicker({
   loadingText,
 }: WizardSearchPickerProps) {
   const view = buildPickerView(options, query, selectedIndex);
-  const renderOptions = view.options.length > 0 ? view.options : [PICKER_EMPTY_LABEL];
+  // Ordinals are display noise once the list is searchable; the underlying
+  // option strings keep them so selection still resolves to the right provider.
+  const renderOptions = view.options.length > 0
+    ? view.options.map(stripOptionNumber)
+    : [PICKER_EMPTY_LABEL];
 
   return (
     <WizardDialog

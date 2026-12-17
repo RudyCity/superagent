@@ -8,6 +8,7 @@ import {
   originalChoiceIndex,
   pickerChoice,
   pickerTitle,
+  stripOptionNumber,
   PICKER_EMPTY_LABEL,
   type PickerView,
 } from "../src/utils/wizardPickerView.js";
@@ -96,5 +97,19 @@ describe("pickerTitle", () => {
 describe("PICKER_EMPTY_LABEL", () => {
   it("is distinct from a real provider label", () => {
     expect(TEMPLATES).not.toContain(PICKER_EMPTY_LABEL);
+  });
+});
+
+describe("stripOptionNumber", () => {
+  it("removes the ordinal a provider option carries internally", () => {
+    expect(stripOptionNumber("4. Custom OpenAI Endpoint")).toBe("Custom OpenAI Endpoint");
+    expect(stripOptionNumber("24. ChatGPT (OAuth)")).toBe("ChatGPT (OAuth)");
+    expect(stripOptionNumber("2. OpenAI Test [openai]")).toBe("OpenAI Test [openai]");
+  });
+
+  it("leaves labels without an ordinal untouched", () => {
+    expect(stripOptionNumber("< Back")).toBe("< Back");
+    expect(stripOptionNumber("gpt-4o")).toBe("gpt-4o");
+    expect(stripOptionNumber("(no results)")).toBe("(no results)");
   });
 });

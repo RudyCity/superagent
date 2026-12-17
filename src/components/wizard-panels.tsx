@@ -3,6 +3,7 @@ import { Box, Text } from "ink";
 import { WizardDialog } from "./wizard-dialog.js";
 import { WizardSearchPicker } from "./wizard-search-picker.js";
 import { filterSuggestions } from "../utils/text.js";
+import { stripOptionNumber } from "../utils/wizardPickerView.js";
 import { getInstalledSkills } from "../core/config.js";
 import type { Checkpoint } from "../core/checkpoints.js";
 import type { ToolCall } from "../core/conversation.js";
@@ -313,7 +314,7 @@ export const WizardPanels = memo(function WizardPanels(props: WizardPanelsProps)
               title={searchTitle}
               description="Select a provider to permanently remove:"
               borderColor="red"
-              options={filteredProviders.length > 0 ? filteredProviders : ["(no results)"]}
+              options={filteredProviders.length > 0 ? filteredProviders.map(stripOptionNumber) : ["(no results)"]}
               selectedIndex={clampedIndex}
               maxVisible={10}
             />
