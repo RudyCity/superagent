@@ -1,6 +1,8 @@
 import { registry } from "./registry.js";
 import { SlashCommand } from "./types.js";
 import { getSettings, updateSettings, getContextWindowLimit, getEffectiveMasterModel } from "../config.js";
+import { getActivePreset, savePreset } from "../config/jsonConfig.js";
+import { setCustomPresetRememberLLMConsolidation } from "../config/presets.js";
 import { getAdvisorMetrics, clearAdvisorEvents } from "../advisorLogger.js";
 
 import { getConfiguredProviders, getTierModelWithProvider } from "../config/providers.js";
@@ -42,6 +44,8 @@ export const settingsCommand: SlashCommand = {
   description: "Show current settings (rate limit, concurrency, streaming, focus, etc.)",
   async execute(args, ctx) {
     const s = getSettings();
+    const activeModelPreset = getActivePreset<any>("single");
+    const llmConsolidationEnabled = activeModelPreset?.rememberLLMConsolidation !== false;
     const isServerOnline = await pingPort(7888);
     const isChromeBridgeOnline = await pingPort(9223);
 
@@ -109,6 +113,7 @@ export const settingsCommand: SlashCommand = {
         `│ • Time Context Block : ${s.timeContextEnabled !== false ? "ENABLED (per-step clock + zone)" : "DISABLED"}`,
         `│ • Remember Auto Recall: ${s.rememberAutoRecall !== false ? "ENABLED (project + global)" : "DISABLED"}`,
         `│ • Remember Auto Summary: ${s.rememberAutoSummarize !== false ? "ENABLED (LLM summaries -> episodic memory)" : "DISABLED"}`,
+        `│ • Remember LLM Consolid.: ${llmConsolidationEnabled ? "ENABLED (remember_consolidate -> active preset model)" : "DISABLED (extractive)"}`,
         `│ • Hide Timeline Line : ${s.hideTimeline ? "ENABLED" : "DISABLED"}`,
         `│ • MCP Activity (chat): ${s.hideMcpActivity !== false ? "HIDDEN (journal only)" : "VISIBLE"}`,
         `│ • Team Coordination: ${s.teamCoordination === true ? "ENABLED (shared board)" : "DISABLED"}`,
@@ -143,6 +148,7 @@ export const settingsCommand: SlashCommand = {
         "  /setting-time-context <on|off> (per-step clock/zone block in every prompt)",
         "  /setting-remember-auto-recall <on|off> (auto-inject project/global remember context)",
         "  /setting-remember-auto-summarize <on|off> (store non-fallback LLM compaction summaries in remember)",
+        "  /setting-remember-llm-consolidation <on|off> (use the active preset's Superagent model for remember_consolidate)",
         "  /setting-team-coordination <on|off> (on = shared goal/task board tools)",
         "  /setting-fastpath-rules <0-300> (condensed AGENTS.md digest on the conversational fast path; 0 = off)",
         "  /setting-max-subagents <1-10> (subagent rows listed above the input)",
@@ -794,6 +800,63 @@ export const settingRememberAutoSummarizeCommand: SlashCommand = {
   }
 };
 
+// /setting-remember-llm-consolidation command
+export const settingRememberLlmConsolidationCommand: SlashCommand = {
+  name: "setting-remember-llm-consolidation",
+  description: "Use the active Superagent model for remember_consolidate in the active model preset",
+  execute(args, ctx) {
+    const now = Date.now();
+    const val = args.trim().toLowerCase();
+    let preset: any = null;
+    try {
+      preset = getActivePreset<any>("single");
+    } catch {}
+    const current = preset?.rememberLLMConsolidation !== false;
+    if (!val || (val !== "on" && val !== "off")) {
+      ctx.addLine({
+        type: "system",
+        content:
+          "Usage: /setting-remember-llm-consolidation <on|off>\n" +
+          "  on  = remember_consolidate clusters/distils with the active Superagent model\n" +
+          "  off = remember_consolidate uses remember's extractive consolidation\n" +
+          `Applies to active model preset: ${preset?.name || preset?.id || "(unknown)"}\n` +
+          `Current value: ${current ? "on" : "off"}`,
+        timestamp: now,
+      });
+      return;
+    }
+    if (!preset || typeof preset !== "object" || !preset.id) {
+      ctx.addLine({
+        type: "error",
+        content: "Failed to save setting: no active model preset found.",
+        timestamp: now,
+      });
+      return;
+    }
+    const enabled = val === "on";
+    try {
+      preset.rememberLLMConsolidation = enabled;
+      savePreset("single", preset);
+      try {
+        setCustomPresetRememberLLMConsolidation(String(preset.id || preset.name || ""), enabled);
+      } catch {}
+      ctx.addLine({
+        type: "system",
+        content: enabled
+          ? `✓ LLM consolidation enabled for model preset "${preset.name || preset.id}". remember_consolidate will use the active Superagent model; extractive fallback remains.`
+          : `✓ LLM consolidation disabled for model preset "${preset.name || preset.id}". remember_consolidate will use remember's extractive consolidation.`,
+        timestamp: now,
+      });
+    } catch (err: any) {
+      ctx.addLine({
+        type: "error",
+        content: `Failed to save setting: ${err.message}`,
+        timestamp: now,
+      });
+    }
+  }
+};
+
 // /setting-max-subagents command
 export const settingMaxSubagentsCommand: SlashCommand = {
   name: "setting-max-subagents",
@@ -1200,6 +1263,7 @@ registry.register(settingHideMcpActivityCommand);
 registry.register(settingTimeContextCommand);
 registry.register(settingRememberAutoRecallCommand);
 registry.register(settingRememberAutoSummarizeCommand);
+registry.register(settingRememberLlmConsolidationCommand);
 registry.register(settingTeamCoordinationCommand);
 registry.register(settingMaxSubagentsCommand);
 registry.register(settingStartupPromptCommand);

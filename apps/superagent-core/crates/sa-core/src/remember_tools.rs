@@ -701,6 +701,13 @@ pub(crate) fn execute_remember_tool(
     if let Some(response) = confirm_remember_mutation(req, name, &object) {
         return response;
     }
+    if name == "remember_consolidate" {
+        if let Some(response) =
+            crate::remember_auto::remember_consolidate::try_llm_consolidate(req, &object)
+        {
+            return response;
+        }
+    }
     match mcp_call(name, Value::Object(object)) {
         Ok(text) => (text, false),
         Err(error) => (format!("Error: {error}"), true),
@@ -1047,7 +1054,7 @@ pub(crate) fn remember_tool_schemas() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "remember_consolidate",
-                "description": "Distil clusters of related episodic or working memories into semantic facts, then supersede the originals.",
+                "description": "Distil clusters of related episodic or working memories into semantic facts, then supersede the originals. When the active model preset enables rememberLLMConsolidation (default true), the Core clusters/distils with the active Superagent LLM and falls back to extractive remember consolidation on failure.",
                 "parameters": {
                     "type": "object",
                     "properties": {

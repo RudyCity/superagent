@@ -4,6 +4,9 @@
 //! Automatic side effects run only in non-test builds so unit tests never
 //! spawn a memory sidecar. Pure formatting helpers are tested directly.
 
+#[path = "remember_consolidate.rs"]
+pub(crate) mod remember_consolidate;
+
 use serde_json::{json, Value};
 use std::collections::HashSet;
 

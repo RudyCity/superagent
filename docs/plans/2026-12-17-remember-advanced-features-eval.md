@@ -1,8 +1,9 @@
 # remember Advanced Features Evaluation (2026-12-17)
 
 Scope: evaluate two optional `remember` capabilities for the SuperAgent Rust Core integration:
-neural embeddings and LLM-assisted consolidation/reflection. This is an evaluation; no
-production behavior was changed for these two capabilities.
+neural embeddings and LLM-assisted consolidation/reflection. Follow-up (same day): the Core-side
+LLM consolidation described in the recommendation was implemented; neural embeddings remain
+opt-in and unchanged.
 
 ## Current integration
 
@@ -97,13 +98,34 @@ variables to a sidecar would require an explicit design decision.
    `--embedding` from the Core to a binary built with `--features embeddings`.
 2. **Do not enable remember's CLI LLM path as-is.** The high-value LLM work belongs in the
    Core's existing provider pipeline: use the configured provider for distillation, then write
-   facts back through `remember_add`/`remember_supersede`. An alternative is to extend the
-   remember MCP `consolidate`/`reflect` handlers with `use_llm` plus an authenticated
-   credential bridge, but that is a larger cross-repo change.
+   facts back through `remember_add`/`remember_supersede`. **Implemented as a follow-up** (see
+   below). An alternative is to extend the remember MCP `consolidate`/`reflect` handlers with
+   `use_llm` plus an authenticated credential bridge, but that is a larger cross-repo change.
 3. **Low-risk follow-up:** schedule the Core's existing extractive `remember_reflect` tool or
    `remember serve --reflect-every-secs` for maintenance; it does not require provider keys.
 4. The new `rememberAutoRecall` / `rememberAutoSummarize` switches and slash commands are
    independent of this decision and can ship with the lexical default.
+
+## Follow-up: Core-side LLM consolidation (2026-12-17)
+
+- `remember_consolidate` now uses the active Superagent turn's provider/model when the active
+  model preset allows it. No `remember` LLM build or `REMEMBER_LLM_*` environment key is
+  involved.
+- The Core lists up to 40 non-superseded `episodic`/`working` entries, asks the configured LLM
+  for validated JSON clusters, creates one `semantic` fact per accepted cluster with a
+  deterministic `llm-consolidated-*` id, and supersedes the source ids via
+  `remember_supersede`. Unknown/overlapping ids, malformed JSON, and invalid session-scoped
+  clusters are rejected; LLM failure or malformed output falls back to remember's extractive
+  `remember_consolidate`.
+- Per-preset switch: `rememberLLMConsolidation` (top-level model preset field, default `true`).
+  Set it to `false` to force extractive consolidation for that preset. The active preset can be
+  toggled with `/setting-remember-llm-consolidation <on|off>`; `/settings` shows the current
+  state.
+- Live verification: 6/6 `remember_consolidate` tests passed in an isolated worktree, including
+  a local mock OpenAI-compatible LLM that returned cluster JSON, real `remember.exe`
+  add/supersede verification, and a disabled-preset fallback check with zero extra LLM calls.
+- `remember_reflect` remains the extractive maintenance/pruning pass; LLM distillation is
+  currently specific to the `remember_consolidate` tool path.
 
 ## Reproducibility notes
 

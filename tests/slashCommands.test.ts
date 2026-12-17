@@ -13,7 +13,7 @@ import { Agent } from "../src/core/agent.js";
 import * as configModule from "../src/core/config.js";
 import { getDashboardSuggestions } from "../src/utils/dashboardSuggestions.js";
 import { getModelConfigPath, ensureGlobalConfigDir } from "../src/core/config/paths.js";
-import { clearModelConfigCache, getSettings } from "../src/core/config/jsonConfig.js";
+import { clearModelConfigCache, getActivePreset, getSettings } from "../src/core/config/jsonConfig.js";
 import { DEFAULT_CONFIG } from "../src/core/config/defaultConfig.js";
 import * as execaModule from "execa";
 import { execa } from "execa";
@@ -658,12 +658,30 @@ describe("Slash Commands: /settings & /setting-*", () => {
     expect(DEFAULT_CONFIG.settings?.rememberAutoSummarize).toBe(true);
   });
 
+  it("should configure remember LLM consolidation on the active model preset", () => {
+    expect(DEFAULT_CONFIG.presets.single[0]?.rememberLLMConsolidation).toBe(true);
+    expect(getActivePreset<any>("single").rememberLLMConsolidation).not.toBe(false);
+
+    handleSlashCommand("/setting-remember-llm-consolidation", mockCtx as any);
+    expect(addedLines[addedLines.length - 1].content).toContain("Usage: /setting-remember-llm-consolidation");
+
+    handleSlashCommand("/setting-remember-llm-consolidation off", mockCtx as any);
+    expect(getActivePreset<any>("single").rememberLLMConsolidation).toBe(false);
+    expect(addedLines[addedLines.length - 1].content).toContain("LLM consolidation disabled");
+
+    handleSlashCommand("/setting-remember-llm-consolidation on", mockCtx as any);
+    expect(getActivePreset<any>("single").rememberLLMConsolidation).toBe(true);
+    expect(addedLines[addedLines.length - 1].content).toContain("LLM consolidation enabled");
+  });
+
   it("suggests remember auto toggle commands and values", () => {
     const commands = getDashboardSuggestions("/setting-remember-auto");
     expect(commands).toContain("/setting-remember-auto-recall");
     expect(commands).toContain("/setting-remember-auto-summarize");
     expect(getDashboardSuggestions("/setting-remember-auto-recall ")).toContain("/setting-remember-auto-recall off");
     expect(getDashboardSuggestions("/setting-remember-auto-summarize ")).toContain("/setting-remember-auto-summarize on");
+    expect(getDashboardSuggestions("/setting-remember-llm")).toContain("/setting-remember-llm-consolidation");
+    expect(getDashboardSuggestions("/setting-remember-llm-consolidation ")).toContain("/setting-remember-llm-consolidation off");
   });
 
   it("should return autocomplete suggestions for setting-hide-mcp-activity", () => {
@@ -999,4 +1017,3 @@ describe("Slash Command: /login", () => {
     expect(addedLines[0].content).toContain("Successfully updated provider profile: custom-p (custom)");
   });
 });
-

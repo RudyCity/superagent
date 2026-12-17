@@ -68,6 +68,7 @@ const BUILTIN_DESCRIPTIONS: Record<string, string> = {
   "/setting-hide-mcp-activity": "Hide or show MCP tool-call activity in the chat (on or off)",
   "/setting-remember-auto-recall": "Enable or disable automatic project/global remember recall (on or off)",
   "/setting-remember-auto-summarize": "Enable or disable storing LLM compaction summaries in remember (on or off)",
+  "/setting-remember-llm-consolidation": "Use the active preset's Superagent model for remember_consolidate (on or off)",
   "/setting-team-coordination": "Enable or disable the shared team goal/task board (on or off)",
   "/setting-max-subagents": "Set how many subagent rows are listed above the input (1-10)",
   "/setting-startup-prompt": "Configure whether to show or skip the startup setup prompt (on or off)",
@@ -726,7 +727,7 @@ export function getDashboardSuggestions(originalQuery: string, cursorPosition: n
       return filterSuggestions(possibilities, query);
     }
 
-    if (mainCommand === "/setting-remember-auto-recall" || mainCommand === "/setting-remember-auto-summarize") {
+    if (mainCommand === "/setting-remember-auto-recall" || mainCommand === "/setting-remember-auto-summarize" || mainCommand === "/setting-remember-llm-consolidation") {
       const possibilities = [
         `${mainCommand} on`,
         `${mainCommand} off`,

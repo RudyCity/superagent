@@ -137,6 +137,9 @@ function validatePresetSingle(input: unknown): ValidationResult<JSONModelPreset<
   if (!isString(input.id) || input.id.trim() === "") errors.push("preset.id: non-empty string required");
   if (!isString(input.name)) errors.push("preset.name: string required");
   if (!isString(input.description)) errors.push("preset.description: string required");
+  if (input.rememberLLMConsolidation !== undefined && !isBoolean(input.rememberLLMConsolidation)) {
+    errors.push("preset.rememberLLMConsolidation: boolean required");
+  }
   if (input.tierModels !== undefined) {
     if (!isObject(input.tierModels)) {
       errors.push("preset.tierModels: object or undefined");

@@ -190,6 +190,13 @@ describe("JSON-based model-config.json storage", () => {
     expect(getSettings().rememberAutoSummarize).toBe(false);
   });
 
+  it("exposes the remember LLM consolidation switch on the default model preset", () => {
+    const config = loadModelConfig();
+    const activeId = config.activePresetId.single;
+    const preset = config.presets.single.find((entry) => entry.id === activeId) ?? config.presets.single[0];
+    expect(preset?.rememberLLMConsolidation).toBe(true);
+  });
+
   it("should handle trusted directories operations correctly", () => {
     // Initial state
     expect(getTrustedDirectories()).toEqual([]);

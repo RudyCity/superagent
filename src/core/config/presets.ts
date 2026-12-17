@@ -25,6 +25,7 @@ export interface ModelPreset {
   name: string;
   description: string;
   models: Record<string, string>;
+  rememberLLMConsolidation?: boolean;
 }
 
 /**
@@ -179,11 +180,15 @@ function migratePresetKeys(presets: ModelPresetsFile): boolean {
 }
 
 function cleanPreset(p: any): ModelPreset {
-  return {
+  const preset: ModelPreset = {
     name: (typeof p.name === "string" ? p.name : "").toLowerCase(),
     description: p.description || "Custom model preset.",
     models: p.models && typeof p.models === "object" ? p.models : {},
   };
+  if (typeof p.rememberLLMConsolidation === "boolean") {
+    preset.rememberLLMConsolidation = p.rememberLLMConsolidation;
+  }
+  return preset;
 }
 
 function writePresetsFile(data: ModelPresetsFile): void {
@@ -282,13 +287,16 @@ export function saveModelPreset(name: string, description: string, models?: Reco
   const fileData = readPresetsFile();
   const section = fileData[targetMode];
 
+  const existingIdx = section.findIndex(p => p.name === presetName);
   const newPreset: ModelPreset = {
     name: presetName,
     description: description || "Custom model preset.",
     models: modelsToSave,
+    ...(existingIdx !== -1 && typeof section[existingIdx].rememberLLMConsolidation === "boolean"
+      ? { rememberLLMConsolidation: section[existingIdx].rememberLLMConsolidation }
+      : {}),
   };
 
-  const existingIdx = section.findIndex(p => p.name === presetName);
   if (existingIdx !== -1) {
     section[existingIdx] = newPreset;
   } else {
@@ -370,8 +378,30 @@ export function convertModelPresetToJSON(preset: ModelPreset, mode: PresetMode) 
     id: targetName,
     name: preset.name,
     description: preset.description || "",
+    ...(typeof preset.rememberLLMConsolidation === "boolean"
+      ? { rememberLLMConsolidation: preset.rememberLLMConsolidation }
+      : {}),
     models: convertModelPresetToStructured(preset, mode),
   };
+}
+
+/**
+ * Persist the per-preset LLM consolidation switch into model-presets.json when
+ * the active preset also has a custom entry there.
+ */
+export function setCustomPresetRememberLLMConsolidation(name: string, enabled: boolean, mode?: PresetMode): boolean {
+  const presetName = name.toLowerCase().trim();
+  if (!presetName) return false;
+  const targetMode = presetSection(mode);
+  const fileData = readPresetsFile();
+  const index = fileData[targetMode].findIndex(p => p.name === presetName);
+  if (index === -1) return false;
+  fileData[targetMode][index] = {
+    ...fileData[targetMode][index],
+    rememberLLMConsolidation: enabled,
+  };
+  writePresetsFile(fileData);
+  return true;
 }
 
 /**
@@ -522,6 +552,7 @@ export function updateModelPreset(name: string, description: string, models?: Re
   }
 
   section[existingIdx] = {
+    ...section[existingIdx],
     name: presetName,
     description: description || section[existingIdx].description,
     models: models || section[existingIdx].models,

@@ -63,6 +63,7 @@ export const DEFAULT_CONFIG: GlobalModelConfig = {
         id: "default-single",
         name: "Default Single-Agent Setup",
         description: "Standard single-agent setup using Claude Sonnet and GPT-4o-mini",
+        rememberLLMConsolidation: true,
         models: {
           superagent: {
             providerProfileId: "default-anthropic",

@@ -24,6 +24,12 @@ export interface JSONModelPreset<T> {
   id: string;
   name: string;
   description: string;
+  /**
+   * Use the active Superagent provider/model for LLM-assisted
+   * `remember_consolidate` in this preset (default: true). Set false to use
+   * remember's extractive consolidation for this preset.
+   */
+  rememberLLMConsolidation?: boolean;
   models: T;
 }
 
