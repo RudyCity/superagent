@@ -1,6 +1,7 @@
 import React, { memo } from "react";
 import { Box, Text } from "ink";
 import { WizardDialog } from "./wizard-dialog.js";
+import { WizardSearchPicker } from "./wizard-search-picker.js";
 import { filterSuggestions } from "../utils/text.js";
 import { getInstalledSkills } from "../core/config.js";
 import type { Checkpoint } from "../core/checkpoints.js";
@@ -147,11 +148,13 @@ export const WizardPanels = memo(function WizardPanels(props: WizardPanelsProps)
         )}
 
         {activeWizard && activeWizard.type === "login" && activeWizard.step === 2 && wizardOptions.length > 0 && (
-          <WizardDialog
-            title="🔑 SELECT PROVIDER TEMPLATE (↑/↓ Navigate, Enter: Select, Esc: Back):"
+          <WizardSearchPicker
+            baseTitle="🔑 SELECT PROVIDER TEMPLATE"
             borderColor="cyan"
+            query={input}
             options={wizardOptions}
             selectedIndex={wizardSelectedIndex}
+            noun="provider templates"
           />
         )}
 
@@ -241,13 +244,15 @@ export const WizardPanels = memo(function WizardPanels(props: WizardPanelsProps)
         )}
 
         {activeWizard && activeWizard.type === "login" && activeWizard.step === 6 && wizardOptions.length > 0 && (
-          <WizardDialog
-            title="🔌 LIST PROVIDERS — Select provider (↑/↓ Navigate, Enter: Select, Esc: Cancel):"
+          <WizardSearchPicker
+            baseTitle="🔌 LIST PROVIDERS — Select provider"
             description="Select a provider to continue with connection test and messaging:"
             borderColor="cyan"
+            query={input}
             options={wizardOptions}
             selectedIndex={wizardSelectedIndex}
             maxVisible={10}
+            noun="providers"
           />
         )}
 
@@ -326,13 +331,15 @@ export const WizardPanels = memo(function WizardPanels(props: WizardPanelsProps)
         )}
 
         {activeWizard && activeWizard.type === "login" && activeWizard.step === 17 && wizardOptions.length > 0 && (
-          <WizardDialog
-            title="🔌 EDIT PROVIDER — Select provider (↑/↓ Navigate, Enter: Select, Esc: Back):"
+          <WizardSearchPicker
+            baseTitle="🔌 EDIT PROVIDER — Select provider"
             description="Select a provider to edit its credentials:"
             borderColor="cyan"
+            query={input}
             options={wizardOptions}
             selectedIndex={wizardSelectedIndex}
             maxVisible={10}
+            noun="providers"
           />
         )}
 
@@ -366,11 +373,13 @@ export const WizardPanels = memo(function WizardPanels(props: WizardPanelsProps)
         )}
 
         {activeWizard && activeWizard.type === "model" && activeWizard.step === 2 && wizardOptions.length > 0 && (
-          <WizardDialog
-            title={`⚙️ SELECT PROVIDER FOR ${activeWizard.data.tier?.toUpperCase() || "MODELS"} (Use Arrow Keys Up/Down & Enter):`}
+          <WizardSearchPicker
+            baseTitle={`⚙️ SELECT PROVIDER FOR ${activeWizard.data.tier?.toUpperCase() || "MODELS"}`}
             borderColor="cyan"
+            query={input}
             options={wizardOptions}
             selectedIndex={wizardSelectedIndex}
+            noun="providers"
           />
         )}
 
@@ -558,12 +567,14 @@ export const WizardPanels = memo(function WizardPanels(props: WizardPanelsProps)
         )}
 
         {activeWizard && activeWizard.type === "model" && activeWizard.step === 23 && wizardOptions.length > 0 && (
-          <WizardDialog
-            title={`📝 CREATE MODEL PRESET — Select Provider for ${activeWizard.data.tier?.toUpperCase() || "Tiers"}:`}
+          <WizardSearchPicker
+            baseTitle={`📝 CREATE MODEL PRESET — Select Provider for ${activeWizard.data.tier?.toUpperCase() || "Tiers"}`}
             description="Choose a provider template (or select '< Back' to return):"
             borderColor="cyan"
+            query={input}
             options={wizardOptions}
             selectedIndex={wizardSelectedIndex}
+            noun="providers"
           />
         )}
 
@@ -622,12 +633,14 @@ export const WizardPanels = memo(function WizardPanels(props: WizardPanelsProps)
         )}
 
         {activeWizard && activeWizard.type === "model" && activeWizard.step === 33 && wizardOptions.length > 0 && (
-          <WizardDialog
-            title={`📝 EDIT MODEL PRESET — Select Provider for ${activeWizard.data.tier?.toUpperCase() || "Tiers"}:`}
+          <WizardSearchPicker
+            baseTitle={`📝 EDIT MODEL PRESET — Select Provider for ${activeWizard.data.tier?.toUpperCase() || "Tiers"}`}
             description="Choose a provider template (or select '< Back' to return):"
             borderColor="cyan"
+            query={input}
             options={wizardOptions}
             selectedIndex={wizardSelectedIndex}
+            noun="providers"
           />
         )}
 

@@ -6,6 +6,7 @@ import fs from "fs";
 import { PROVIDER_TEMPLATE_LABELS, resolveProviderTemplateChoice, providerUsesOAuthLogin } from "../core/loginWizardLogic.js";
 import { getTruncatedAssistantIndexes, wrapTextForDisplay } from "../utils/responseScroll.js";
 import { getPasteSplit, filterSuggestions, getInsertion, getActiveCommandContext } from "../utils/text.js";
+import { buildPickerView, pickerChoice, originalChoiceIndex } from "../utils/wizardPickerView.js";
 import { reconstructChatLines } from "../utils/uiHelpers.js";
 import { getConfiguredProviders, switchActiveProvider, fetchAndCacheModels, getContextWindowLimit, listHistorySessions, getModelPresets, BUILT_IN_PRESETS, getInstalledSkills, getProviderOptionsList, getProviders, getResolvedModelWithProvider, getTierModel, getEffectiveMasterModel, getSettings } from "../core/config.js";
 import { getDefaultModel } from "../core/slash-commands.js";
@@ -699,16 +700,27 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
 
     if (activeWizard) {
       if (activeWizard.type === "login" && (activeWizard.step === 1 || activeWizard.step === 2 || activeWizard.step === 6 || activeWizard.step === 7 || activeWizard.step === 10 || activeWizard.step === 15 || activeWizard.step === 17)) {
+        // Provider pickers (template list, configured list, edit list) are
+        // type-to-filter, like the model pickers: typed text narrows the
+        // visible list and the arrows move inside that filtered view.
+        const isProviderPickerStep =
+          activeWizard.step === 2 || activeWizard.step === 6 || activeWizard.step === 17;
+        const pickerView = isProviderPickerStep
+          ? buildPickerView(wizardOptions, typeof input === "string" ? input : "", wizardSelectedIndex)
+          : null;
+        const visibleOptionCount = pickerView ? pickerView.options.length : wizardOptions.length;
         if (key.upArrow) {
-          setWizardSelectedIndex((prev) => Math.max(0, prev - 1));
+          setWizardSelectedIndex((prev) => Math.max(0, Math.min(prev, Math.max(0, visibleOptionCount - 1)) - 1));
           return;
         }
         if (key.downArrow) {
-          setWizardSelectedIndex((prev) => Math.min(Math.max(0, wizardOptions.length - 1), prev + 1));
+          setWizardSelectedIndex((prev) => Math.min(Math.max(0, visibleOptionCount - 1), Math.min(prev, Math.max(0, visibleOptionCount - 1)) + 1));
           return;
         }
         if (key.return) {
-          const selectedOption = wizardOptions[wizardSelectedIndex];
+          const selectedOption = pickerView
+            ? pickerChoice(pickerView)
+            : (wizardOptions[wizardSelectedIndex] ?? null);
           if (!selectedOption) return;
           const now = Date.now();
 
@@ -721,6 +733,7 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
               });
               setWizardOptions([...PROVIDER_TEMPLATE_LABELS]);
               setWizardSelectedIndex(0);
+              setInput("");
             } else if (selectedOption.includes("Delete / Remove")) {
               const providers = getConfiguredProviders();
               if (providers.length === 0) {
@@ -735,6 +748,7 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
                 setActiveWizard({ type: "login", step: 14, data: {} });
                 setWizardOptions(providerOptions);
                 setWizardSelectedIndex(0);
+                setInput("");
               }
             } else if (selectedOption.includes("Edit")) {
               const providers = getConfiguredProviders();
@@ -750,6 +764,7 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
                 setActiveWizard({ type: "login", step: 17, data: {} });
                 setWizardOptions(providerOptions);
                 setWizardSelectedIndex(0);
+                setInput("");
               }
             } else {
               const providers = getConfiguredProviders();
@@ -765,6 +780,7 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
                 setActiveWizard({ type: "login", step: 6, data: {} });
                 setWizardOptions(providerOptions);
                 setWizardSelectedIndex(0);
+                setInput("");
               }
             }
           } else if (activeWizard.step === 10) {
@@ -790,9 +806,13 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
             setWizardSelectedIndex(0);
             setInput("");
           } else if (activeWizard.step === 6) {
-            // Select provider from list → delegate to handleWizardSubmit with 1-based index
-            const idx = wizardSelectedIndex + 1;
-            handleWizardSubmit(String(idx));
+            // Select provider from the (possibly filtered) list → delegate to
+            // handleWizardSubmit with the 1-based index in the FULL list.
+            const idx = originalChoiceIndex(wizardOptions, selectedOption);
+            if (idx > 0) {
+              setInput("");
+              handleWizardSubmit(String(idx));
+            }
           } else if (activeWizard.step === 7) {
             // Confirm connection test
             handleWizardSubmit(selectedOption);
@@ -800,9 +820,12 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
             // Confirm deletion
             handleWizardSubmit(selectedOption);
           } else if (activeWizard.step === 17) {
-            // Select provider to edit
-            const idx = wizardSelectedIndex + 1;
-            handleWizardSubmit(String(idx));
+            // Select provider to edit (1-based index in the FULL list)
+            const idx = originalChoiceIndex(wizardOptions, selectedOption);
+            if (idx > 0) {
+              setInput("");
+              handleWizardSubmit(String(idx));
+            }
           }
           return;
         }
@@ -1050,17 +1073,28 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
         (activeWizard.step === 2 || activeWizard.step === 22 || activeWizard.step === 23 || activeWizard.step === 32 || activeWizard.step === 33 || activeWizard.step === 41) && 
         wizardOptions.length > 0
       ) {
+        // Steps 2 / 23 / 33 pick a provider template and are type-to-filter;
+        // steps 22 / 32 / 41 are short menus and stay arrow-only.
+        const isModelProviderPicker =
+          activeWizard.step === 2 || activeWizard.step === 23 || activeWizard.step === 33;
+        const modelPickerView = isModelProviderPicker
+          ? buildPickerView(wizardOptions, typeof input === "string" ? input : "", wizardSelectedIndex)
+          : null;
+        const modelOptionCount = modelPickerView ? modelPickerView.options.length : wizardOptions.length;
         if (key.upArrow) {
-          setWizardSelectedIndex((prev) => Math.max(0, prev - 1));
+          setWizardSelectedIndex((prev) => Math.max(0, Math.min(prev, Math.max(0, modelOptionCount - 1)) - 1));
           return;
         }
         if (key.downArrow) {
-          setWizardSelectedIndex((prev) => Math.min(Math.max(0, wizardOptions.length - 1), prev + 1));
+          setWizardSelectedIndex((prev) => Math.min(Math.max(0, modelOptionCount - 1), Math.min(prev, Math.max(0, modelOptionCount - 1)) + 1));
           return;
         }
         if (key.return) {
-          const selectedVal = wizardOptions[wizardSelectedIndex];
+          const selectedVal = modelPickerView
+            ? pickerChoice(modelPickerView)
+            : (wizardOptions[wizardSelectedIndex] ?? null);
           if (selectedVal) {
+            if (isModelProviderPicker) setInput("");
             handleWizardSubmit(selectedVal);
           }
           return;
@@ -2098,6 +2132,14 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
             return;
           } else if (activeWizard.step === 14) {
             // Back to step 1: Provider Manager main menu
+            setActiveWizard({ type: "login", step: 1, data: {} });
+            setWizardOptions(["1. List Configured Providers", "2. Create / Log in to a Provider", "3. Delete / Remove a Provider", "4. Edit an Existing Provider"]);
+            setWizardSelectedIndex(0);
+            setInput("");
+            return;
+          } else if (activeWizard.step === 6) {
+            // Back to step 1 instead of cancelling the whole wizard: Esc now
+            // mirrors the "Esc: Back" hint shown by the searchable picker.
             setActiveWizard({ type: "login", step: 1, data: {} });
             setWizardOptions(["1. List Configured Providers", "2. Create / Log in to a Provider", "3. Delete / Remove a Provider", "4. Edit an Existing Provider"]);
             setWizardSelectedIndex(0);
