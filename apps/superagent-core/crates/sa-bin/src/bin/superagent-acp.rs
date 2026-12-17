@@ -97,6 +97,7 @@ fn main() {
         },
         argv,
     );
+    sa_core::orphan_watch::arm(&config_dir);
 
     let config = AcpConfig {
         workspace,

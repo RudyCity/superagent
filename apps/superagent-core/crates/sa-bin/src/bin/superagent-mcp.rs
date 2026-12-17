@@ -75,6 +75,7 @@ fn main() {
         },
         argv,
     );
+    sa_core::orphan_watch::arm(&config_dir);
 
     let code = sa_core::mcp_server::run_stdio_server(SCRIPT, workspace);
     sa_core::remember_tools::shutdown_remember_runtime();

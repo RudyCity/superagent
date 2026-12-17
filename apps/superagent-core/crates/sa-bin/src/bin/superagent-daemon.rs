@@ -82,6 +82,7 @@ fn main() {
         },
         argv.clone(),
     );
+    sa_core::orphan_watch::arm(&config_dir);
 
     // Strip bin-level flags so args[0] is the daemon subcommand.
     let mut cli_args: Vec<String> = Vec::new();

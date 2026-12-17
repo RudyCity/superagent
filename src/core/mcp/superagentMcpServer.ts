@@ -18,6 +18,7 @@ import fs from "fs";
 import { blockedYoloToolCall } from "../yoloBlocklist.js";
 import { describeConversationCapabilities } from "../surfaces/capabilities.js";
 import { createProjectAccessRequest } from "../project/projectAccessRequestStore.js";
+import { startCoreOrphanExit } from "../runtime/coreOrphanExit.js";
 import path from "path";
 import os from "os";
 import crypto from "node:crypto";
@@ -2031,6 +2032,9 @@ export async function startSuperagentMcpServer(options: McpServerOptions = {}): 
   const transport = new StdioServerTransport();
   await server.connect(transport);
   logMcp("Superagent MCP Server connected and listening on stdio.");
+  // Dependent owner lifecycle: when this profile's Core stays absent past the
+  // grace window, exit instead of lingering with a dead runtime's tool access.
+  const stopOrphanWatch = startCoreOrphanExit();
 
   // Close the JSON-RPC transport before leaving on client EOF or a termination
   // signal. Do not force-kill a still-active client or write anything to stdout.
@@ -2042,6 +2046,7 @@ export async function startSuperagentMcpServer(options: McpServerOptions = {}): 
     process.off("SIGTERM", onSignal);
     process.stdin.off("end", onEnd);
     process.stdin.off("close", onEnd);
+    stopOrphanWatch();
     try {
       await server.close();
     } catch (error) {
@@ -2058,4 +2063,3 @@ export async function startSuperagentMcpServer(options: McpServerOptions = {}): 
   process.stdin.once("end", onEnd);
   process.stdin.once("close", onEnd);
 }
-

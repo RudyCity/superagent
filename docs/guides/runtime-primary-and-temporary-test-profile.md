@@ -91,3 +91,17 @@ The Tray and the T-Line backend start the Core through `dist/cli.js`
 so this guard applies to them. `core boot` also refuses when another port in
 the same profile already answers an authenticated Core probe, which keeps a
 logon task, Tray action or CLI launch from creating a second runtime.
+
+## Dependent owners exit with the Core
+
+MCP, ACP and daemon owners stay independent across a Core restart. When the
+Core stays gone, however, they exit instead of lingering with a dead runtime's
+ports, leases and tool access:
+
+- The watch arms only when the profile already registered a Core, waits out a
+  grace window (default 120s, `SUPERAGENT_ORPHAN_EXIT_GRACE_SECONDS`), and
+  then exits the owner with code 0. A shorter restart never trips it.
+- `SUPERAGENT_ORPHAN_EXIT=0` disables it, and Core workers never arm it.
+- No other process is signalled, adopted or stopped by the watch.
+- `superagent-mcp`, `superagent-acp` and `superagent-daemon` carry the native
+  watch; the stdio MCP server in `dist/cli.js` carries the same rule.
