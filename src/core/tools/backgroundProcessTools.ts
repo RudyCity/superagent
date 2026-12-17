@@ -319,6 +319,11 @@ export const manageBackgroundProcessTool: Tool = {
 
       const timeoutMs = (args.timeout as number) || 600000;
       let timeoutId: NodeJS.Timeout | undefined;
+      let stopPolling: (() => void) | undefined;
+      let rejectAbort: ((err: Error) => void) | undefined;
+      const abortPromise = new Promise<never>((_, reject) => {
+        rejectAbort = reject;
+      });
       const timeoutPromise = new Promise<never>((_, reject) => {
         timeoutId = setTimeout(() => {
           const err = new Error("TimeoutError");
@@ -343,9 +348,11 @@ export const manageBackgroundProcessTool: Tool = {
             clearInterval(interval);
           }
         }, 50);
+        stopPolling = () => clearInterval(interval);
 
         try {
           task.process.once("close", () => {
+            stopPolling?.();
             clearInterval(interval);
             resolve();
           });
@@ -355,28 +362,29 @@ export const manageBackgroundProcessTool: Tool = {
       });
 
       const onAbort = () => {
-        if (timeoutId) clearTimeout(timeoutId);
         const err = new Error("AbortError");
         err.name = "AbortError";
-        throw err;
+        // Reject through the race instead of throwing inside the event
+        // listener, which escaped the try/catch and left the wait pending.
+        rejectAbort?.(err);
       };
 
       if (signal) {
         if (signal.aborted) {
-          if (timeoutId) clearTimeout(timeoutId);
           throw new Error("AbortError");
         }
         signal.addEventListener("abort", onAbort);
       }
 
       try {
-        await Promise.race([exitPromise, timeoutPromise]);
+        await Promise.race([exitPromise, timeoutPromise, abortPromise]);
         if (timeoutId) clearTimeout(timeoutId);
         const logs = task.output.join("");
         const formattedLogs = formatAndTruncateOutput(logs, 50, task.logPath || "");
         return `Process completed with exit code ${task.exitCode}.\nOutput:\n${formattedLogs}`;
       } catch (err: any) {
         if (timeoutId) clearTimeout(timeoutId);
+        stopPolling?.();
         if (err && err.name === "TimeoutError") {
           return `Error: Timeout of ${timeoutMs}ms exceeded while waiting for background process "${processId}".`;
         }

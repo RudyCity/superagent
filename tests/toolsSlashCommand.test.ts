@@ -46,4 +46,19 @@ describe("Slash Command: /tools", () => {
     const output = lines.join("\n");
     expect(output).toContain("control_chrome_cdp");
   });
+
+  it("resolves the implicit search path instead of printing a pending promise", async () => {
+    const lines: string[] = [];
+    const ctx = {
+      addLine: (line: any) => {
+        lines.push(line.content);
+      },
+    } as any;
+
+    await toolsCommand.execute("control_chrome", ctx);
+    const output = lines.join("\n");
+    expect(output).toContain('Tools matching "control_chrome"');
+    expect(output).toContain("control_chrome_cdp");
+    expect(output).not.toContain("[object Promise]");
+  });
 });

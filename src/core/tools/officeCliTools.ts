@@ -60,7 +60,10 @@ export const officeCliTool: Tool = {
             }
           }
         }
-        const escaped = cleanParts.map((p) => /^[A-Za-z0-9_./:@\-]+$/.test(p) ? p : `"${p.replace(/"/g, '\\"')}"`).join(" ");
+        // Hand-rolled double-quote escaping is unsafe on POSIX: a quoted
+        // "$(...)" or backtick token still expands, handing the remote shell
+        // command execution. Reuse the shared shell-argument escaper.
+        const escaped = cleanParts.map((p) => sshProxy.escapeShellArg(p)).join(" ");
         const res = await sshProxy.exec(`officecli ${escaped}`, remoteCwd, 600000, signal);
         if (res.exitCode !== 0) {
           if (/command not found|not found.*officecli/i.test(res.stderr || "")) {
@@ -76,17 +79,20 @@ export const officeCliTool: Tool = {
 
     try {
       const { execa } = await import("execa");
-      const { stdout, stderr } = await execa(localBin, cleanParts, {
+      const { stdout, stderr, exitCode } = await execa(localBin, cleanParts, {
         cwd,
         reject: false,
         signal,
         windowsHide: true,
       });
 
-      if (stderr && !stdout) {
-        return stderr;
+      if (typeof exitCode === "number" && exitCode !== 0) {
+        return `Error: officecli exited ${exitCode}: ${(stderr || stdout || "no output").trim()}`;
       }
-      return stdout || stderr || "Command executed successfully with no output.";
+      if (!stdout && stderr) {
+        return `Error: officecli wrote to stderr: ${stderr.trim()}`;
+      }
+      return stdout || "Command executed successfully with no output.";
     } catch (error: any) {
       if (error.code === "ENOENT") {
         return `Error: 'officecli' command not found. Please install it using:\nWindows (PowerShell):\n  irm https://d.officecli.ai/install.ps1 | iex\nmacOS / Linux:\n  curl -fsSL https://d.officecli.ai/install.sh | bash`;

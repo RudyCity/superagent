@@ -6,6 +6,7 @@ import {
   fuzzyScore,
   listToolsTool,
   describeToolTool,
+  runListTools,
 } from "../src/core/tools/toolDiscoveryTools.js";
 
 describe("fuzzyScore", () => {
@@ -76,5 +77,52 @@ describe("describe_tool fuzzy suggestions and batching", () => {
     expect(parsed).toHaveLength(2);
     expect(parsed[0].name).toBe("read");
     expect(parsed[1].name).toBe("write_to_file");
+  });
+});
+
+describe("keyword search relevance", () => {
+  const def = (name: string, description: string) => ({ name, description, parameters: {} });
+  const catalog = [
+    def("manage_mcp", "Manage MCP servers and their connections"),
+    def("media_capabilities", "Inspect media container capabilities"),
+    def("get_muse_direct_chat_readiness", "Report whether a Muse chat reply can be received"),
+    def("list_tools", "List authorized tools with one-line descriptions"),
+    def("web_search", "Search the web using DuckDuckGo HTML search"),
+    def("switch_mode", "Switch the agent's operational mode; research unlocks tools"),
+    def("grep", "Search file contents using regex"),
+    def("cli_bridge", "Delegate a task to an external AI CLI assistant"),
+  ];
+
+  it("rejects scattered-letter matches that no user would call a match", async () => {
+    const mcp = await runListTools(catalog, { query: "mcp" });
+    expect(mcp).toContain("- manage_mcp:");
+    expect(mcp).not.toContain("media_capabilities");
+
+    const indo = await runListTools(catalog, { query: "cari" });
+    expect(indo).toMatch(/No tools match/);
+    expect(indo).not.toContain("get_muse_direct_chat_readiness");
+  });
+
+  it("still accepts compact typos", async () => {
+    const out = await runListTools(catalog, { query: "clibrdg" });
+    expect(out.split("\n")[0]).toMatch(/^- cli_bridge:/);
+  });
+
+  it("requires a multi-word query to anchor on a tool name", async () => {
+    const out = await runListTools(catalog, { query: "search tool" });
+    expect(out).toContain("- list_tools:");
+    expect(out).toContain("- web_search:");
+    expect(out).not.toContain("switch_mode");
+
+    const descOnly = await runListTools(catalog, { query: "search web" });
+    expect(descOnly).toContain("- web_search:");
+    expect(descOnly).not.toContain("- grep:");
+  });
+
+  it("matches description words only on word boundaries", async () => {
+    const out = await runListTools(catalog, { query: "search" });
+    expect(out).toContain("- web_search:");
+    expect(out).toContain("- grep:");
+    expect(out).not.toContain("switch_mode");
   });
 });

@@ -7,6 +7,30 @@ import { normalizeForMatching, verifySyntax, mapNormToOrigIndices, countOccurren
 import { checkFileLock, lockFile, releaseFile } from "../storage/sharedMemory.js";
 import { mapConcurrentOrdered } from "../concurrency.js";
 
+/**
+ * Batch mutators must enforce the same workspace boundary as the single-file
+ * write path: resolveFilePathFromArgs throws for targets outside the allowed
+ * roots (workspace, active chain nodes, config dir). Callers turn that into an
+ * error string. Writes outside the workspace stay possible through the shell
+ * tools under the operator's YOLO policy — never silently through a file-edit
+ * tool.
+ */
+function validateWorkspaceTargets(
+  rawPaths: string[],
+  cwd: string,
+  resolve: (args: Record<string, unknown>, cwd: string) => string | undefined,
+): string | null {
+  for (const rawPath of rawPaths) {
+    if (typeof rawPath !== "string" || !rawPath.trim()) continue;
+    try {
+      resolve({ filePath: rawPath }, cwd);
+    } catch (err: unknown) {
+      return `Error: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+  return null;
+}
+
 function fuzzyMatch(text: string, pattern: string): boolean {
   const cleanText = text.replace(/\s+/g, ' ');
   const cleanPattern = pattern.replace(/\s+/g, ' ');
@@ -784,6 +808,12 @@ export const writeToFileTool: Tool = {
       }
       seenWriteTargets.add(duplicateKey);
     }
+    const writeBoundaryError = validateWorkspaceTargets(
+      (args.files as Array<Record<string, any>>).map((file) => String(file.filePath)),
+      cwd,
+      resolveFilePathFromArgs,
+    );
+    if (writeBoundaryError) return writeBoundaryError;
     const writePathsToCheck: string[] = [];
     if (args.filePath) writePathsToCheck.push(args.filePath as string);
     if (args.files && Array.isArray(args.files)) {
@@ -1065,6 +1095,8 @@ export const replaceFileContentTool: Tool = {
     if (editPaths.some((editPath) => !editPath.trim())) {
       return "Error: Every edits[] entry must provide a non-empty filePath.";
     }
+    const replaceBoundaryError = validateWorkspaceTargets(editPaths, cwd, resolveFilePathFromArgs);
+    if (replaceBoundaryError) return replaceBoundaryError;
     const localTargets = editPaths.map((editPath) => isLocalConfigOrSessionPath(editPath));
     if (workspaceMode.isSsh() && localTargets.some(Boolean) && localTargets.some((isLocal) => !isLocal)) {
       return "Error: Mixed local and SSH-remote paths in one replace batch are blocked. Split local config/session edits from remote workspace edits.";
@@ -1465,6 +1497,8 @@ export const multiReplaceFileContentTool: Tool = {
     const terminalType = (currentAgent as any)?.terminalType || "cli";
     const rawFiles = args.files as any[];
     const targetPaths = rawFiles.map((file: any) => String(file?.filePath || ""));
+    const multiReplaceBoundaryError = validateWorkspaceTargets(targetPaths, cwd, resolveFilePathFromArgs);
+    if (multiReplaceBoundaryError) return multiReplaceBoundaryError;
     const localTargets = targetPaths.map((filePath) => isLocalConfigOrSessionPath(filePath));
     if (workspaceMode.isSsh() && localTargets.some(Boolean) && localTargets.some((isLocal) => !isLocal)) {
       return "Error: Mixed local and SSH-remote paths in one multi-replace batch are blocked. Split local config/session files from remote workspace files.";
@@ -2241,6 +2275,12 @@ export const applyPatchTool: Tool = {
       if (seenPatchTargets.has(duplicateKey)) return `Error: Duplicate file in patches[]: ${patch.filePath}. Each file may appear once per batch.`;
       seenPatchTargets.add(duplicateKey);
     }
+    const patchBoundaryError = validateWorkspaceTargets(
+      (args.patches as Array<Record<string, any>>).map((patch) => String(patch.filePath)),
+      cwd,
+      resolveFilePathFromArgs,
+    );
+    if (patchBoundaryError) return patchBoundaryError;
     const { agentLocalStorage } = await import("../agent.js");
     const currentAgent = agentLocalStorage.getStore();
     const sessionId = currentAgent?.sessionId;

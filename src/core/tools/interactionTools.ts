@@ -234,8 +234,9 @@ export const scheduleTool: Tool = {
   async execute(args, cwd, signal) {
     const { scheduledJobs, notifyScheduleTriggered } = await import("./state.js");
     const prompt = args.prompt as string;
-    const durationSeconds = args.durationSeconds as number;
-    const cronExpression = args.cronExpression as string;
+    const rawDuration = args.durationSeconds;
+    const durationSeconds = rawDuration === undefined || rawDuration === null ? undefined : Number(rawDuration);
+    const cronExpression = typeof args.cronExpression === "string" ? args.cronExpression : undefined;
     const wait = args.wait as boolean ?? false;
     const jobId = Math.random().toString(36).substring(2, 9);
 
@@ -246,7 +247,15 @@ export const scheduleTool: Tool = {
     const job: ScheduleJob = { id: jobId, prompt };
 
     if (durationSeconds) {
-      const ms = durationSeconds * 1000;
+      // Node clamps delays outside [1, 2^31-1] to 1 ms, so an unbounded value
+      // turns a long schedule into an immediate (or interval-flooding) trigger.
+      if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+        return "Error: durationSeconds must be a positive number.";
+      }
+      const ms = Math.round(durationSeconds * 1000);
+      if (ms < 1 || ms > 2147483647) {
+        return "Error: durationSeconds must be between 0.001 and 2147483 seconds (about 24.8 days).";
+      }
       
       if (wait) {
         const MAX_WAIT_SECONDS = 300;
@@ -319,6 +328,9 @@ export const scheduleTool: Tool = {
       let ms = val * 1000;
       if (unit === "m") ms *= 60;
       if (unit === "h") ms *= 3600;
+      if (!Number.isFinite(ms) || ms < 1000 || ms > 2147483647) {
+        return "Error: cronExpression interval must be between 1s and 2147483s (about 24.8 days).";
+      }
 
       job.interval = setInterval(() => {
         console.log(`\n[Recurring Schedule Triggered (ID: ${jobId})]: ${prompt}`);

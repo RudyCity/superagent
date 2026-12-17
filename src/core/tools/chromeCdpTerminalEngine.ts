@@ -125,19 +125,68 @@ export function clearTerminalSessions(targetId?: string): void {
   for (const [key, s] of sessions) if (s.targetId === targetId) sessions.delete(key);
 }
 
-const HAZARD_RULES = [
-  /(?:^|\s)(?:rm\s+-[\w]*r[\w]*f|rm\s+-[\w]*f[\w]*r|rmdir\s+\/s|del\s+\/s|format\s+[a-z]:|diskpart|mkfs\b|dd\s+if=)/i,
-  /(?:^|\s)(?:git\s+(?:reset\s+--hard|clean\s+-f|push\s+--force)|docker\s+(?:system\s+prune|volume\s+prune))\b/i,
-  /(?:^|\s)(?:shutdown|reboot|poweroff)\b/i,
-];
+const isRecursiveFlag = (flag: string) =>
+  /^-{1,2}[a-z]*r/i.test(flag) || /^--recursive$/i.test(flag) || /^\/s$/i.test(flag);
+const isForceFlag = (flag: string) =>
+  /^-{1,2}[a-z]*f/i.test(flag) || /^--force$/i.test(flag) || /^\/[fq]$/i.test(flag);
+
+/**
+ * Detect destructive shell commands token-by-token so flag order and bundling
+ * cannot bypass the guard: `rm -rf`, `rm -r -f`, `rm -R --force`,
+ * `rmdir /q /s`, `del /f /s /q` and PowerShell `Remove-Item -Recurse -Force`
+ * are all blocked, not just the two-flag-in-one-token spelling.
+ */
+function destructiveCommandReason(text: string): string | null {
+  const tokens = text
+    .replace(/["'`]/g, " ")
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((token) => token.toLowerCase());
+  const verbAt = (index: number) =>
+    (tokens[index] ?? "").replace(/^.*[\\/]/, "").replace(/\.exe$/, "");
+  for (let index = 0; index < tokens.length; index++) {
+    const verb = verbAt(index);
+    const following = tokens.slice(index + 1, index + 8);
+    if (verb === "rm" || verb === "rmdir" || verb === "rd" || verb === "del" || verb === "erase") {
+      if (following.some(isRecursiveFlag) || following.some(isForceFlag)) {
+        return `${verb} with recursive/force flags`;
+      }
+    }
+    if (verb === "remove-item" && following.some((flag) => flag.startsWith("-recurse") || flag === "-r")) {
+      return "Remove-Item -Recurse";
+    }
+    if (verb === "shred" || verb === "wipefs" || verb === "diskpart" || verb === "mkfs" || verb.startsWith("mkfs.")) {
+      return `${verb} is destructive`;
+    }
+    if (verb === "format" && /^[a-z]:$/.test(following[0] ?? "")) return "format of a drive";
+    if (verb === "dd" && following.some((token) => token.startsWith("if="))) return "dd with an input source";
+    if (verb === "git") {
+      if (following[0] === "clean" && following.some((flag) => /^-.*f/i.test(flag))) return "git clean -f";
+      if (following[0] === "reset" && following.includes("--hard")) return "git reset --hard";
+      if (following[0] === "push" && (following.includes("--force") || following.includes("-f"))) return "git push --force";
+    }
+    if (verb === "docker" && (following[0] === "system" || following[0] === "volume") && following.includes("prune")) {
+      return `docker ${following[0]} prune`;
+    }
+    if (verb === "shutdown" || verb === "reboot" || verb === "poweroff" || verb === "halt") {
+      return `${verb} command`;
+    }
+  }
+  return null;
+}
+
 export function terminalCommandRisk(text: string, allowMultiline = false): { blocked: boolean; reason: string } {
   const value = text.trim();
   if (!value) return { blocked: true, reason: "Empty command." };
   if (/[\x00-\x08\x0b-\x1f\x7f]/.test(text) || (!allowMultiline && /[\r\n]/.test(text))) {
     return { blocked: true, reason: "Multiline/control characters are not allowed." };
   }
-  if (HAZARD_RULES.some((pattern) => pattern.test(value))) {
-    return { blocked: true, reason: "Potentially destructive shell command. Explicit allow_dangerous:true is required." };
+  const hazard = destructiveCommandReason(value);
+  if (hazard) {
+    return {
+      blocked: true,
+      reason: `Potentially destructive shell command (${hazard}). Explicit allow_dangerous:true is required.`,
+    };
   }
   return { blocked: false, reason: "" };
 }

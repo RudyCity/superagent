@@ -111,21 +111,28 @@ export const resolveConflictTool: Tool = {
     required: ["filePath"],
   },
   async execute(args, cwd) {
-    const filePath = args.filePath as string;
-    const strategy = args.resolutionStrategy as string;
+    const filePath = typeof args.filePath === "string" ? args.filePath.trim() : "";
+    if (!filePath) return "Error: 'filePath' is required.";
+    // The schema's `default` is advisory only: the dispatcher does not apply
+    // JSON-Schema defaults, so the code must default the strategy itself.
+    const strategy = typeof args.resolutionStrategy === "string" && args.resolutionStrategy.trim()
+      ? args.resolutionStrategy.trim()
+      : "merge_adjacent";
+    const reason = typeof args.reason === "string" ? args.reason.trim() : "";
+    const destructive = strategy === "force_override" || strategy === "take_ours" || strategy === "take_theirs";
+    if (destructive && !reason) {
+      return `Error: 'reason' is required for the destructive strategy "${strategy}". Explain why this lock must be taken.`;
+    }
 
     logE2E("SUPERAGENT-SERVER", `[LOCK-TOOL] resolve_lock_conflict invoked: ${filePath}`, { strategy, cwd: cwd || process.cwd() });
 
-    if (strategy === "force_override" || strategy === "take_ours") {
+    if (strategy === "force_override" || strategy === "take_ours" || strategy === "take_theirs") {
       const res = releaseFile(filePath, undefined, cwd, true);
       logE2E("SUPERAGENT-SERVER", `[LOCK-TOOL] resolve_lock_conflict resolved: ${filePath}`, { strategy, success: res.success, message: res.message, cwd: cwd || process.cwd() });
-      return `Conflict resolved on "${filePath}" using strategy "${strategy}". File lock released for new edits.`;
-    }
-
-    if (strategy === "take_theirs") {
-      const res = releaseFile(filePath, undefined, cwd, true);
-      logE2E("SUPERAGENT-SERVER", `[LOCK-TOOL] resolve_lock_conflict resolved: ${filePath}`, { strategy, success: res.success, message: res.message, cwd: cwd || process.cwd() });
-      return `Conflict resolved on "${filePath}" using strategy "take_theirs". Lock released — the other session's version is preserved.`;
+      if (!res.success) return `Error: Could not release the lock on "${filePath}": ${res.message || "release failed"}`;
+      return strategy === "take_theirs"
+        ? `Conflict resolved on "${filePath}" using strategy "take_theirs". Lock released — the other session's version is preserved. Reason: ${reason}`
+        : `Conflict resolved on "${filePath}" using strategy "${strategy}". File lock released for new edits. Reason: ${reason}`;
     }
 
     if (strategy === "merge_adjacent") {
@@ -134,6 +141,7 @@ export const resolveConflictTool: Tool = {
       if (lockCheck.locked) {
         const res = releaseFile(filePath, undefined, cwd, true);
         logE2E("SUPERAGENT-SERVER", `[LOCK-TOOL] resolve_lock_conflict merge_adjacent released: ${filePath}`, { success: res.success, message: res.message, cwd: cwd || process.cwd() });
+        if (!res.success) return `Error: Could not release the lock on "${filePath}": ${res.message || "release failed"}`;
       }
       return `Conflict resolved on "${filePath}" using strategy "merge_adjacent". Lock cleared — both sessions may now edit non-overlapping ranges.`;
     }

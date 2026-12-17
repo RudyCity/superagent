@@ -91,6 +91,8 @@ export const ripgrepSearchTool: Tool = {
     properties: {
       pattern: { type: "string", description: "The pattern to search for" },
       path: { type: "string", description: "Optional subpath to search within" },
+      offset: { type: "number", description: "Zero-based offset into matching lines (default 0)." },
+      limit: { type: "number", description: "Maximum matches in this page (default 100, max 200)." },
     },
     required: ["pattern"],
   },

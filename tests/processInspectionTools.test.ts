@@ -186,7 +186,10 @@ describe("Process Inspection & Targeted Port Management Suite", () => {
       const result = await freePort(port);
       expect(result.success).toBe(false);
       expect(result.message).toContain("protected process");
-    });
+      // Windows port inspection shells out to netstat/CIM per PID; under a
+      // parallel suite it can exceed the 5s default. The behaviour under test
+      // is synchronous protection, not latency.
+    }, 15000);
   });
 
   describe("find_process Tool", () => {
@@ -297,4 +300,3 @@ describe("Process Inspection & Targeted Port Management Suite", () => {
     });
   });
 });
-

@@ -53,7 +53,18 @@ describe("Chrome CDP Terminal engine", () => {
   });
 
   it("flags destructive commands and control characters; opt-in is handled by caller", () => {
-    for (const cmd of ["rm -rf /tmp/project", "git reset --hard HEAD", "docker system prune", "shutdown now"]) {
+    for (const cmd of [
+      "rm -rf /tmp/project",
+      "rm -r -f /tmp/project",
+      "rm -R --force /tmp/project",
+      "rmdir /q /s C:\\data",
+      "del /f /s /q C:\\data\\x",
+      "Remove-Item -Recurse -Force C:\\data",
+      "git reset --hard HEAD",
+      "git clean -fd",
+      "docker system prune",
+      "shutdown now",
+    ]) {
       expect(terminalCommandRisk(cmd).blocked, cmd).toBe(true);
     }
     expect(terminalCommandRisk("echo hello").blocked).toBe(false);

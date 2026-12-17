@@ -79,7 +79,7 @@ describe("Comprehensive Master Edge-Case & Integration Suite (Phases 1-5 Final)"
 
     // Resolve Conflict Tool
     const resolveRes = await resolveConflictTool.execute(
-      { filePath: fileA, resolutionStrategy: "force_override" },
+      { filePath: fileA, resolutionStrategy: "force_override", reason: "test: force override after conflict" },
       process.cwd()
     );
     expect(resolveRes).toContain("Conflict resolved");

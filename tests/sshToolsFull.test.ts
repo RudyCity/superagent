@@ -158,6 +158,8 @@ describe("Full SSH Tool Suite Interception", () => {
   });
 
   it("should intercept killBackgroundProcessTool and route to SSH", async () => {
+    // The kill path only accepts PIDs this session started.
+    vi.spyOn(sshProxy, "isPidTracked").mockReturnValue(true);
     const res = await killBackgroundProcessTool.execute({
       processId: "12345",
     }, "/mock/local");
@@ -360,4 +362,3 @@ describe("Full SSH Tool Suite Interception", () => {
     expect(res).toBeDefined();
   });
 });
-

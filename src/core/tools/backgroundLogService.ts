@@ -54,6 +54,11 @@ export function resolveTaskLogInfo(
   // 1. Direct logPath provided
   if (args.logPath && typeof args.logPath === "string") {
     const candidatePath = path.isAbsolute(args.logPath) ? args.logPath : path.resolve(cwd, args.logPath);
+    // A bare logPath must stay a log read: without the extension guard any
+    // readable file (e.g. ~/.ssh/id_rsa) is returned to the model.
+    if (path.extname(candidatePath).toLowerCase() !== ".log") {
+      return { success: false, error: `Error: logPath must point to a .log file (got: ${candidatePath}).` };
+    }
     if (fs.existsSync(candidatePath)) {
       resolvedLogPath = candidatePath;
       for (const t of backgroundTasks.values()) {
@@ -77,6 +82,9 @@ export function resolveTaskLogInfo(
   // 2. processId provided
   const processId = args.processId;
   if (!resolvedLogPath && processId) {
+    if (/[\\/]/.test(processId) || processId.includes("..")) {
+      return { success: false, error: `Error: Invalid process id "${processId}".` };
+    }
     if (backgroundTasks.has(processId)) {
       task = backgroundTasks.get(processId);
       resolvedLogPath = task?.logPath;

@@ -1064,7 +1064,7 @@ export const controlChromeCdpTool: Tool = {
       const withoutPort = { ...payload };
       delete withoutPort.debug_port;
       return terminalCdpConfig.run({ port }, () =>
-        controlChromeCdpTool.execute({ ...args, debug_port: undefined, payload: withoutPort, __recordingWorkspace: recordingWorkspace }, {} as any));
+        controlChromeCdpTool.execute({ ...args, debug_port: undefined, payload: withoutPort, __uploadWorkspace: uploadWorkspace, __recordingWorkspace: recordingWorkspace }, {} as any));
     }
     if (!cdpAgentContext.getStore()) {
       const agent = agentId === undefined ? undefined : String(agentId);

@@ -43,6 +43,22 @@ function blockedShellDeleteMessage(command: string, cwd: string, workspaceRoot: 
   return assessment.action === "block" ? `Error: Blocked destructive command: ${assessment.reason}` : null;
 }
 
+/**
+ * Bound the caller-supplied timeout. A negative, zero, NaN or Infinity value
+ * used to reach setTimeout directly, where it fired on the next tick and
+ * killed the command with a bogus "timeout" error.
+ */
+function normalizeCommandTimeout(value: unknown, fallbackMs = 120000): number {
+  const parsed = Math.floor(Number(value));
+  if (!Number.isFinite(parsed) || parsed <= 0) return fallbackMs;
+  return Math.min(3600000, Math.max(1000, parsed));
+}
+
+/** Resolve the working directory only from a non-empty string argument. */
+function resolveCommandCwd(baseCwd: string, value: unknown): string {
+  return typeof value === "string" && value.trim() ? path.resolve(baseCwd, value) : baseCwd;
+}
+
 async function isPortAvailable(port: number): Promise<boolean> {
   return new Promise((resolve) => {
     const server = net.createServer();
@@ -57,10 +73,11 @@ async function isPortAvailable(port: number): Promise<boolean> {
 
 async function findAvailablePort(startPort: number): Promise<number> {
   let port = startPort;
-  while (!(await isPortAvailable(port))) {
+  while (port <= 65535) {
+    if (await isPortAvailable(port)) return port;
     port++;
   }
-  return port;
+  return startPort;
 }
 
 export async function adjustCommandPorts(command: string): Promise<string> {
@@ -76,7 +93,7 @@ export async function adjustCommandPorts(command: string): Promise<string> {
     while ((match = regex.exec(adjusted)) !== null) {
       const prefix = match[1];
       const originalPort = parseInt(match[2], 10);
-      if (!isNaN(originalPort)) {
+      if (Number.isInteger(originalPort) && originalPort >= 1 && originalPort <= 65535) {
         const newPort = await findAvailablePort(originalPort);
         if (newPort !== originalPort) {
           adjusted = adjusted.replace(match[0], `${prefix}${newPort}`);
@@ -134,7 +151,7 @@ export { killProcessTree } from "./helpers.js";
 export const bashTool: Tool = {
   name: "bash",
   description:
-    "Execute a shell command. Use for git, npm, build tools, etc. Returns stdout+stderr.",
+    "Execute a shell command with a 120s default timeout (max 1h). Use for git, npm, build tools, etc. Returns stdout+stderr.",
   parameters: {
     type: "object",
     properties: {
@@ -144,7 +161,9 @@ export const bashTool: Tool = {
       },
       timeout: {
         type: "number",
-        description: "Timeout in ms (default 600000)",
+        minimum: 1000,
+        maximum: 3600000,
+        description: "Timeout in ms (default 120000)",
       },
     },
     required: ["command"],
@@ -167,7 +186,7 @@ export const bashTool: Tool = {
       return await sshRunCommandExecute(rawCommand, requestedCwd, undefined, signal);
     }
     let command = normalizeGitPaths(rawCommand).replace(/\r\n/g, "\n");
-    const timeout = (args.timeout as number) || 120000;
+    const timeout = normalizeCommandTimeout(args.timeout);
     
     let shellPath: string | boolean = true;
     if (process.platform === "win32") {
@@ -365,6 +384,8 @@ export const runCommandTool: Tool = {
       },
       timeout: {
         type: "number",
+        minimum: 1000,
+        maximum: 3600000,
         description: "Timeout in milliseconds (default 120000 / 2 minutes)",
       },
     },
@@ -381,12 +402,14 @@ export const runCommandTool: Tool = {
       return await sshRunCommandExecute(rawCommand, args.cwd as string | undefined, undefined, signal);
     }
     let command = normalizeGitPaths(rawCommand).replace(/\r\n/g, "\n");
-    const targetCwd = args.cwd 
-      ? path.resolve(cwd, args.cwd as string)
-      : cwd;
-    const timeout = (args.timeout as number) || 120000;
+    const targetCwd = resolveCommandCwd(cwd, args.cwd);
+    const timeout = normalizeCommandTimeout(args.timeout);
 
-    command = await adjustCommandPorts(command);
+    try {
+      command = await adjustCommandPorts(command);
+    } catch (err: unknown) {
+      return `Error: Could not check command ports: ${err instanceof Error ? err.message : String(err)}`;
+    }
 
     const blockedDelete = blockedShellDeleteMessage(command, targetCwd, cwd);
     if (blockedDelete) return blockedDelete;
@@ -714,11 +737,15 @@ export const runBackgroundProcessTool: Tool = {
     let currentProc: any = null;
     let hasExited = false;
     let exitCode: number | null = null;
+    // Each spawn gets its own generation so a killed attempt's late "close"
+    // event cannot mark the retried process as exited.
+    let runGeneration = 0;
     let restartAttempts = 0;
     const maxRestarts = 5;
     let task: any = undefined;
 
     const startProcess = async () => {
+      const generation = ++runGeneration;
       hasExited = false;
       exitCode = null;
 
@@ -802,6 +829,7 @@ export const runBackgroundProcessTool: Tool = {
       });
 
       currentProc.on("close", async (code: number | null) => {
+        if (generation !== runGeneration) return; // stale process from a previous attempt
         hasExited = true;
         exitCode = code;
         currentTask.hasExited = true;

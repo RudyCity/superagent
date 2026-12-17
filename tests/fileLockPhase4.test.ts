@@ -48,7 +48,7 @@ describe("Phase 4 Granular Block Lock & Multi-Machine Features", () => {
     expect(checkFileLock(testFile, sessionB).locked).toBe(true);
 
     const toolRes = await resolveConflictTool.execute(
-      { filePath: testFile, resolutionStrategy: "force_override" },
+      { filePath: testFile, resolutionStrategy: "force_override", reason: "test: force override after conflict" },
       process.cwd()
     );
 

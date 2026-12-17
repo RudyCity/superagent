@@ -492,6 +492,16 @@ export async function searchProcesses(
   return { query: clean, results: results.slice(0, limit) };
 }
 
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err: any) {
+    // EPERM means the process exists but this user may not signal it.
+    return err?.code === "EPERM";
+  }
+}
+
 /**
  * Safely terminates a specific process PID and its tree.
  */
@@ -527,6 +537,18 @@ export async function killSpecificProcess(
 
     if (force && process.platform === "win32") {
       execHiddenTaskkillSync(pid, false, 3000, "processInspectionTools.killSpecificProcess");
+    }
+
+    // taskkill/process.kill are best-effort: confirm the PID is actually gone
+    // before reporting success, otherwise the agent keeps using a stale port.
+    for (let attempt = 0; attempt < 5 && isProcessAlive(pid); attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    if (isProcessAlive(pid)) {
+      return {
+        success: false,
+        message: `Failed to terminate process ${details.name} (PID: ${pid}): it is still running. The process may be protected or owned by another user.`,
+      };
     }
 
     return {

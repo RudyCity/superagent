@@ -69,7 +69,9 @@ export async function inspectSession(
   rawQuery: string,
   options: { messageLimit?: number; includeMessages?: boolean; forceFresh?: boolean; cwd?: string } = {}
 ): Promise<SessionInspectionResult> {
-  const messageLimit = options.messageLimit ?? 8;
+  const messageLimit = Number.isFinite(options.messageLimit)
+    ? Math.min(50, Math.max(1, Math.trunc(options.messageLimit!)))
+    : 8;
   const includeMessages = options.includeMessages ?? true;
   const forceFresh = options.forceFresh ?? false;
   const scopeCwd = options.cwd;
@@ -295,7 +297,9 @@ export const inspectSessionTool: Tool = {
     }
 
     const includeMessages = args.include_messages !== false;
-    const messageLimit = typeof args.message_limit === "number" ? args.message_limit : 8;
+    const messageLimit = typeof args.message_limit === "number" && Number.isFinite(args.message_limit)
+      ? Math.min(50, Math.max(1, Math.trunc(args.message_limit)))
+      : 8;
 
     try {
       const result = await inspectSession(rawSession, {

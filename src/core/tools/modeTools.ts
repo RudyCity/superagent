@@ -40,7 +40,7 @@ export const switchModeTool: Tool = {
     }
 
     if (!agent) {
-      return `Mode switched to '${targetMode}'. (No active agent instance in context)`;
+      return `Error: No active agent instance in context; mode unchanged (requested '${targetMode}').`;
     }
 
     const previousMode = agent.activeModeOverride || "ask";

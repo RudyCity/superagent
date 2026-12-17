@@ -112,7 +112,8 @@ export const gitActionTool: Tool = {
         if (action === "add") {
           const targets = files;
           const cmd = targets.map(esc).join(" ");
-          await runRemote(`git add -- ${cmd}`);
+          const addOutput = await runRemote(`git add -- ${cmd}`);
+          if (addOutput.startsWith("Git action error")) return addOutput;
           return `Successfully staged files: ${targets.join(", ")}`;
         }
         if (action === "restore") {
@@ -120,7 +121,8 @@ export const gitActionTool: Tool = {
             return "Error: The 'files' parameter is required for the restore action.";
           }
           const cmd = files.map(esc).join(" ");
-          await runRemote(`git restore -- ${cmd}`);
+          const restoreOutput = await runRemote(`git restore -- ${cmd}`);
+          if (restoreOutput.startsWith("Git action error")) return restoreOutput;
           return `Successfully restored files: ${files.join(", ")}`;
         }
         if (action === "clean") {
@@ -1004,6 +1006,12 @@ export const useSkillTool: Tool = {
         foundSkill = skills.find(s => s.path === skillPath);
         if (!foundSkill) {
           if (fsSync.existsSync(skillPath)) {
+            // Only SKILL.md files may be loaded ad hoc; accepting any existing
+            // path would return arbitrary files (e.g. SSH private keys) to the
+            // model just by pointing 'path' at them.
+            if (path.basename(skillPath).toLowerCase() !== "skill.md") {
+              return `Error: 'path' must point to a SKILL.md file. Refusing to read "${skillPath}".`;
+            }
             foundSkill = {
               name: path.basename(path.dirname(skillPath)),
               description: "Custom skill file directly provided via path.",

@@ -27,8 +27,8 @@ export interface ActivationResult {
   changed: boolean;
 }
 
-export function stagingDirFor(id: string): string {
-  return path.join(process.cwd(), "plugins", ".staging", String(id || "").trim());
+export function stagingDirFor(id: string, root: string = process.cwd()): string {
+  return path.join(root, "plugins", ".staging", String(id || "").trim());
 }
 
 export function hasManifest(dir: string): boolean {
@@ -36,17 +36,17 @@ export function hasManifest(dir: string): boolean {
 }
 
 /** Move a reviewed staging folder into `plugins/<id>/` and reload. */
-export function promoteStagedPlugin(id: string): PromoteResult {
+export function promoteStagedPlugin(id: string, root: string = process.cwd()): PromoteResult {
   const slug = String(id || "").trim();
   if (!SLUG_PATTERN.test(slug)) {
     return { ok: false, id: slug, error: "id must match ^[a-z0-9][a-z0-9-]{1,48}$" };
   }
 
-  const stagedDir = stagingDirFor(slug);
+  const stagedDir = stagingDirFor(slug, root);
   if (!hasManifest(stagedDir)) {
     return { ok: false, id: slug, error: `no staged plugin at plugins/.staging/${slug}` };
   }
-  const targetDir = path.join(process.cwd(), "plugins", slug);
+  const targetDir = path.join(root, "plugins", slug);
   if (fs.existsSync(targetDir)) {
     return { ok: false, id: slug, error: `plugins/${slug} already exists` };
   }

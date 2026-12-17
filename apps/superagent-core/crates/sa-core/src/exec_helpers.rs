@@ -65,9 +65,26 @@ pub(crate) fn run_shell_command(workspace: &str, command: &str) -> (String, bool
     }
 }
 
+/// First page (offset 0, 200 matches) of a literal substring search. Kept for
+/// callers that do not paginate.
 pub(crate) fn search_workspace(root: &str, pattern: &str) -> String {
+    search_workspace_page(root, pattern, 0, 200)
+}
+
+/// Literal substring search with pagination. `offset` is zero-based over the
+/// match list and `limit` caps this page (clamped to 1..=200). The collected
+/// budget is larger than one page so later pages can actually be reached.
+pub(crate) fn search_workspace_page(
+    root: &str,
+    pattern: &str,
+    offset: usize,
+    limit: usize,
+) -> String {
+    const MAX_MATCHES: usize = 2_000;
+    const MAX_BUDGET: usize = 500_000;
+
     fn walk(dir: &str, pattern: &str, lines: &mut Vec<String>, budget: &mut usize) {
-        if *budget > 100_000 || lines.len() >= 200 {
+        if *budget > MAX_BUDGET || lines.len() >= MAX_MATCHES {
             return;
         }
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -76,7 +93,7 @@ pub(crate) fn search_workspace(root: &str, pattern: &str) -> String {
         let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
         paths.sort();
         for p in paths {
-            if *budget > 100_000 || lines.len() >= 200 {
+            if *budget > MAX_BUDGET || lines.len() >= MAX_MATCHES {
                 return;
             }
             let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -101,7 +118,7 @@ pub(crate) fn search_workspace(root: &str, pattern: &str) -> String {
                                 i + 1,
                                 shown
                             ));
-                            if lines.len() >= 200 {
+                            if lines.len() >= MAX_MATCHES {
                                 break;
                             }
                         }
@@ -110,6 +127,7 @@ pub(crate) fn search_workspace(root: &str, pattern: &str) -> String {
             }
         }
     }
+
     let mut lines: Vec<String> = Vec::new();
     let mut budget = 0usize;
     if Path::new(root).is_file() {
@@ -126,7 +144,7 @@ pub(crate) fn search_workspace(root: &str, pattern: &str) -> String {
                             i + 1,
                             shown
                         ));
-                        if lines.len() >= 200 {
+                        if lines.len() >= MAX_MATCHES {
                             break;
                         }
                     }
@@ -137,9 +155,49 @@ pub(crate) fn search_workspace(root: &str, pattern: &str) -> String {
         walk(root, pattern, &mut lines, &mut budget);
     }
     if lines.is_empty() {
-        "No matches found.".to_string()
-    } else {
-        lines.join("\n")
+        return "No matches found.".to_string();
     }
+    let limit = limit.clamp(1, 200);
+    let total = lines.len();
+    let start = offset.min(total);
+    let end = (start + limit).min(total);
+    let mut out = lines[start..end].join("\n");
+    if end < total {
+        out.push_str(&format!(
+            "\n\nMore matches: {}. Next offset={}, limit={} (total {}).",
+            total - end,
+            end,
+            limit,
+            total
+        ));
+    }
+    out
 }
 
+#[cfg(test)]
+mod tests {
+    use super::search_workspace_page;
+
+    #[test]
+    fn paginates_literal_matches_with_next_offset_hint() {
+        let root = std::env::temp_dir().join(format!("sa-search-page-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut body = String::new();
+        for index in 0..250 {
+            body.push_str(&format!("needle line {index}\n"));
+        }
+        std::fs::write(root.join("a.txt"), body).unwrap();
+        let root_str = root.to_string_lossy().replace('\\', "/");
+
+        let first = search_workspace_page(&root_str, "needle", 0, 200);
+        assert_eq!(first.lines().filter(|line| line.starts_with(&root_str)).count(), 200);
+        assert!(first.contains("Next offset=200"));
+
+        let second = search_workspace_page(&root_str, "needle", 200, 200);
+        assert_eq!(second.lines().filter(|line| line.starts_with(&root_str)).count(), 50);
+        assert!(!second.contains("Next offset="));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

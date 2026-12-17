@@ -102,6 +102,10 @@ export const listChromeProfilesTool: Tool = {
         type: "string",
         description: "Optional custom Chrome User Data directory path to inspect.",
       },
+      strictLocalState: {
+        type: "boolean",
+        description: "Only read profiles declared in Local State; skip directory fallback detection.",
+      },
     },
   },
   execute: async ({ customUserDataPath, strictLocalState }: { customUserDataPath?: string; strictLocalState?: boolean }) => {

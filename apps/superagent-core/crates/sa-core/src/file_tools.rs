@@ -10,9 +10,10 @@ use crate::host::{
     acquire_write_lock, ask_permission, collect_read_paths, collect_writes,
     command_refs_protected, execute_schedule, file_policy, glob_workspace,
     is_protected_config_path, release_write_lock, resolve_against_workspace, resolve_path, run_shell_command,
-    scope_denied, search_workspace, shell_policy, sub_scope_allows, Policy, ToolCallAccum,
+    scope_denied, shell_policy, sub_scope_allows, Policy, ToolCallAccum,
     TurnRequest,
 };
+use crate::exec_helpers::search_workspace_page;
 
 #[derive(Clone)]
 struct TextEdit {
@@ -984,14 +985,82 @@ pub(crate) fn execute_ripgrep_search(req: &TurnRequest, tc: &ToolCallAccum, args
             esc(&pattern),
             esc(&root_remote)
         );
+        let (offset, limit) = rg_pagination(args);
         return match proxy.exec(&cmd, Some("."), 120_000) {
-            Ok((stdout, _, _code)) => {
-                (stdout.chars().take(100_000).collect::<String>(), false)
+            Ok((stdout, _stderr, _code)) => {
+                let mut lines: Vec<String> = stdout
+                    .lines()
+                    .filter(|line| !line.trim().is_empty())
+                    .map(|line| line.trim_end().to_string())
+                    .collect();
+                if lines.is_empty() {
+                    return ("No matches found.".to_string(), false);
+                }
+                // Bound the collectable set so pagination stays predictable and
+                // a huge remote match list cannot flood the turn.
+                lines.truncate(2_000);
+                (page_match_lines(&lines, offset, limit), false)
             }
             Err(e) => (format!("Error: {e}"), true),
         };
     }
-    (search_workspace(&resolved_root, &pattern), false)
+    let (offset, limit) = rg_pagination(args);
+    (
+        search_workspace_page(&resolved_root, &pattern, offset, limit),
+        false,
+    )
+}
+
+/// Zero-based offset and page size for `ripgrep_search` (limit 1..=200).
+fn rg_pagination(args: &Value) -> (usize, usize) {
+    let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .filter(|n| *n >= 1)
+        .map(|n| n.min(200) as usize)
+        .unwrap_or(200);
+    (offset, limit)
+}
+
+/// Page a pre-collected match list and append the same next-offset hint the
+/// local search emits, so remote and local `ripgrep_search` behave alike.
+fn page_match_lines(lines: &[String], offset: usize, limit: usize) -> String {
+    let limit = limit.clamp(1, 200);
+    let total = lines.len();
+    let start = offset.min(total);
+    let end = (start + limit).min(total);
+    let mut out = lines[start..end].join("\n");
+    if end < total {
+        out.push_str(&format!(
+            "\n\nMore matches: {}. Next offset={}, limit={} (total {}).",
+            total - end,
+            end,
+            limit,
+            total
+        ));
+    }
+    out
+}
+
+#[cfg(test)]
+mod pagination_tests {
+    use super::page_match_lines;
+
+    #[test]
+    fn pages_pre_collected_matches_with_next_offset_hint() {
+        let lines: Vec<String> = (0..250)
+            .map(|index| format!("src/f.rs:{}: hit {index}", index + 1))
+            .collect();
+
+        let first = page_match_lines(&lines, 0, 200);
+        assert_eq!(first.matches("hit ").count(), 200);
+        assert!(first.contains("Next offset=200"));
+
+        let second = page_match_lines(&lines, 200, 200);
+        assert_eq!(second.matches("hit ").count(), 50);
+        assert!(!second.contains("Next offset="));
+    }
 }
 
 pub(crate) fn execute_grep(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description: &str) -> (String, bool) {

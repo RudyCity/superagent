@@ -145,7 +145,7 @@ export const getBrowserNetworkLogsTool: Tool = {
   },
   execute: async ({ filterPattern = "", instanceId }: { filterPattern?: string; instanceId?: string }) => {
     const { callBrowser } = await getChromeCommon();
-    return callBrowser("dom_info", "Failed to retrieve network logs", [filterPattern, undefined, instanceId], {
+    return callBrowser("network_logs", "Failed to retrieve network logs", [filterPattern, undefined, instanceId], {
       emptyFallback: "No network logs recorded for current tab.",
     });
   },

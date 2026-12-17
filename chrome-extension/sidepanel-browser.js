@@ -413,6 +413,14 @@ async function browserExecuteAction(action, target, value, tab, depth) {
     if (!tab) browserFail("reload requires an active tab");
     await chrome.tabs.reload(tab.id, {});
     return "Reloaded tab " + tab.id;
+  case "clear_cache": {
+    // `chrome.browsingData` needs its own permission, so the extension clears
+    // the isolated tab's HTTP cache by reloading it with `bypassCache`.
+    const cacheTabId = browserParseTabId(target) != null ? browserParseTabId(target) : tab && tab.id;
+    if (cacheTabId == null) browserFail("clear_cache requires an active tab or a numeric tab id target");
+    await chrome.tabs.reload(cacheTabId, { bypassCache: true });
+    return "Reloaded tab " + cacheTabId + " with cache bypass (per-tab cache clear)";
+  }
   case "back":
     if (!tab) browserFail("back requires an active tab");
     await chrome.tabs.goBack(tab.id);

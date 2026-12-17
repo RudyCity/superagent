@@ -251,7 +251,19 @@ export async function sshKillBackgroundProcessExecute(processId: string): Promis
   const start = Date.now();
   logToolEntry("ssh.kill_bg", { processId });
   try {
-    const res = await sshProxy.exec(`kill -9 ${sshProxy.escapeShellArg(processId)} 2>/dev/null || true`);
+    const pid = String(processId ?? "").trim();
+    if (!/^[1-9][0-9]{0,9}$/.test(pid)) {
+      return `Error: Invalid remote PID "${processId}". Pass the numeric PID reported by run_background_process.`;
+    }
+    // Only kill processes this session started; an arbitrary PID can be the
+    // remote init, a database, or another user's job.
+    if (!sshProxy.isPidTracked(pid)) {
+      return `Error: Remote PID ${pid} was not started by this session's background processes; refusing to kill an unrelated process.`;
+    }
+    const res = await sshProxy.exec(`kill -9 ${pid}`);
+    if (res.exitCode !== 0) {
+      return `Error: Failed to terminate remote PID ${pid}: ${(res.stderr || res.stdout || `exit ${res.exitCode}`).trim()}`;
+    }
     logToolExit("ssh.kill_bg", { processId, durationMs: Date.now() - start, status: "ok" });
     return `Sent termination signal to remote SSH background process PID ${processId}.`;
   } catch (err: any) {

@@ -60,22 +60,27 @@ interface ResolvedPlugin {
   issues: ManifestIssue[];
 }
 
-function stagingRoot(): string {
-  return path.join(process.cwd(), "plugins", ".staging");
+/** The plugin workspace is the caller's cwd, not the process launch directory. */
+function workspaceRoot(cwd?: string): string {
+  return typeof cwd === "string" && cwd.trim() ? cwd : process.cwd();
+}
+
+function stagingRoot(root: string = process.cwd()): string {
+  return path.join(root, "plugins", ".staging");
 }
 
 function hasManifest(dir: string): boolean {
   return fs.existsSync(path.join(dir, "plugin.json")) || fs.existsSync(path.join(dir, "hook.json"));
 }
 
-async function resolvePlugin(id: string): Promise<ResolvedPlugin | null> {
+async function resolvePlugin(id: string, root: string = process.cwd()): Promise<ResolvedPlugin | null> {
   const slug = String(id || "").trim();
   if (!SLUG_PATTERN.test(slug)) return null;
 
   const candidates = [
-    { dir: path.join(stagingRoot(), slug), staged: true },
-    { dir: path.join(process.cwd(), "plugins", slug), staged: false },
-    { dir: path.join(process.cwd(), "internal-hooks", slug), staged: false },
+    { dir: path.join(stagingRoot(root), slug), staged: true },
+    { dir: path.join(root, "plugins", slug), staged: false },
+    { dir: path.join(root, "internal-hooks", slug), staged: false },
   ];
 
   const { readPluginManifest } = await loadManifest();
@@ -192,12 +197,13 @@ function scaffoldTool(): Tool {
       },
       required: ["id", "description"],
     },
-    async execute(args: Record<string, unknown>) {
+    async execute(args: Record<string, unknown>, cwd?: string) {
       const id = String(args.id || "").trim();
+      const root = workspaceRoot(cwd);
       if (!SLUG_PATTERN.test(id)) {
         return JSON.stringify({ ok: false, error: "id must match ^[a-z0-9][a-z0-9-]{1,48}$" });
       }
-      if (await resolvePlugin(id)) {
+      if (await resolvePlugin(id, root)) {
         return JSON.stringify({ ok: false, error: `plugin '${id}' already exists` });
       }
 
@@ -207,7 +213,7 @@ function scaffoldTool(): Tool {
         return JSON.stringify({ ok: false, error: `unknown kinds: ${invalid.join(", ")}` });
       }
 
-      const dir = path.join(stagingRoot(), id);
+      const dir = path.join(stagingRoot(root), id);
       const files = await renderScaffold(id, kinds, String(args.description || `Plugin ${id}.`));
       for (const [relative, content] of Object.entries(files)) {
         const target = path.join(dir, relative);
@@ -233,7 +239,7 @@ function scaffoldTool(): Tool {
         {
           ok: true,
           id,
-          dir: path.relative(process.cwd(), dir).replace(/\\/g, "/"),
+          dir: path.relative(root, dir).replace(/\\/g, "/"),
           staged: true,
           author: "agent",
           provenance: PROVENANCE_FILE,
@@ -256,8 +262,8 @@ function validateTool(): Tool {
       properties: { id: { type: "string", description: "Plugin id (folder name)." } },
       required: ["id"],
     },
-    async execute(args: Record<string, unknown>) {
-      const resolved = await resolvePlugin(String(args.id || ""));
+    async execute(args: Record<string, unknown>, cwd?: string) {
+      const resolved = await resolvePlugin(String(args.id || ""), workspaceRoot(cwd));
       if (!resolved) return JSON.stringify({ ok: false, error: "plugin not found" });
 
       const { analyzePluginEntry } = await loadTrust();
@@ -309,11 +315,12 @@ function testTool(): Tool {
       },
       required: ["id"],
     },
-    async execute(args: Record<string, unknown>) {
-      const resolved = await resolvePlugin(String(args.id || ""));
+    async execute(args: Record<string, unknown>, cwd?: string) {
+      const resolved = await resolvePlugin(String(args.id || ""), workspaceRoot(cwd));
       if (!resolved) return JSON.stringify({ ok: false, error: "plugin not found" });
 
       const contributionName = String(args.contribution || "");
+      const root = workspaceRoot(cwd);
       const contribution = contributionName
         ? resolved.manifest.tools.find((tool) => tool.name === contributionName)
         : resolved.manifest.tools[0];
@@ -330,7 +337,7 @@ function testTool(): Tool {
             plugin: resolved.manifest.id,
             contribution: { type: "tool", id: contribution.name },
             args: payload,
-            context: { cwd: process.cwd(), dryRun: true },
+            context: { cwd: root, dryRun: true },
             config: resolved.manifest.config.defaults,
           });
 
@@ -339,7 +346,7 @@ function testTool(): Tool {
         const { executeHookCommand } = await loadRuntime();
         const result = await executeHookCommand(
           contribution.run.exec,
-          process.cwd(),
+          root,
           undefined,
           stdin,
           Math.min(contribution.run.timeoutMs || TEST_TIMEOUT_MS, TEST_TIMEOUT_MS),
@@ -384,8 +391,8 @@ function diffTool(): Tool {
       properties: { id: { type: "string", description: "Plugin id (folder name)." } },
       required: ["id"],
     },
-    async execute(args: Record<string, unknown>) {
-      const resolved = await resolvePlugin(String(args.id || ""));
+    async execute(args: Record<string, unknown>, cwd?: string) {
+      const resolved = await resolvePlugin(String(args.id || ""), workspaceRoot(cwd));
       if (!resolved) return JSON.stringify({ ok: false, error: "plugin not found" });
 
       const { readPluginEntry } = await loadTrust();
@@ -454,8 +461,8 @@ function enableTool(): Tool {
       properties: { id: { type: "string", description: "Plugin id (folder name)." } },
       required: ["id"],
     },
-    async execute(args: Record<string, unknown>) {
-      const resolved = await resolvePlugin(String(args.id || ""));
+    async execute(args: Record<string, unknown>, cwd?: string) {
+      const resolved = await resolvePlugin(String(args.id || ""), workspaceRoot(cwd));
       if (!resolved) return JSON.stringify({ ok: false, error: "plugin not found" });
 
       const {
@@ -505,16 +512,17 @@ function enableTool(): Tool {
       const alreadyActive = !resolved.staged
         && pluginHost.getStatuses().some((status) => (status.id === manifest.id || status.dirName === manifest.id) && status.active);
 
-      let promotedDir = path.relative(process.cwd(), resolved.dir).replace(/\\/g, "/");
+      const root = workspaceRoot(cwd);
+      let promotedDir = path.relative(root, resolved.dir).replace(/\\/g, "/");
       if (resolved.staged) {
-        const promoted = promoteStagedPlugin(manifest.id);
+        const promoted = promoteStagedPlugin(manifest.id, root);
         if (!promoted.ok) return JSON.stringify({ ok: false, error: promoted.error || "promotion failed" }, null, 2);
         promotedDir = promoted.dir || `plugins/${manifest.id}`;
       }
 
       const activation = alreadyActive
         ? { active: [manifest.id], changed: false }
-        : setPluginActive(process.cwd(), manifest.id, true);
+        : setPluginActive(root, manifest.id, true);
 
       let reloaded = true;
       let reloadError: string | undefined;

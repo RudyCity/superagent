@@ -73,8 +73,12 @@ export const readTool: Tool = {
       return "Error: Single-file read is disabled in both single and multi modes. Always pass filePaths as an array, including for one file: { filePaths: [\"path/to/file\"] } or { filePaths: [{ path: \"path/to/file\", offset: 1, limit: 800 }] }.";
     }
     if (args.filePaths.length > 50) return "Error: read accepts at most 50 files per batch.";
-    const offset = Math.max(1, (args.offset as number) || 1);
-    const limit = (args.limit as number) || 800;
+    // Clamp global paging: a negative or NaN limit used to slice from the end
+    // of the file/directory listing and silently return nothing.
+    const rawOffset = Math.floor(Number(args.offset));
+    const rawLimit = Math.floor(Number(args.limit));
+    const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? rawOffset : 1;
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(5000, rawLimit) : 800;
 
     const batchPaths = Array.isArray(args.filePaths)
       ? args.filePaths.map((entry: any) => typeof entry === "string" ? entry : (extractFilePath(entry) ?? entry?.path ?? entry?.filePath))
@@ -231,11 +235,18 @@ export const globTool: Tool = {
       sshLogger.toolUse("glob", "routing glob tool to SSH remote", { meta: { pattern: args.pattern } });
       return await sshGlobToolExecute(args.pattern as string, signal);
     }
-    const pattern = validateGlobPattern(args.pattern);
-    const searchPath = args.path
-      ? path.resolve(cwd, args.path as string)
+    let pattern: string;
+    try {
+      pattern = validateGlobPattern(args.pattern);
+    } catch (err: unknown) {
+      // Tool contract: return an error string instead of throwing into the executor.
+      return `Error: ${err instanceof Error ? err.message : String(err)}`;
+    }
+    const searchPath = typeof args.path === "string" && args.path.trim()
+      ? path.resolve(cwd, args.path)
       : cwd;
-    const limit = (args.limit as number) || 500;
+    const rawLimit = Math.floor(Number(args.limit));
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(5000, rawLimit) : 500;
 
     try {
       let files: string[] | null = null;
@@ -446,6 +457,14 @@ export const ripgrepSearchTool: Tool = {
         type: "string",
         description: "Optional subpath to search within",
       },
+      offset: {
+        type: "number",
+        description: "Zero-based offset into matching lines (default 0).",
+      },
+      limit: {
+        type: "number",
+        description: "Maximum matches in this page (default 100, max 200).",
+      },
     },
     required: ["pattern"],
   },
@@ -463,6 +482,9 @@ export const ripgrepSearchTool: Tool = {
     }
     const pattern = effectivePattern as string;
     const rawPath = args.path as string | undefined;
+    if (typeof pattern !== "string" || !pattern.trim()) {
+      return "Error: ripgrep pattern is required. Pass one non-empty pattern per ripgrep_search call.";
+    }
 
     const activeChain = workspaceChainManager.isChainActive(cwd)
       ? workspaceChainManager.getActiveChain(cwd)
@@ -516,6 +538,7 @@ export const ripgrepSearchTool: Tool = {
     try {
       const showNodePrefix = targetNodes.length > 1;
       const allLines: string[] = [];
+      const rgErrors: string[] = [];
 
       const { execa } = await import("execa");
       await Promise.all(
@@ -528,6 +551,8 @@ export const ripgrepSearchTool: Tool = {
               "--glob", "!node_modules",
               "--glob", "!dist",
               "--glob", "!.git",
+              // `--` keeps patterns that start with "-" from being parsed as flags.
+              "--",
               pattern,
               node.searchPath,
             ],
@@ -538,9 +563,25 @@ export const ripgrepSearchTool: Tool = {
             }
           );
 
-          if (result.exitCode === 0 && result.stdout) {
+          if (result.exitCode === null) return; // cancelled; the caller aborts the turn
+          if (result.exitCode === 1) return; // 1 = no matches for this root
+          if (result.exitCode !== 0) {
+            const stderr = String(result.stderr ?? "").trim();
+            rgErrors.push(
+              stderr
+                ? `ripgrep error (exit ${result.exitCode}): ${stderr}`
+                : `ripgrep error: rg exited with code ${result.exitCode}.`,
+            );
+            return;
+          }
+
+          if (result.stdout) {
             const lines = result.stdout.split("\n");
-            for (const line of lines) {
+            for (const rawLine of lines) {
+              // Matches read from CRLF files keep their trailing "\r"; leaving it
+              // in place makes the vimgrep parse below fail and turns every hit
+              // into an unparsed absolute-path line.
+              const line = rawLine.replace(/\r$/, "");
               if (!line.trim()) continue;
               const match = line.match(/^(.*?):(\d+):(\d+):(.*)$/);
               if (match) {
@@ -563,13 +604,26 @@ export const ripgrepSearchTool: Tool = {
       );
 
       if (allLines.length === 0) {
+        if (rgErrors.length > 0) return rgErrors.join("\n");
         return "No matches found.";
       }
 
-      if (allLines.length > 100) {
-        return allLines.slice(0, 100).join("\n") + `\n\n... (showing 100 of ${allLines.length} results)`;
+      allLines.sort();
+      const rawOffset = Number(args.offset ?? 0);
+      const rawLimit = Number(args.limit ?? 100);
+      const start = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
+      const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, Math.floor(rawLimit))) : 100;
+      const page = allLines.slice(start, start + limit);
+      const nextOffset = start + page.length;
+      const pageOutput = page.join("\n") +
+        (nextOffset < allLines.length
+          ? "\n\nMore matches: " + (allLines.length - nextOffset) +
+            ". Next offset=" + nextOffset + ", limit=" + limit + " (total " + allLines.length + ")."
+          : "");
+      if (rgErrors.length > 0) {
+        return `${pageOutput}\n\n${rgErrors.join("\n")}`;
       }
-      return allLines.join("\n");
+      return pageOutput;
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       return `ripgrep error: ${message}. Make sure ripgrep is installed.`;

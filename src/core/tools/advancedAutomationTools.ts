@@ -22,6 +22,27 @@ async function getMacro() {
 const NO_BROWSER_CONTROL_MSG =
   "No active browser control connection. The Superagent Chrome Extension must be installed and connected on the target Chrome browser. Ensure `superagent --server` is running and the extension is active.";
 
+/** A browser-bridge reply that starts like a failure must not be wrapped as success. */
+function handlerFailure(reply: unknown): boolean {
+  return /^(?:error|failed|no active browser control connection|unknown|unsupported)\b/i.test(String(reply ?? "").trim());
+}
+
+/** Accept either a raw payload string or a JSON envelope ({text}/{key}). */
+function payloadField(raw: string, field: "text" | "key"): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      const value = parsed[field] ?? parsed.value ?? parsed.text ?? parsed.key;
+      if (typeof value === "string") return value;
+    } catch {
+      // Not JSON: fall through to the raw payload.
+    }
+  }
+  return trimmed;
+}
+
 /**
  * 1. Headless Browser Automation Tool
  */
@@ -61,16 +82,16 @@ export const runHeadlessBrowserTool: Tool = {
     try {
       if (action === "navigate") {
         const navRes = await browserControlHandler("navigate", url);
-        return `[Headless Session] ${navRes}`;
+        return handlerFailure(navRes) ? `Error: headless navigate failed: ${navRes}` : `[Headless Session] ${navRes}`;
       } else if (action === "extract_text") {
         const textRes = await browserControlHandler("text", "");
-        return `[Headless Extracted Text]\n${textRes}`;
+        return handlerFailure(textRes) ? `Error: headless extract_text failed: ${textRes}` : `[Headless Extracted Text]\n${textRes}`;
       } else if (action === "extract_html") {
         const htmlRes = await browserControlHandler("html", "");
-        return `[Headless Extracted HTML]\n${htmlRes.substring(0, 2000)}...`;
+        return handlerFailure(htmlRes) ? `Error: headless extract_html failed: ${htmlRes}` : `[Headless Extracted HTML]\n${htmlRes.substring(0, 2000)}...`;
       } else if (action === "eval_script") {
         const evalRes = await browserControlHandler("eval_js", "", script || "");
-        return `[Headless Script Output]\n${evalRes}`;
+        return handlerFailure(evalRes) ? `Error: headless eval_script failed: ${evalRes}` : `[Headless Script Output]\n${evalRes}`;
       }
       return `Action '${action}' completed in background headless session.`;
     } catch (err: any) {
@@ -118,13 +139,13 @@ export const simulateVirtualCursorTool: Tool = {
     try {
       if (action === "click_caret") {
         const clickRes = await browserControlHandler("click", targetSelector);
-        return `[Virtual Cursor] Clicked target '${targetSelector}': ${clickRes}`;
+        return handlerFailure(clickRes) ? `Error: virtual click failed: ${clickRes}` : `[Virtual Cursor] Clicked target '${targetSelector}': ${clickRes}`;
       } else if (action === "type_virtual") {
         const typeRes = await browserControlHandler("type", targetSelector, textValue || "");
-        return `[Virtual Cursor] Typed text into target '${targetSelector}': ${typeRes}`;
+        return handlerFailure(typeRes) ? `Error: virtual typing failed: ${typeRes}` : `[Virtual Cursor] Typed text into target '${targetSelector}': ${typeRes}`;
       } else if (action === "hover_virtual") {
         const hoverRes = await browserControlHandler("hover", targetSelector);
-        return `[Virtual Cursor] Hovered target '${targetSelector}': ${hoverRes}`;
+        return handlerFailure(hoverRes) ? `Error: virtual hover failed: ${hoverRes}` : `[Virtual Cursor] Hovered target '${targetSelector}': ${hoverRes}`;
       }
       return `Virtual cursor action '${action}' executed.`;
     } catch (err: any) {
@@ -138,7 +159,7 @@ export const simulateVirtualCursorTool: Tool = {
  */
 export const controlIsolatedCdpTool: Tool = {
   name: "control_isolated_cdp",
-  description: "Route low-level Chrome DevTools Protocol (CDP) commands directly to isolated background tab targets. Requires the Superagent Chrome Extension to be installed and connected on the target Chrome browser. Without it, this tool fails fast with an explicit error.",
+  description: "Route low-level Chrome DevTools Protocol (CDP) commands directly to isolated background tab targets. Network.clearBrowserCache is applied as a per-tab cache-bypass reload (the extension has no global browsingData permission). Requires the Superagent Chrome Extension to be installed and connected on the target Chrome browser. Without it, this tool fails fast with an explicit error.",
   parameters: {
     type: "object",
     properties: {
@@ -160,7 +181,7 @@ export const controlIsolatedCdpTool: Tool = {
   },
   execute: async (args: Record<string, unknown>) => {
     const command = String(args.command || "");
-    const payload = args.payload ? String(args.payload) : undefined;
+    const payload = args.payload === undefined || args.payload === null ? "" : String(args.payload);
     const targetSelector = args.targetSelector ? String(args.targetSelector) : undefined;
     const { ensureRemoteChromeBridge } = await getBridge();
     const { browserControlHandler } = await getMacro();
@@ -172,11 +193,32 @@ export const controlIsolatedCdpTool: Tool = {
     try {
       if (command === "Page.printToPDF") {
         const pdfData = await browserControlHandler("capture_pdf", "");
+        if (handlerFailure(pdfData)) return `Error: Page.printToPDF failed: ${pdfData}`;
         return `[Isolated CDP] Captured PDF snapshot (${pdfData.length} characters).`;
-      } else {
-        const typeRes = await browserControlHandler("type", targetSelector || "body", payload || "");
-        return `[Isolated CDP] Command '${command}' executed: ${typeRes}`;
       }
+      if (command === "Input.insertText") {
+        const text = payloadField(payload, "text");
+        if (!targetSelector) {
+          return "Error: Input.insertText requires targetSelector so the isolated tab knows which caret receives the text.";
+        }
+        if (!text) return "Error: Input.insertText requires a non-empty payload string.";
+        const insertRes = await browserControlHandler("paste", targetSelector, text);
+        if (handlerFailure(insertRes)) return `Error: Input.insertText failed: ${insertRes}`;
+        return `[Isolated CDP] Inserted ${text.length} character(s) into '${targetSelector}'.`;
+      }
+      if (command === "Input.dispatchKeyEvent") {
+        const key = payloadField(payload, "key");
+        if (!key) return 'Error: Input.dispatchKeyEvent requires payload with a key name, e.g. "Enter".';
+        const keyRes = await browserControlHandler("keypress", targetSelector || "", key);
+        if (handlerFailure(keyRes)) return `Error: Input.dispatchKeyEvent failed: ${keyRes}`;
+        return `[Isolated CDP] Dispatched key '${key}'.`;
+      }
+      if (command === "Network.clearBrowserCache") {
+        const cacheRes = await browserControlHandler("clear_cache", targetSelector || "", "");
+        if (handlerFailure(cacheRes)) return `Error: Network.clearBrowserCache failed: ${cacheRes}`;
+        return `[Isolated CDP] ${cacheRes}. Scope: the active isolated tab only (per-tab cache bypass); a global browsingData wipe is not available to the extension.`;
+      }
+      return `Error: Unsupported isolated CDP command '${command}'. Supported commands: Input.insertText, Input.dispatchKeyEvent, Page.printToPDF.`;
     } catch (err: any) {
       return `Isolated CDP command failed: ${err.message}`;
     }

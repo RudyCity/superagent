@@ -1,5 +1,26 @@
 import { Tool } from "./types.js";
 
+/** Combine the caller's abort signal with a hard request deadline. */
+function requestSignal(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal | undefined {
+  const TimeoutSignal = (AbortSignal as unknown as { timeout?: (ms: number) => AbortSignal }).timeout;
+  const deadline = typeof TimeoutSignal === "function" ? TimeoutSignal.call(AbortSignal, timeoutMs) : undefined;
+  if (!deadline) return signal;
+  if (!signal) return deadline;
+  const anySignal = (AbortSignal as unknown as { any?: (signals: AbortSignal[]) => AbortSignal }).any;
+  return typeof anySignal === "function" ? anySignal.call(AbortSignal, [signal, deadline]) : signal;
+}
+
+/** Only http(s) URLs may be fetched; anything else is rejected before fetch. */
+function parseHttpUrl(value: unknown): URL | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  try {
+    const url = new URL(value.trim());
+    return url.protocol === "http:" || url.protocol === "https:" ? url : null;
+  } catch {
+    return null;
+  }
+}
+
 function htmlToMarkdown(html: string): string {
   let md = html;
   
@@ -64,13 +85,16 @@ export const webSearchTool: Tool = {
     required: ["query"],
   },
   async execute(args, cwd, signal) {
-    const query = args.query as string;
+    const query = typeof args.query === "string" ? args.query.trim() : "";
+    if (!query) {
+      return "Error: Missing required parameter 'query'. Provide a non-empty search query.";
+    }
     try {
       const response = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, {
         headers: {
           "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
         },
-        signal,
+        signal: requestSignal(signal, 25000),
       });
       if (!response.ok) {
         return `Search failed with status ${response.status}`;
@@ -157,13 +181,16 @@ export const fetchUrlTool: Tool = {
     required: ["url"],
   },
   async execute(args, cwd, signal) {
-    const url = args.url as string;
+    const url = parseHttpUrl(args.url);
+    if (!url) {
+      return "Error: 'url' must be an absolute http(s) URL, e.g. https://example.com/page.";
+    }
     try {
-      const response = await fetch(url, {
+      const response = await fetch(url.toString(), {
         headers: {
           "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
         },
-        signal,
+        signal: requestSignal(signal, 30000),
       });
       if (!response.ok) {
         return `Failed to fetch URL. Status: ${response.status}`;

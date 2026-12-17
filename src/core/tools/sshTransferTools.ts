@@ -55,8 +55,15 @@ export const transferSshFileTool: Tool = {
       resolvedLocal = sessionDir ? path.resolve(sessionDir, cleanLocal) : path.resolve(cleanLocal);
     }
 
-    const isUnderRoot = resolvedLocal.startsWith(rootConfig);
-    const isUnderSession = sessionDir && resolvedLocal.startsWith(sessionDir);
+    // Prefix comparison is not containment: "~/.superagent-r-backup/key"
+    // starts with "~/.superagent-r" but lives outside it.
+    const isWithin = (target: string, root: string): boolean => {
+      const compare = (value: string) => (process.platform === "win32" ? value.toLowerCase() : value);
+      const relative = path.relative(compare(root), compare(target));
+      return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative));
+    };
+    const isUnderRoot = isWithin(resolvedLocal, rootConfig);
+    const isUnderSession = sessionDir ? isWithin(resolvedLocal, sessionDir) : false;
     const isModelConfig = resolvedLocal.toLowerCase() === path.join(rootConfig, "model-config.json").toLowerCase();
 
     if ((!isUnderRoot && !isUnderSession) || isModelConfig) {

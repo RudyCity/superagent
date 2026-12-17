@@ -661,10 +661,14 @@ export class SshProxyService {
     const bgCommand = `nohup bash -c ${this.escapeShellArg(command)} > ${this.escapeShellArg(normalizedLog)} 2>&1 & echo $!`;
     const res = await this.exec(bgCommand, workingDir);
     const pid = res.stdout.trim();
-    // S4: Track the PID for kill validation
-    if (pid) {
-      this.trackPid(pid);
+    if (res.exitCode !== 0) {
+      throw new Error(`remote background launch exited ${res.exitCode}: ${(res.stderr || res.stdout || "no output").trim()}`);
     }
+    if (!/^\d+$/.test(pid)) {
+      throw new Error(`remote background launch returned no numeric PID (got "${pid}")`);
+    }
+    // S4: Track the PID for kill validation
+    this.trackPid(pid);
     return pid;
   }
 

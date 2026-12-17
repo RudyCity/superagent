@@ -916,7 +916,7 @@ export const toolsCommand: SlashCommand = {
 
     // Otherwise, treat as search query
     const { runListTools } = await import("../tools/toolDiscoveryTools.js");
-    const listOutput = runListTools(allTools, { query: rawTrimmed });
+    const listOutput = await runListTools(allTools, { query: rawTrimmed });
     ctx.addLine({
       type: "system",
       content: `Tools matching "${rawTrimmed}":\n\n${listOutput}`,

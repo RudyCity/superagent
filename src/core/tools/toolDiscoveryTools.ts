@@ -198,6 +198,110 @@ export function rankToolsForIntent(defs: DiscoveryDef[], intent: string, limit =
     .map(({ def }) => def);
 }
 
+const QUERY_TOKEN_SPLIT = /[^a-z0-9_]+/;
+
+/**
+ * Greedy matched span of `query` inside `target`; -1 when `query` is not a
+ * subsequence. Used to reject matches whose letters are spread across the
+ * whole name instead of forming a plausible near-miss.
+ */
+function fuzzyMatchedSpan(query: string, target: string): number {
+  let cursor = 0;
+  let first = -1;
+  let last = -1;
+  for (const ch of query) {
+    let found = -1;
+    for (let p = cursor; p < target.length; p++) {
+      if (target[p] === ch) {
+        found = p;
+        break;
+      }
+    }
+    if (found === -1) return -1;
+    if (first === -1) first = found;
+    last = found;
+    cursor = found + 1;
+  }
+  return last - first + 1;
+}
+
+/**
+ * Typo tolerance with a hard locality bound: a subsequence match only counts
+ * while its letters stay within twice the token length. Without the bound a
+ * short keyword matches most of the catalog through scattered letters
+ * ("cari" -> get_muse_direct_chat_readiness).
+ */
+function fuzzyNameScore(token: string, lowerName: string): number {
+  if (token.length < 3) return 0;
+  const span = fuzzyMatchedSpan(token, lowerName);
+  if (span === -1 || span > token.length * 2) return 0;
+  return Math.min(40, fuzzyScore(token, lowerName));
+}
+
+/** Name match tiers: exact, whole segment, prefix, then loose substring. */
+function nameTokenScore(token: string, lowerName: string, nameSegments: string[]): number {
+  if (lowerName === token) return 100;
+  if (nameSegments.includes(token)) return 90;
+  if (lowerName.startsWith(token)) return 80;
+  if (lowerName.includes(token)) return 70;
+  return 0;
+}
+
+/**
+ * Description matching stays whole-word (or word-prefix for tokens of 4+
+ * characters) so "search" cannot match "research" and "search" keeps matching
+ * "searchable".
+ */
+function descriptionTokenScore(token: string, descWords: Set<string>): number {
+  if (descWords.has(token)) return 30;
+  if (token.length < 4) return 0;
+  for (const word of descWords) {
+    if (word.startsWith(token)) return 28;
+  }
+  return 0;
+}
+
+/**
+ * Relevance score of one tool for a keyword query.
+ *
+ * Keyword mode is literal: query tokens match the tool name or the tool
+ * description (the synonym table belongs to the intent path, which ranks
+ * natural language). Name hits outrank description hits, at least half of a
+ * multi-token query must match, and every multi-token query must anchor on a
+ * tool name so unrelated descriptions cannot satisfy it.
+ */
+export function scoreToolForQuery(def: DiscoveryDef, query: string): number {
+  const q = query.toLowerCase().trim();
+  if (!q) return 0;
+  const lowerName = def.name.toLowerCase();
+  const lowerDesc = def.description.toLowerCase();
+  const nameSegments = lowerName.split(/[_\-.]+/);
+  const descWords = new Set(lowerDesc.split(QUERY_TOKEN_SPLIT).filter(Boolean));
+  const tokens = [...new Set(q.split(QUERY_TOKEN_SPLIT).filter((token) => token.length > 1))];
+  const effectiveTokens = tokens.length > 0 ? tokens : [q];
+
+  let score = lowerName.includes(q) || lowerDesc.includes(q) ? 20 : 0;
+  let bestNameHit = 0;
+  let matchedTokens = 0;
+  for (const token of effectiveTokens) {
+    const nameHit = nameTokenScore(token, lowerName, nameSegments) || fuzzyNameScore(token, lowerName);
+    bestNameHit = Math.max(bestNameHit, nameHit);
+    const tokenScore = nameHit > 0 ? nameHit : descriptionTokenScore(token, descWords);
+    if (tokenScore === 0) continue;
+    matchedTokens += 1;
+    score += tokenScore;
+  }
+  if (matchedTokens === 0) return 0;
+  if (effectiveTokens.length > 1) {
+    // A multi-word keyword must anchor on a tool name and cover at least half
+    // of its tokens; otherwise unrelated descriptions bury the asked tool.
+    if (bestNameHit === 0) return 0;
+    if (matchedTokens * 2 < effectiveTokens.length) return 0;
+    score += matchedTokens * 10;
+  }
+  return score;
+}
+
 export async function runListTools(defs: DiscoveryDef[], args: unknown): Promise<string> {
   const rawQuery = (args as any)?.query ?? (args as any)?.q ?? (args as any)?.filter ?? (args as any)?.keyword ?? "";
   const q = String(rawQuery).toLowerCase().trim();
@@ -206,39 +310,9 @@ export async function runListTools(defs: DiscoveryDef[], args: unknown): Promise
   const boundedLimit = Number.isFinite(wantedLimit) && wantedLimit > 0 ? Math.min(20, Math.floor(wantedLimit)) : 8;
   const filtered = intent ? rankToolsForIntent(defs, intent, boundedLimit) : q
     ? defs
-        .map((d) => {
-          const nameScore = fuzzyScore(q, d.name);
-          const lowerDesc = d.description.toLowerCase();
-          let descScore = 0;
-          if (lowerDesc.includes(q)) {
-            const idx = lowerDesc.indexOf(q);
-            descScore = 30 + Math.max(0, 10 - idx * 0.1);
-          } else {
-            const words = lowerDesc.split(/[^a-z0-9_]+/);
-            for (const word of words) {
-              if (word.startsWith(q) && q.length >= 3) {
-                descScore = 20;
-                break;
-              }
-            }
-            const tokens = q.split(/[\s,;]+/).filter((t) => t.length > 1);
-            if (tokens.length > 1) {
-              const allInDesc = tokens.every((tok) => lowerDesc.includes(tok));
-              const allInNameOrDesc = tokens.every((tok) => d.name.toLowerCase().includes(tok) || lowerDesc.includes(tok));
-              if (allInDesc) {
-                descScore = Math.max(descScore, 25);
-              } else if (allInNameOrDesc) {
-                descScore = Math.max(descScore, 20);
-              }
-            }
-          }
-          return {
-            def: d,
-            score: Math.max(nameScore, descScore),
-          };
-        })
+        .map((d) => ({ def: d, score: scoreToolForQuery(d, q) }))
         .filter((x) => x.score > 0)
-        .sort((a, b) => b.score - a.score)
+        .sort((a, b) => b.score - a.score || a.def.name.localeCompare(b.def.name))
         .map((x) => x.def)
     : defs;
   const presented = !intent && Number.isFinite(wantedLimit) && wantedLimit > 0
