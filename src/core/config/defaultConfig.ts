@@ -11,6 +11,10 @@ export const DEFAULT_CONFIG: GlobalModelConfig = {
     promptContextBudget: 8000,
     // The per-step time-context block is ON unless the user turns it off.
     timeContextEnabled: true,
+    // Automatic remember recall and LLM-summary persistence are ON unless
+    // explicitly disabled in settings.
+    rememberAutoRecall: true,
+    rememberAutoSummarize: true,
     // 0 = unlimited: the loop runs until the model stops or the task ends.
     maxIterations: 0,
     simpleTaskFileThreshold: 3,

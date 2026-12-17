@@ -814,6 +814,8 @@ export function getSettings(): SystemSettings {
       contextWorkingLimit: s.contextWorkingLimit ?? 0,
       promptContextBudget: s.promptContextBudget ?? 8000,
       timeContextEnabled: s.timeContextEnabled ?? true,
+      rememberAutoRecall: s.rememberAutoRecall ?? true,
+      rememberAutoSummarize: s.rememberAutoSummarize ?? true,
       maxIterations: s.maxIterations ?? 0,
       loopStagnationHintAt: Number.isFinite(s.loopStagnationHintAt) && s.loopStagnationHintAt! > 0 ? Math.floor(s.loopStagnationHintAt!) : 8,
       loopStagnationStopAt: Number.isFinite(s.loopStagnationStopAt) && s.loopStagnationStopAt! > 0 ? Math.floor(s.loopStagnationStopAt!) : 16,

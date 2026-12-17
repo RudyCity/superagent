@@ -21,6 +21,26 @@ pub(crate) fn auto_memory_enabled() -> bool {
     !cfg!(test)
 }
 
+fn setting_bool_from_config(config: &Value, key: &str, default: bool) -> bool {
+    config
+        .get("settings")
+        .and_then(|settings| settings.get(key))
+        .and_then(Value::as_bool)
+        .unwrap_or(default)
+}
+
+fn setting_bool(key: &str, default: bool) -> bool {
+    setting_bool_from_config(&crate::misc_tools::load_model_config_json(), key, default)
+}
+
+fn auto_recall_enabled() -> bool {
+    setting_bool("rememberAutoRecall", true)
+}
+
+fn auto_summarize_enabled() -> bool {
+    setting_bool("rememberAutoSummarize", true)
+}
+
 fn normalized_context_text(text: &str, max_chars: usize) -> String {
     let mut cleaned = String::new();
     for (index, ch) in text.chars().enumerate() {
@@ -153,6 +173,9 @@ fn recall_entries(tenant: &str, query: &str, limit: usize) -> Vec<Value> {
 }
 
 pub(crate) fn remember_auto_recall(workspace: &str, query: &str) -> Option<String> {
+    if !auto_recall_enabled() {
+        return None;
+    }
     let query = query.trim();
     if query.is_empty() || workspace.trim().is_empty() {
         return None;
@@ -194,6 +217,9 @@ pub(crate) fn remember_store_compaction_summary(
     quality_passed: bool,
     model: &str,
 ) -> Result<Value, String> {
+    if !auto_summarize_enabled() {
+        return Ok(json!({"skipped": true, "reason": "disabled"}));
+    }
     let id = compaction_summary_id(session_id, through_seq);
     if matches!(remember_get_entry(workspace, &id), Ok(Some(_))) {
         return Ok(json!({"skipped": true, "id": id, "reason": "already-stored"}));
@@ -310,6 +336,55 @@ mod tests {
     }
 
     #[test]
+    fn auto_settings_default_true_and_only_boolean_false_disables() {
+        let absent = json!({});
+        assert!(setting_bool_from_config(
+            &absent,
+            "rememberAutoRecall",
+            true
+        ));
+        assert!(setting_bool_from_config(
+            &absent,
+            "rememberAutoSummarize",
+            true
+        ));
+
+        let disabled = json!({
+            "settings": {
+                "rememberAutoRecall": false,
+                "rememberAutoSummarize": false
+            }
+        });
+        assert!(!setting_bool_from_config(
+            &disabled,
+            "rememberAutoRecall",
+            true
+        ));
+        assert!(!setting_bool_from_config(
+            &disabled,
+            "rememberAutoSummarize",
+            true
+        ));
+
+        let non_boolean = json!({
+            "settings": {
+                "rememberAutoRecall": "false",
+                "rememberAutoSummarize": 0
+            }
+        });
+        assert!(setting_bool_from_config(
+            &non_boolean,
+            "rememberAutoRecall",
+            true
+        ));
+        assert!(setting_bool_from_config(
+            &non_boolean,
+            "rememberAutoSummarize",
+            true
+        ));
+    }
+
+    #[test]
     #[ignore = "live probe; requires SUPERAGENT_REMEMBER_LIVE_TEST=1 and REMEMBER_BIN"]
     fn live_remember_auto_recall_and_summary_store() {
         if std::env::var("SUPERAGENT_REMEMBER_LIVE_TEST")
@@ -338,6 +413,36 @@ mod tests {
         let workspace_text = workspace.to_string_lossy().replace('\\', "/");
 
         let outcome = std::panic::catch_unwind(|| {
+            let config_path = config_dir.join("model-config.json");
+            std::fs::write(
+                &config_path,
+                r#"{"settings":{"rememberAutoRecall":false,"rememberAutoSummarize":false}}"#,
+            )
+            .expect("write disabled config");
+            assert!(
+                remember_auto_recall(&workspace_text, "anything").is_none(),
+                "auto recall must honor rememberAutoRecall=false"
+            );
+            let disabled_store = remember_store_compaction_summary(
+                &workspace_text,
+                "sess/live:1",
+                7,
+                "disabled summary",
+                90,
+                true,
+                "test-model",
+            )
+            .expect("disabled summary result");
+            assert_eq!(
+                disabled_store.get("reason").and_then(Value::as_str),
+                Some("disabled")
+            );
+            std::fs::write(
+                &config_path,
+                r#"{"settings":{"rememberAutoRecall":true,"rememberAutoSummarize":true}}"#,
+            )
+            .expect("write enabled config");
+
             remember_add_entry(
                 &workspace_text,
                 "auto-test-preference",

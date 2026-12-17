@@ -47,6 +47,16 @@ export interface SystemSettings {
    * tokens per step but leaves the model without an authoritative clock.
    */
   timeContextEnabled?: boolean;
+  /**
+   * Inject relevant project/global `remember` memories into the primary
+   * agent's system prompt on each turn (default: true).
+   */
+  rememberAutoRecall?: boolean;
+  /**
+   * Persist non-fallback LLM compaction summaries as episodic `remember`
+   * memories for later recall (default: true).
+   */
+  rememberAutoSummarize?: boolean;
   maxIterations: number;
   /** TurnLoop ProgressLedger: non-mutating steps before the one-time stagnation hint (default 8). */
   loopStagnationHintAt?: number;

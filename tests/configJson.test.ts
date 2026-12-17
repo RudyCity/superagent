@@ -172,6 +172,24 @@ describe("JSON-based model-config.json storage", () => {
     expect((settings as any).maxConcurrentWorkspaceTasks).toBeUndefined();
   });
 
+  it("defaults remember auto toggles on and persists explicit false", async () => {
+    expect(getSettings().rememberAutoRecall).toBe(true);
+    expect(getSettings().rememberAutoSummarize).toBe(true);
+
+    updateSettings({
+      rememberAutoRecall: false,
+      rememberAutoSummarize: false,
+    });
+
+    await new Promise(resolve => setTimeout(resolve, 50));
+
+    const config = loadModelConfig();
+    expect(config.settings?.rememberAutoRecall).toBe(false);
+    expect(config.settings?.rememberAutoSummarize).toBe(false);
+    expect(getSettings().rememberAutoRecall).toBe(false);
+    expect(getSettings().rememberAutoSummarize).toBe(false);
+  });
+
   it("should handle trusted directories operations correctly", () => {
     // Initial state
     expect(getTrustedDirectories()).toEqual([]);

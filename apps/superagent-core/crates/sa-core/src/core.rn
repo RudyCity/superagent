@@ -641,6 +641,8 @@ fn build_settings(s) {
     parts.push(val_part(s, "contextWorkingLimit", "0"));
     parts.push(val_part(s, "promptContextBudget", "8000"));
     parts.push(val_part(s, "timeContextEnabled", "true"));
+    parts.push(val_part(s, "rememberAutoRecall", "true"));
+    parts.push(val_part(s, "rememberAutoSummarize", "true"));
     parts.push(val_part(s, "maxIterations", "0"));
     parts.push(kvp("loopStagnationHintAt", loop_num(s, "loopStagnationHintAt", 8)));
     parts.push(kvp("loopStagnationStopAt", loop_num(s, "loopStagnationStopAt", 16)));
