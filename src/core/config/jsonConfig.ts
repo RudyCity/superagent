@@ -800,6 +800,11 @@ export function removeProvider(id: string): void {
 /**
  * Get system settings with defaults filled in for any missing fields.
  */
+function clampSettingInt(value: unknown, fallback: number, min: number, max: number): number {
+  const numeric = typeof value === "number" && Number.isFinite(value) ? Math.floor(value) : fallback;
+  return Math.min(max, Math.max(min, numeric));
+}
+
 export function getSettings(): SystemSettings {
   const config = loadModelConfig();
   const s: Partial<SystemSettings> = config.settings || {};
@@ -815,6 +820,8 @@ export function getSettings(): SystemSettings {
       promptContextBudget: s.promptContextBudget ?? 8000,
       timeContextEnabled: s.timeContextEnabled ?? true,
       rememberAutoRecall: s.rememberAutoRecall ?? true,
+      rememberAutoRecallMaxEntries: clampSettingInt(s.rememberAutoRecallMaxEntries, 4, 1, 8),
+      rememberAutoRecallMaxChars: clampSettingInt(s.rememberAutoRecallMaxChars, 2400, 200, 4200),
       rememberAutoSummarize: s.rememberAutoSummarize ?? true,
       maxIterations: s.maxIterations ?? 0,
       loopStagnationHintAt: Number.isFinite(s.loopStagnationHintAt) && s.loopStagnationHintAt! > 0 ? Math.floor(s.loopStagnationHintAt!) : 8,

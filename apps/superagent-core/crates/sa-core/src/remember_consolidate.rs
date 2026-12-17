@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 use crate::host::{sha256_hex, TurnRequest};
 use crate::remember_tools::mcp_call;
 
-const MAX_CANDIDATES: usize = 40;
+const MAX_CANDIDATES: usize = 24;
 const MAX_ENTRY_CHARS: usize = 700;
 const MAX_FACT_CHARS: usize = 1200;
 

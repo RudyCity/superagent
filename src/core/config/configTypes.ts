@@ -58,6 +58,10 @@ export interface SystemSettings {
    * agent's system prompt on each turn (default: true).
    */
   rememberAutoRecall?: boolean;
+  /** Maximum recalled memory entries injected per turn (default 4, clamped 1-8). */
+  rememberAutoRecallMaxEntries?: number;
+  /** Maximum characters of recalled memory context per turn (default 2400, clamped 200-4200). */
+  rememberAutoRecallMaxChars?: number;
   /**
    * Persist non-fallback LLM compaction summaries as episodic `remember`
    * memories for later recall (default: true).

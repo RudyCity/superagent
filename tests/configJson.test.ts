@@ -190,6 +190,21 @@ describe("JSON-based model-config.json storage", () => {
     expect(getSettings().rememberAutoSummarize).toBe(false);
   });
 
+  it("defaults and clamps the remember auto-recall caps", async () => {
+    expect(getSettings().rememberAutoRecallMaxEntries).toBe(4);
+    expect(getSettings().rememberAutoRecallMaxChars).toBe(2400);
+
+    updateSettings({ rememberAutoRecallMaxEntries: 99, rememberAutoRecallMaxChars: 99999 });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(getSettings().rememberAutoRecallMaxEntries).toBe(8);
+    expect(getSettings().rememberAutoRecallMaxChars).toBe(4200);
+
+    updateSettings({ rememberAutoRecallMaxEntries: 0, rememberAutoRecallMaxChars: 10 });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(getSettings().rememberAutoRecallMaxEntries).toBe(1);
+    expect(getSettings().rememberAutoRecallMaxChars).toBe(200);
+  });
+
   it("exposes the remember LLM consolidation switch on the default model preset", () => {
     const config = loadModelConfig();
     const activeId = config.activePresetId.single;

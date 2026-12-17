@@ -111,7 +111,7 @@ export const settingsCommand: SlashCommand = {
         `│ • Processes Limit    : ${s.maxProcsVisible} items`,
         `│ • Force Prompt Tools : ${s.forcePromptBasedToolCalling ? "ENABLED" : "DISABLED"}`,
         `│ • Time Context Block : ${s.timeContextEnabled !== false ? "ENABLED (per-step clock + zone)" : "DISABLED"}`,
-        `│ • Remember Auto Recall: ${s.rememberAutoRecall !== false ? "ENABLED (project + global)" : "DISABLED"}`,
+        `│ • Remember Auto Recall: ${s.rememberAutoRecall !== false ? `ENABLED (project + global, max ${s.rememberAutoRecallMaxEntries ?? 4} entries / ${s.rememberAutoRecallMaxChars ?? 2400} chars)` : "DISABLED"}`,
         `│ • Remember Auto Summary: ${s.rememberAutoSummarize !== false ? "ENABLED (LLM summaries -> episodic memory)" : "DISABLED"}`,
         `│ • Remember LLM Consolid.: ${llmConsolidationEnabled ? "ENABLED (remember_consolidate -> active preset model)" : "DISABLED (extractive)"}`,
         `│ • Hide Timeline Line : ${s.hideTimeline ? "ENABLED" : "DISABLED"}`,
@@ -147,6 +147,7 @@ export const settingsCommand: SlashCommand = {
         "  /setting-hide-mcp-activity <on|off> (on = journal only, off = show in chat)",
         "  /setting-time-context <on|off> (per-step clock/zone block in every prompt)",
         "  /setting-remember-auto-recall <on|off> (auto-inject project/global remember context)",
+        "  /setting-remember-recall-limits <entries 1-8> <chars 200-4200> (auto-recall block caps)",
         "  /setting-remember-auto-summarize <on|off> (store non-fallback LLM compaction summaries in remember)",
         "  /setting-remember-llm-consolidation <on|off> (use the active preset's Superagent model for remember_consolidate)",
         "  /setting-team-coordination <on|off> (on = shared goal/task board tools)",
@@ -760,6 +761,59 @@ export const settingRememberAutoRecallCommand: SlashCommand = {
   }
 };
 
+// /setting-remember-recall-limits command
+export const settingRememberRecallLimitsCommand: SlashCommand = {
+  name: "setting-remember-recall-limits",
+  description: "Set the auto-recall block caps (entries 1-8, chars 200-4200)",
+  execute(args, ctx) {
+    const now = Date.now();
+    const s = getSettings();
+    const parts = args.trim().split(/\s+/).filter(Boolean);
+    const currentEntries = s.rememberAutoRecallMaxEntries ?? 4;
+    const currentChars = s.rememberAutoRecallMaxChars ?? 2400;
+    const usage =
+      "Usage: /setting-remember-recall-limits <entries 1-8> <chars 200-4200>\n" +
+      "  entries = max recalled memories injected per turn (default 4)\n" +
+      "  chars   = max characters of the injected block (default 2400; the\n" +
+      "            promptContextBudget also caps it at 12% of the token budget)\n" +
+      `Current value: entries=${currentEntries} chars=${currentChars}`;
+    if (parts.length === 0) {
+      ctx.addLine({ type: "system", content: usage, timestamp: now });
+      return;
+    }
+    const entries = Number(parts[0]);
+    const chars = parts.length > 1 ? Number(parts[1]) : NaN;
+    if (
+      !Number.isFinite(entries) ||
+      !Number.isFinite(chars) ||
+      entries < 1 ||
+      entries > 8 ||
+      chars < 200 ||
+      chars > 4200
+    ) {
+      ctx.addLine({ type: "error", content: usage, timestamp: now });
+      return;
+    }
+    try {
+      updateSettings({
+        rememberAutoRecallMaxEntries: Math.floor(entries),
+        rememberAutoRecallMaxChars: Math.floor(chars),
+      });
+      ctx.addLine({
+        type: "system",
+        content: `✓ Auto-recall caps set to ${Math.floor(entries)} entries / ${Math.floor(chars)} chars. Applies to the next turn.`,
+        timestamp: now,
+      });
+    } catch (err: any) {
+      ctx.addLine({
+        type: "error",
+        content: `Failed to save setting: ${err.message}`,
+        timestamp: now,
+      });
+    }
+  }
+};
+
 // /setting-remember-auto-summarize command
 export const settingRememberAutoSummarizeCommand: SlashCommand = {
   name: "setting-remember-auto-summarize",
@@ -1262,6 +1316,7 @@ registry.register(settingHideTimelineCommand);
 registry.register(settingHideMcpActivityCommand);
 registry.register(settingTimeContextCommand);
 registry.register(settingRememberAutoRecallCommand);
+registry.register(settingRememberRecallLimitsCommand);
 registry.register(settingRememberAutoSummarizeCommand);
 registry.register(settingRememberLlmConsolidationCommand);
 registry.register(settingTeamCoordinationCommand);

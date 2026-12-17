@@ -82,7 +82,7 @@ pub(crate) fn run_provider_turn_inner(
     let live = req.subagent.is_none();
     let auto_memory = if live && crate::remember_auto::auto_memory_enabled() {
         let query = crate::compaction::ctx_active_user_request(&messages);
-        crate::remember_auto::remember_auto_recall(&req.workspace, &query)
+        crate::remember_auto::remember_auto_recall(&req.workspace, &query, &messages)
     } else {
         None
     };

@@ -111,7 +111,8 @@ variables to a sidecar would require an explicit design decision.
 - `remember_consolidate` now uses the active Superagent turn's provider/model when the active
   model preset allows it. No `remember` LLM build or `REMEMBER_LLM_*` environment key is
   involved.
-- The Core lists up to 40 non-superseded `episodic`/`working` entries, asks the configured LLM
+- The Core lists up to 24 non-superseded `episodic`/`working` entries (was 40; the lower cap
+  cuts the maintenance prompt by roughly a third), asks the configured LLM
   for validated JSON clusters, creates one `semantic` fact per accepted cluster with a
   deterministic `llm-consolidated-*` id, and supersedes the source ids via
   `remember_supersede`. Unknown/overlapping ids, malformed JSON, and invalid session-scoped
@@ -131,6 +132,28 @@ variables to a sidecar would require an explicit design decision.
   extractive preview so a preview never costs an LLM call. Live probe: one model call,
   `engine: "llm"`, consolidation applied, `pruned_count` reported, `dry_run` and disabled-preset
   paths both bypass the provider (7/7 tests in the isolated worktree).
+
+## Prompt-cost controls (2026-12-17)
+
+Measured with the cl100k tokenizer used by `TokenTracker`: the `[REMEMBER MEMORY CONTEXT]`
+header costs 60 tokens, a typical six-entry block 414 tokens (1,618 chars), and the theoretical
+4,200-char cap about 1,050 tokens. `remember_consolidate` input was about 1,944 tokens for 20
+entries and roughly 7,000 for the old 40 x 700-char worst case. Controls added:
+
+- **Substantive-query gate**: greetings, acknowledgements and prompts shorter than 12 normalized
+  characters skip recall entirely, so those turns pay zero memory tokens and zero recall
+  round-trips.
+- **Transcript duplicate suppression**: a recalled entry whose normalized content is already
+  visible in the last eight messages is not re-injected. A full per-session "never re-inject"
+  cache was rejected on purpose: the system prompt is rebuilt each turn and is not part of the
+  transcript, so dropping a memory there would silently remove knowledge from the model.
+- **Configurable caps**: `rememberAutoRecallMaxEntries` (default 4, clamp 1-8) and
+  `rememberAutoRecallMaxChars` (default 2,400, clamp 200-4,200), editable via
+  `/setting-remember-recall-limits <entries> <chars>`. The block is additionally capped at 12% of
+  `promptContextBudget` (tokens x 4 x 12%), so a smaller prompt budget automatically shrinks it.
+- **Consolidation candidates**: 40 -> 24 entries per maintenance prompt (~1/3 less input).
+- Rough saving for a memory-bearing profile: defaults 4/2,400 instead of 6/4,200 (about -35% per
+  turn), 0 tokens on trivial turns, and no re-injection of memories already in the transcript.
 
 ## Reproducibility notes
 

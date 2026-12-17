@@ -67,6 +67,7 @@ const BUILTIN_DESCRIPTIONS: Record<string, string> = {
   "/setting-hide-timeline": "Hide or show the timeline lines connecting turns (on or off)",
   "/setting-hide-mcp-activity": "Hide or show MCP tool-call activity in the chat (on or off)",
   "/setting-remember-auto-recall": "Enable or disable automatic project/global remember recall (on or off)",
+  "/setting-remember-recall-limits": "Set the auto-recall block caps (entries 1-8, chars 200-4200)",
   "/setting-remember-auto-summarize": "Enable or disable storing LLM compaction summaries in remember (on or off)",
   "/setting-remember-llm-consolidation": "Use the active preset's Superagent model for remember_consolidate (on or off)",
   "/setting-team-coordination": "Enable or disable the shared team goal/task board (on or off)",
@@ -731,6 +732,16 @@ export function getDashboardSuggestions(originalQuery: string, cursorPosition: n
       const possibilities = [
         `${mainCommand} on`,
         `${mainCommand} off`,
+      ];
+      return filterSuggestions(possibilities, query);
+    }
+
+    if (mainCommand === "/setting-remember-recall-limits") {
+      const possibilities = [
+        "/setting-remember-recall-limits 4 2400",
+        "/setting-remember-recall-limits 6 3600",
+        "/setting-remember-recall-limits 2 1200",
+        "/setting-remember-recall-limits 8 4200",
       ];
       return filterSuggestions(possibilities, query);
     }

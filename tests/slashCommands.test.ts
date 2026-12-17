@@ -656,6 +656,22 @@ describe("Slash Commands: /settings & /setting-*", () => {
   it("defaults remember auto toggles to enabled", () => {
     expect(DEFAULT_CONFIG.settings?.rememberAutoRecall).toBe(true);
     expect(DEFAULT_CONFIG.settings?.rememberAutoSummarize).toBe(true);
+    expect(DEFAULT_CONFIG.settings?.rememberAutoRecallMaxEntries).toBe(4);
+    expect(DEFAULT_CONFIG.settings?.rememberAutoRecallMaxChars).toBe(2400);
+  });
+
+  it("should configure auto-recall limits via /setting-remember-recall-limits", () => {
+    handleSlashCommand("/setting-remember-recall-limits", mockCtx as any);
+    expect(addedLines[addedLines.length - 1].content).toContain("Usage: /setting-remember-recall-limits");
+
+    handleSlashCommand("/setting-remember-recall-limits 99 99999", mockCtx as any);
+    expect(addedLines[addedLines.length - 1].type).toBe("error");
+    expect(addedLines[addedLines.length - 1].content).toContain("Usage: /setting-remember-recall-limits");
+
+    handleSlashCommand("/setting-remember-recall-limits 6 3600", mockCtx as any);
+    expect(getSettings().rememberAutoRecallMaxEntries).toBe(6);
+    expect(getSettings().rememberAutoRecallMaxChars).toBe(3600);
+    expect(addedLines[addedLines.length - 1].content).toContain("6 entries / 3600 chars");
   });
 
   it("should configure remember LLM consolidation on the active model preset", () => {

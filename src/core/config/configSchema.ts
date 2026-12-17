@@ -190,6 +190,7 @@ function validateSettings(input: unknown): ValidationResult<SystemSettings> {
     "maxProcsVisible",
     "advisorWarningThreshold", "advisorPauseThreshold",
     "advisorErrorThreshold", "advisorReadRepeatWindow", "contextWindowLimit", "contextWorkingLimit", "maxIterations", "motionMaxRenderers",
+    "rememberAutoRecallMaxEntries", "rememberAutoRecallMaxChars",
   ] as const;
   for (const f of numFields) {
     if ((input as any)[f] !== undefined && !isNumber((input as any)[f])) {

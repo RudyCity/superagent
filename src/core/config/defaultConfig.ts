@@ -14,6 +14,8 @@ export const DEFAULT_CONFIG: GlobalModelConfig = {
     // Automatic remember recall and LLM-summary persistence are ON unless
     // explicitly disabled in settings.
     rememberAutoRecall: true,
+    rememberAutoRecallMaxEntries: 4,
+    rememberAutoRecallMaxChars: 2400,
     rememberAutoSummarize: true,
     // 0 = unlimited: the loop runs until the model stops or the task ends.
     maxIterations: 0,
