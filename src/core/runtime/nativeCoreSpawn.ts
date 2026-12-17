@@ -6,6 +6,7 @@
 // then in-repo release builds (dev).
 import { spawn, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
+import { createConnection } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,14 +48,16 @@ function nativeCoreMissingError(): Error {
   );
 }
 
-async function waitForCorePing(port: number, timeoutMs: number, child: ChildProcess): Promise<boolean> {
+async function waitForCoreReady(configDir: string, port: number, timeoutMs: number, child: ChildProcess, supervisedWorker: boolean): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
+  let spawnFailed = false;
+  child.once("error", () => { spawnFailed = true; });
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) return false;
-    try {
-      const res = await fetch(`http://127.0.0.1:${port}/api/ping`, { method: "GET" });
-      if (res.ok) return true;
-    } catch {}
+    if (spawnFailed || child.exitCode !== null || child.signalCode !== null) return false;
+    if (await probeCorePing(port) &&
+        (supervisedWorker || await probeCoreAuth(port, readCoreTokenForPort(configDir, port, true)))) {
+      return !spawnFailed && child.exitCode === null && child.signalCode === null;
+    }
     await new Promise((r) => setTimeout(r, 250));
   }
   return false;
@@ -64,45 +67,43 @@ export interface StartNativeCoreOptions {
   silent?: boolean;
   detached?: boolean;
   timeoutMs?: number;
+  supervisedWorker?: boolean;
 }
-/**
- * Spawn the native Core with tray-style boot args and wait until it
- * answers /api/ping. Returns the child process, or null when the child
- * exited before becoming ready (mirrors the old runServer null path).
- */
-export async function startNativeCoreServer(
+async function spawnNativeCoreServer(
+  configDir: string,
   port: number,
-  clientMode: string = "tline",
-  opts: StartNativeCoreOptions = {},
+  clientMode: string,
+  opts: StartNativeCoreOptions,
+  supervisedWorker = false,
 ): Promise<ChildProcess | null> {
   const binary = resolveNativeCoreBinary();
   if (!binary) throw nativeCoreMissingError();
 
+  if (!supervisedWorker) rememberStartupPort(configDir, port);
   const child = spawn(binary, ["core", "boot", "--port", String(port), "--client-mode", clientMode], {
     stdio: opts.silent ? "ignore" : "inherit",
     detached: opts.detached ?? false,
     windowsHide: true,
   });
 
-  if (opts.detached) {
-    child.unref();
-  } else {
-    const killChild = () => {
-      try {
-        if (child.exitCode === null) child.kill();
-      } catch {}
-    };
+  const killChild = () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+  };
+  if (!opts.detached) {
     process.once("SIGINT", killChild);
     process.once("SIGTERM", killChild);
+    child.once("close", () => {
+      process.removeListener("SIGINT", killChild);
+      process.removeListener("SIGTERM", killChild);
+    });
   }
 
-  const ready = await waitForCorePing(port, opts.timeoutMs ?? 30000, child);
+  const ready = await waitForCoreReady(configDir, port, opts.timeoutMs ?? 30000, child, supervisedWorker);
   if (!ready) {
-    try {
-      if (child.exitCode === null) child.kill();
-    } catch {}
+    killChild();
     return null;
   }
+  if (opts.detached) child.unref();
   return child;
 }
 
@@ -113,8 +114,8 @@ function configuredCoreConfigDir(): string {
     : path.join(process.env.USERPROFILE || process.env.HOME || os.homedir(), ".superagent-r");
 }
 
-function readCoreTokenForPort(configDir: string, port: number): string {
-  const direct = process.env.SUPERAGENT_CORE_TOKEN?.trim();
+function readCoreTokenForPort(configDir: string, port: number, allowOverride: boolean): string {
+  const direct = allowOverride && process.env.SUPERAGENT_CORE_TOKEN?.trim();
   if (direct) return direct;
   for (const name of [`server-info-${port}.json`, "server-info.json"]) {
     try {
@@ -133,88 +134,164 @@ function readCoreTokenForPort(configDir: string, port: number): string {
 
 async function probeCorePing(port: number, timeoutMs = 500): Promise<boolean> {
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/api/ping`, { signal: AbortSignal.timeout(timeoutMs) });
-    return res.ok;
+    const res = await fetch(`http://127.0.0.1:${port}/api/ping`, { redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) return false;
+    const payload = await res.json();
+    return payload?.status === "ok" && typeof payload.version === "string";
   } catch {
     return false;
   }
 }
 
 async function probeCoreAuth(port: number, token: string): Promise<boolean> {
+  if (!token) return false;
   try {
-    const headers: Record<string, string> = {};
-    if (token) headers.Authorization = `Bearer ${token}`;
-    const res = await fetch(`http://127.0.0.1:${port}/api/config`, { headers, signal: AbortSignal.timeout(1500) });
+    const res = await fetch(`http://127.0.0.1:${port}/api/config`, {
+      headers: { Authorization: `Bearer ${token}` }, redirect: "error", signal: AbortSignal.timeout(1500),
+    });
+    await res.body?.cancel();
     return res.ok;
   } catch {
     return false;
   }
 }
 
-async function findOwnRunningNativeCore(): Promise<number | null> {
-  const configDir = configuredCoreConfigDir();
-  const ports = new Set<number>();
-  try {
-    for (const name of fs.readdirSync(configDir)) {
-      const match = /^server-info-(\d+)\.json$/.exec(name);
-      if (match) ports.add(Number(match[1]));
-    }
-  } catch {}
+function validPort(port: number): boolean {
+  return Number.isInteger(port) && port > 0 && port <= 65535;
+}
+
+function rememberStartupPort(configDir: string, port: number): void {
+  // Older Cores can reuse a shared token without publishing a per-port record.
+  fs.writeFileSync(path.join(configDir, "native-core-startup.port"), `${port}\n`, { mode: 0o600 });
+}
+
+function knownCorePorts(configDir: string, desired: number): number[] {
+  const ports = new Set([desired]);
+  const names = fs.readdirSync(configDir);
+  for (const name of names) {
+    const port = Number(/^server-info-(\d+)\.json$/.exec(name)?.[1]);
+    if (validPort(port)) ports.add(port);
+  }
+  if (names.includes("native-core-startup.port")) {
+    const port = Number(fs.readFileSync(path.join(configDir, "native-core-startup.port"), "utf8"));
+    if (!validPort(port)) throw new Error("Native Core startup port record is invalid; verify the owner before retrying.");
+    ports.add(port);
+  }
   try {
     const shared = JSON.parse(fs.readFileSync(path.join(configDir, "server-info.json"), "utf8"));
     const port = Number(shared?.port);
-    if (Number.isInteger(port) && port > 0) ports.add(port);
-  } catch {}
-  const ordered = [...ports].sort((a, b) => {
-    if (a === 7888) return -1;
-    if (b === 7888) return 1;
-    return a - b;
+    if (validPort(port)) ports.add(port);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  return [...ports];
+}
+
+function portIsConfirmedFree(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = createConnection({ host: "127.0.0.1", port });
+    const finish = (free: boolean) => { socket.destroy(); resolve(free); };
+    socket.setTimeout(500);
+    socket.once("connect", () => finish(false));
+    socket.once("timeout", () => finish(false));
+    socket.once("error", (error: NodeJS.ErrnoException) => finish(error.code === "ECONNREFUSED"));
   });
-  for (const port of ordered) {
-    if (!(await probeCorePing(port, 350))) continue;
-    const token = readCoreTokenForPort(configDir, port);
-    if (await probeCoreAuth(port, token)) return port;
+}
+
+async function withCoreStartupLock<T>(configDir: string, action: () => Promise<T>): Promise<T> {
+  fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  const lock = path.join(configDir, "native-core-startup.lock");
+  const deadline = Date.now() + 35_000;
+  for (;;) {
+    try {
+      fs.mkdirSync(lock, { mode: 0o700 });
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (Date.now() >= deadline) throw new Error("Native Core startup lock is still held; verify the owner before retrying.");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+  try {
+    return await action();
+  } finally {
+    fs.rmdirSync(lock);
+  }
+}
+
+async function selectExistingCore(configDir: string, desired: number, explicit: boolean): Promise<number | null> {
+  const states = await Promise.all(knownCorePorts(configDir, desired).map(async (port) => {
+    if (await portIsConfirmedFree(port)) return { port, state: "free" };
+    const token = readCoreTokenForPort(configDir, port, port === desired);
+    const verified = token && await probeCorePing(port) && await probeCoreAuth(port, token);
+    return { port, state: verified ? "verified" : "unverified" };
+  }));
+  const verified = states.filter(({ state }) => state === "verified");
+  if (verified.length > 1) throw new Error(`Multiple native Cores authenticate for this profile (${verified.map(({ port }) => port).join(", ")}); verify ownership before selecting a target.`);
+  if (verified.length === 1) {
+    if (explicit && verified[0].port !== desired) throw new Error(`Native Core is already running on port ${verified[0].port}; refusing to start or switch to port ${desired}.`);
+    return verified[0].port;
+  }
+  const blocked = states.filter(({ state }) => state === "unverified");
+  if (blocked.length) {
+    throw new Error(`Native Core listener ownership is unverified on port(s) ${blocked.map(({ port }) => port).join(", ")}; refusing to start another Core.`);
   }
   return null;
 }
 
-async function findFreeCorePort(startPort: number): Promise<number> {
-  for (let port = startPort; port < startPort + 50; port++) {
-    if (!(await probeCorePing(port, 200))) return port;
-  }
-  throw new Error(`No free loopback port found near ${startPort} for a profile-owned Core`);
+/**
+ * Ports in this profile that answer an authenticated Core probe. Used by the
+ * boot path (tray, logon task, T-Line) to refuse a second Core on another port.
+ */
+export async function findAuthenticatedProfileCores(
+  configDir: string, preferredPort = 7888,
+): Promise<number[]> {
+  const ports = knownCorePorts(configDir, preferredPort);
+  const verified = await Promise.all(ports.map(async (port) => {
+    if (await portIsConfirmedFree(port)) return null;
+    const token = readCoreTokenForPort(configDir, port, port === preferredPort);
+    if (!token || !(await probeCorePing(port))) return null;
+    return (await probeCoreAuth(port, token)) ? port : null;
+  }));
+  return verified.filter((port): port is number => port !== null).sort((a, b) => a - b);
 }
 
-/**
- * Resolve the native Core endpoint for the active profile and make sure one
- * is running: reuse an existing Core that accepts this profile's token, start
- * one on the preferred port when free, or (when another profile/leftover Core
- * occupies the default port) reuse/start a profile-owned Core on the next free
- * loopback port. Never disturbs an unauthenticated existing listener.
- */
-export async function ensureNativeCoreForProfile(preferredPort = 7888): Promise<number> {
-  const explicitEnv = process.env.SUPERAGENT_CORE_PORT?.trim();
-  const desired = Number(explicitEnv || preferredPort) || preferredPort;
+/** Explicit boot returns only a child started and owned by this launcher. */
+export async function startNativeCoreServer(
+  port: number, clientMode = "tline", opts: StartNativeCoreOptions = {},
+): Promise<ChildProcess | null> {
+  if (!validPort(port)) throw new Error(`Invalid native Core port: ${port}`);
   const configDir = configuredCoreConfigDir();
-  if (await probeCorePing(desired)) {
-    const token = readCoreTokenForPort(configDir, desired);
-    if (await probeCoreAuth(desired, token)) return desired;
-    if (explicitEnv) {
-      throw new Error(
-        `Core on port ${desired} rejected this profile's auth token. Use a free SUPERAGENT_CORE_PORT or the matching SUPERAGENT_CONFIG_DIR.`,
-      );
+  // The CLI has already completed the supervisor IPC handshake on this path.
+  // Private worker generations are not additional public Core owners.
+  if (opts.supervisedWorker) {
+    const publicPort = Number(process.env.SUPERAGENT_CORE_PUBLIC_PORT);
+    if (process.env.SUPERAGENT_CORE_WORKER !== "1" || !process.connected ||
+        !validPort(publicPort) || publicPort === port) {
+      throw new Error("Invalid native Core supervisor worker launch.");
     }
-  } else {
-    const child = await startNativeCoreServer(desired, "tline", { silent: true, detached: true });
+    return spawnNativeCoreServer(configDir, port, clientMode, opts, true);
+  }
+  return withCoreStartupLock(configDir, async () => {
+    const existing = await selectExistingCore(configDir, port, true);
+    if (existing !== null) throw new Error(`Native Core is already running on port ${existing}.`);
+    return spawnNativeCoreServer(configDir, port, clientMode, opts);
+  });
+}
+
+/** Reuse a profile-authenticated Core, or start only on the requested free port. */
+export async function ensureNativeCoreForProfile(preferredPort = 7888): Promise<number> {
+  const explicit = process.env.SUPERAGENT_CORE_PORT?.trim();
+  const desired = explicit ? Number(explicit) : preferredPort;
+  if (!validPort(desired)) throw new Error(`Invalid native Core port: ${desired}`);
+  const configDir = configuredCoreConfigDir();
+  return withCoreStartupLock(configDir, async () => {
+    const existing = await selectExistingCore(configDir, desired, Boolean(explicit));
+    if (existing !== null) return existing;
+    const child = await spawnNativeCoreServer(configDir, desired, "tline", { silent: true, detached: true });
     if (!child) throw new Error(`Native Core failed to become ready on port ${desired}`);
     return desired;
-  }
-  const own = await findOwnRunningNativeCore();
-  if (own !== null) return own;
-  const fallbackPort = await findFreeCorePort(desired === 7888 ? 7889 : desired + 1);
-  const child = await startNativeCoreServer(fallbackPort, "tline", { silent: true, detached: true });
-  if (!child) throw new Error(`Native Core failed to become ready on port ${fallbackPort}`);
-  return fallbackPort;
+  });
 }
 
 /**

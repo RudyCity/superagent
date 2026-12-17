@@ -2578,26 +2578,9 @@ fn find_superagent_executable() -> Result<(PathBuf, Vec<String>), String> {
             return Ok((p, vec![]));
         }
     }
-    // Native Rune+Rust Core (production flip): explicit env wins, then a
-    // sibling superagent-core binary next to this tray executable (the
-    // install script stages it in ~/.superagent-r/bin). Absence keeps
-    // every legacy TS resolution path below unchanged.
-    if let Some(explicit) = std::env::var_os("SUPERAGENT_CORE_BIN") {
-        let p = PathBuf::from(explicit);
-        if p.exists() {
-            return Ok((p, vec![]));
-        }
-    }
-    if let Ok(current_exe) = std::env::current_exe() {
-        if let Some(exe_dir) = current_exe.parent() {
-            for name in ["superagent-core.exe", "superagent-core"] {
-                let candidate = exe_dir.join(name);
-                if candidate.exists() {
-                    return Ok((candidate, vec![]));
-                }
-            }
-        }
-    }
+    // Core boot must go through dist/cli.js so the launch-time owner guard
+    // (one authenticated Core per profile, no fallback port) is applied.
+    // Spawning superagent-core.exe here would skip that decision.
     // Check adjacent binary (bundled installer placing superagent alongside superagent-tray)
     if let Ok(current_exe) = std::env::current_exe() {
         if let Some(exe_dir) = current_exe.parent() {

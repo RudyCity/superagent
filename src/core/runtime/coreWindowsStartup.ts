@@ -55,7 +55,7 @@ export function createCoreWindowsStartupPlan(options: {
     "$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument " + psString(taskArgs),
     "$account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name",
     "$trigger = New-ScheduledTaskTrigger -AtLogOn -User $account",
-    "$settings = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Seconds 0)",
+    "$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Seconds 0)",
     "$principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive -RunLevel Limited",
     "Register-ScheduledTask -TaskName " + psString(taskName) +
       " -Action $action -Trigger $trigger -Settings $settings -Principal $principal" +

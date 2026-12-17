@@ -20,7 +20,7 @@ for (const manifest of [
   path.join(root, "apps", "superagent-core", "Cargo.toml"),
 ]) {
   const built = spawnSync(cargoExe, ["build", "--release", "--manifest-path", manifest], {
-    cwd: root, stdio: "inherit", timeout: 1_800_000, windowsHide: false,
+    cwd: path.dirname(manifest), stdio: "inherit", timeout: 1_800_000, windowsHide: false,
   });
   if (built.error || built.status !== 0) {
     console.error("Native binary prebuild failed:", built.error ?? `exit ${built.status}`);

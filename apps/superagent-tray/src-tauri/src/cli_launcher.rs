@@ -144,63 +144,35 @@ fn find_runner_binary() -> Option<PathBuf> {
     None
 }
 
-fn find_native_core() -> Option<PathBuf> {
-    // Native Rune+Rs Core (rewrite cutover): explicit env wins, then a
-    // sibling binary next to this launcher. Absence keeps the TS path.
-    if let Some(explicit) = std::env::var_os("SUPERAGENT_CORE_BIN") {
-        let p = PathBuf::from(explicit);
-        if p.exists() {
-            return Some(p);
-        }
-    }
-    if let Ok(current_exe) = std::env::current_exe() {
-        if let Some(exe_dir) = current_exe.parent() {
-            for name in ["superagent-core.exe", "superagent-core"] {
-                let candidate = exe_dir.join(name);
-                if candidate.exists() {
-                    return Some(candidate);
-                }
-            }
-        }
-    }
-    None
-}
-
 fn main() {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
 
-    let mut cmd = if let Some(native) = find_native_core() {
-        let mut cmd = Command::new(&native);
-        for arg in &args {
-            cmd.arg(arg);
+    // The CLI owns Core lifecycle decisions (owner verification, startup guard).
+    // Executing superagent-core.exe here would bypass them and turn a --version
+    // or prompt invocation into an unguarded Core boot.
+    let cli_path = match find_cli_script() {
+        Some(p) => p,
+        None => {
+            eprintln!("Error: Could not locate SuperAgent Core distribution (dist/cli.js).");
+            eprintln!("Please ensure SuperAgent is installed properly or set SUPERAGENT_CLI_PATH.");
+            std::process::exit(1);
         }
-        cmd
-    } else {
-        let cli_path = match find_cli_script() {
-            Some(p) => p,
-            None => {
-                eprintln!("Error: Could not locate SuperAgent Core distribution (dist/cli.js).");
-                eprintln!("Please ensure SuperAgent is installed properly or set SUPERAGENT_CLI_PATH.");
-                std::process::exit(1);
-            }
-        };
-
-        let runner = match find_runner_binary() {
-            Some(r) => r,
-            None => {
-                eprintln!("Error: Could not locate a JavaScript runtime (Bun or Node.js).");
-                eprintln!("Please install Bun (https://bun.sh) or ensure bun is on your PATH.");
-                std::process::exit(1);
-            }
-        };
-
-        let mut cmd = Command::new(&runner);
-        cmd.arg(&cli_path);
-        for arg in &args {
-            cmd.arg(arg);
-        }
-        cmd
     };
+
+    let runner = match find_runner_binary() {
+        Some(r) => r,
+        None => {
+            eprintln!("Error: Could not locate a JavaScript runtime (Bun or Node.js).");
+            eprintln!("Please install Bun (https://bun.sh) or ensure bun is on your PATH.");
+            std::process::exit(1);
+        }
+    };
+
+    let mut cmd = Command::new(&runner);
+    cmd.arg(&cli_path);
+    for arg in &args {
+        cmd.arg(arg);
+    }
 
     cmd.stdin(Stdio::inherit())
        .stdout(Stdio::inherit())

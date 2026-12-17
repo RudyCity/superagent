@@ -182,9 +182,7 @@ export async function runCli() {
     .then(({ startDelegateBridgeForAgentHost }) => startDelegateBridgeForAgentHost())
     .catch((error) => console.warn("[Delegate] CLI bridge bootstrap failed:", error));
 
-  // Start or reuse a native Rust Core owned by this profile. When the default
-  // port is held by another profile/leftover Core that rejects our token, this
-  // selects the next free loopback port instead of touching the existing owner.
+  // Reuse this profile's verified Rust Core; never spawn on a fallback port.
   try {
     const preferredPort = Number(process.env.SUPERAGENT_CORE_PORT || 7888) || 7888;
     const { ensureNativeCoreForProfile } = await import("./core/runtime/nativeCoreSpawn.js");

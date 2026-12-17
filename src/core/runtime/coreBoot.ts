@@ -12,6 +12,7 @@ import { coreGuardianFile, runCoreGuardian } from "./coreGuardian.js";
 import { auditCoreColdStart } from "./coreColdStartAudit.js";
 import { archiveVerifiedColdRuntimeState } from "./coreColdReset.js";
 import { autoResolveNeverStartedTurns } from "./coreTurnReview.js";
+import { findAuthenticatedProfileCores } from "./nativeCoreSpawn.js";
 import { serverRuntimeLog } from "../utils/runtimeLog.js";
 
 export type CoreBootDecision = "already_running" | "fresh_guard" | "recover_survivors" | "cold_reset" | "refuse";
@@ -40,6 +41,15 @@ export async function runCoreBoot(options: {
     const state = await requestCoreSupervisor("status", port, 1600);
     running = state.publicPort === port && state.supervisorPid > 0 && state.active.pid > 0;
   } catch {}
+  // A registered Core on another port already serves this profile. Starting a
+  // fresh one here would create a second runtime for the same data profile.
+  const authenticated = await findAuthenticatedProfileCores(getRootConfigDir(), port);
+  if (!running && authenticated.length > 0) {
+    throw new Error(
+      `Core is already running for this profile on port ${authenticated.join(", ")}; ` +
+      `refusing to start a second Core on port ${port}. Operate the existing Core or set SUPERAGENT_CORE_PORT explicitly.`,
+    );
+  }
   const home = getRootConfigDir();
   const cpFile = coreCheckpointPath(port);
   const checkpointPresent = fs.existsSync(cpFile);

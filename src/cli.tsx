@@ -664,13 +664,14 @@ if (serverIndex !== -1) {
   }
 
   const hasTunnel = process.argv.includes("--tunnel") || process.argv.includes("-t");
-  if (process.env.SUPERAGENT_CORE_WORKER === "1") {
+  const supervisedWorker = process.env.SUPERAGENT_CORE_WORKER === "1";
+  if (supervisedWorker) {
     const { bootstrapCoreWorkerDelegateForwardingVerifier } =
       await import("./core/runtime/delegateForwardingLifecycle.js");
     await bootstrapCoreWorkerDelegateForwardingVerifier();
   }
   const { startNativeCoreServer } = await import("./core/runtime/nativeCoreSpawn.js");
-  const serverInstance = await startNativeCoreServer(port, clientMode);
+  const serverInstance = await startNativeCoreServer(port, clientMode, { supervisedWorker });
 
   if (hasTunnel && serverInstance) {
     try {

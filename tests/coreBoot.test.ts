@@ -32,6 +32,7 @@ describe("Windows startup task planning is safe and opt-in",()=>{
     const plan=createCoreWindowsStartupPlan(opts);
     expect(plan.taskName).toBe("SuperAgent-Core-Boot-7888");
     expect(plan.registerCommand).toContain("New-ScheduledTaskTrigger -AtLogOn");
+    expect(plan.registerCommand).toContain("-MultipleInstances IgnoreNew");
     expect(plan.registerCommand).toContain("-RunLevel Limited");
     expect(plan.registerCommand).not.toContain("-Force");
     expect(plan.launcherContent).toContain("core boot --port 7888 --client-mode tline");

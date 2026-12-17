@@ -71,3 +71,23 @@ or uncertain external effects remain.
 automatically move the active primary port, restart the installed desktop,
 reroute external clients, delete unknown test profiles, or authorize
 stopping any active legacy owner.
+
+## Native launcher duplicate prevention
+
+Standalone native Core launchers serialize startup within the profile directory.
+Interactive startup reuses the sole endpoint that accepts the profile's token,
+including an existing alternate port. An explicitly configured port is never
+silently changed. If no endpoint authenticates and a known port is occupied,
+startup stops instead of opening a fallback port. No existing process is stopped.
+
+If a launcher crashes while holding `native-core-startup.lock`, verify that no
+launcher is still starting and verify existing Core ownership before removing
+the empty lock directory manually. The Windows logon task plan also sets
+`MultipleInstances = IgnoreNew`; this setting does not register the task or
+waive the production release gates.
+
+The Tray and the T-Line backend start the Core through `dist/cli.js`
+(`core boot` / `--server`), never by executing `superagent-core.exe` directly,
+so this guard applies to them. `core boot` also refuses when another port in
+the same profile already answers an authenticated Core probe, which keeps a
+logon task, Tray action or CLI launch from creating a second runtime.
