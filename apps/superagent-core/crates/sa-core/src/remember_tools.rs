@@ -708,6 +708,13 @@ pub(crate) fn execute_remember_tool(
             return response;
         }
     }
+    if name == "remember_reflect" {
+        if let Some(response) =
+            crate::remember_auto::remember_consolidate::try_llm_reflect(req, &object)
+        {
+            return response;
+        }
+    }
     match mcp_call(name, Value::Object(object)) {
         Ok(text) => (text, false),
         Err(error) => (format!("Error: {error}"), true),
@@ -1070,7 +1077,7 @@ pub(crate) fn remember_tool_schemas() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "remember_reflect",
-                "description": "Maintenance pass: consolidate related memories, then hard-delete superseded entries older than the prune window.",
+                "description": "Maintenance pass: consolidate related memories, then hard-delete superseded entries older than the prune window. When the active model preset enables rememberLLMConsolidation (default true) and dry_run is false, the Core distils clusters with the active Superagent LLM first and runs remember only for pruning; dry_run keeps remember's extractive preview.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1100,6 +1107,7 @@ mod tests {
             provider_model: String::new(),
             provider_type: String::new(),
             provider_error: String::new(),
+            provider_headers: Vec::new(),
             system_prompt: String::new(),
             model_limit: 0,
             working_limit: 0,

@@ -124,8 +124,13 @@ variables to a sidecar would require an explicit design decision.
 - Live verification: 6/6 `remember_consolidate` tests passed in an isolated worktree, including
   a local mock OpenAI-compatible LLM that returned cluster JSON, real `remember.exe`
   add/supersede verification, and a disabled-preset fallback check with zero extra LLM calls.
-- `remember_reflect` remains the extractive maintenance/pruning pass; LLM distillation is
-  currently specific to the `remember_consolidate` tool path.
+- **`remember_reflect` (follow-up)**: with the switch on and `dry_run` false, the Core runs the
+  same LLM clustering/distillation, then invokes remember's maintenance pass with an extractive
+  cosine threshold of `1.0` so it only prunes superseded entries and cannot rewrite the same
+  entries with lower-quality extractive facts. `dry_run` intentionally keeps remember's
+  extractive preview so a preview never costs an LLM call. Live probe: one model call,
+  `engine: "llm"`, consolidation applied, `pruned_count` reported, `dry_run` and disabled-preset
+  paths both bypass the provider (7/7 tests in the isolated worktree).
 
 ## Reproducibility notes
 

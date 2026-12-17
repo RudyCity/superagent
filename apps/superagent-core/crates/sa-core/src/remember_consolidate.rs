@@ -377,10 +377,12 @@ fn apply_clusters(
     (results, errors)
 }
 
-pub(crate) fn try_llm_consolidate(
-    req: &TurnRequest,
-    args: &Map<String, Value>,
-) -> Option<(String, bool)> {
+struct LlmConsolidation {
+    results: Vec<Value>,
+    errors: Vec<Value>,
+}
+
+fn llm_consolidate(req: &TurnRequest, args: &Map<String, Value>) -> Option<LlmConsolidation> {
     if !llm_consolidation_enabled() {
         return None;
     }
@@ -435,6 +437,15 @@ pub(crate) fn try_llm_consolidate(
         return None;
     }
     let (results, errors) = apply_clusters(req, &tenant, &valid, threshold);
+    Some(LlmConsolidation { results, errors })
+}
+
+pub(crate) fn try_llm_consolidate(
+    req: &TurnRequest,
+    args: &Map<String, Value>,
+) -> Option<(String, bool)> {
+    let outcome = llm_consolidate(req, args)?;
+    let LlmConsolidation { results, errors } = outcome;
     if results.is_empty() && !errors.is_empty() {
         return Some((
             json!({
@@ -452,6 +463,61 @@ pub(crate) fn try_llm_consolidate(
             "engine": "llm",
             "model": req.provider_model,
             "errors": errors
+        })
+        .to_string(),
+        false,
+    ))
+}
+
+/// `remember_reflect` with LLM distillation: consolidate clusters through the
+/// active Superagent model, then run remember's maintenance pass for pruning
+/// only. The extractive pass is disabled by forcing a cosine threshold of 1.0
+/// so a second, lower-quality consolidation cannot rewrite the same entries.
+pub(crate) fn try_llm_reflect(
+    req: &TurnRequest,
+    args: &Map<String, Value>,
+) -> Option<(String, bool)> {
+    if args
+        .get("dry_run")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    let outcome = llm_consolidate(req, args)?;
+    let LlmConsolidation { results, errors } = outcome;
+    let mut reflect_args = Map::new();
+    reflect_args.insert("threshold".to_string(), json!(1.0));
+    if let Some(tenant) = args.get("tenant") {
+        reflect_args.insert("tenant".to_string(), tenant.clone());
+    }
+    if let Some(prune) = args.get("prune_after_days") {
+        reflect_args.insert("prune_after_days".to_string(), prune.clone());
+    }
+    let maintenance = match mcp_call("remember_reflect", Value::Object(reflect_args)) {
+        Ok(text) => serde_json::from_str::<Value>(&text).unwrap_or(Value::Null),
+        Err(error) => {
+            return Some((
+                json!({
+                    "engine": "llm",
+                    "consolidated": results,
+                    "errors": errors,
+                    "maintenance": Value::Null,
+                    "maintenance_error": error
+                })
+                .to_string(),
+                true,
+            ));
+        }
+    };
+    Some((
+        json!({
+            "consolidated": results,
+            "engine": "llm",
+            "model": req.provider_model,
+            "errors": errors,
+            "pruned_count": maintenance.get("pruned_count").cloned().unwrap_or(json!(0)),
+            "prunable_later": maintenance.get("prunable_later").cloned().unwrap_or(Value::Null)
         })
         .to_string(),
         false,
@@ -730,6 +796,7 @@ mod tests {
                 provider_model: "mock-model".to_string(),
                 provider_type: "openai".to_string(),
                 provider_error: String::new(),
+                provider_headers: Vec::new(),
                 system_prompt: String::new(),
                 model_limit: 200_000,
                 working_limit: 100_000,
@@ -827,6 +894,242 @@ mod tests {
 
         stop.store(true, Ordering::SeqCst);
         let _ = mock_thread.join();
+        crate::remember_tools::shutdown_remember_runtime();
+        let _ = std::fs::remove_dir_all(&root);
+        if let Err(payload) = outcome {
+            std::panic::resume_unwind(payload);
+        }
+    }
+
+    struct MockLlm {
+        addr: std::net::SocketAddr,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Drop for MockLlm {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    fn start_mock_llm(content: &str) -> MockLlm {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let response = json!({
+            "id": "mock",
+            "object": "chat.completion",
+            "choices": [{
+                "index": 0,
+                "finish_reason": "stop",
+                "message": {"role": "assistant", "content": content}
+            }],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20}
+        })
+        .to_string();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock LLM");
+        let addr = listener.local_addr().expect("mock LLM address");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        let stop = Arc::new(AtomicBool::new(false));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let stop_thread = stop.clone();
+        let calls_thread = calls.clone();
+        let handle = std::thread::spawn(move || {
+            while !stop_thread.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                        let mut buffer = [0u8; 8192];
+                        let _ = stream.read(&mut buffer);
+                        calls_thread.fetch_add(1, Ordering::SeqCst);
+                        let payload = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            response.len(),
+                            response
+                        );
+                        let _ = stream.write_all(payload.as_bytes());
+                        let _ = stream.flush();
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        MockLlm {
+            addr,
+            stop,
+            calls,
+            handle: Some(handle),
+        }
+    }
+
+    #[test]
+    #[ignore = "live probe; requires SUPERAGENT_REMEMBER_LIVE_TEST=1 and REMEMBER_BIN"]
+    fn live_llm_reflect_consolidates_then_prunes_and_skips_dry_run() {
+        use crate::host::{configure, CoreConfig};
+        use crate::remember_tools::{remember_add_entry, remember_project_id};
+        use std::sync::atomic::Ordering;
+
+        if std::env::var("SUPERAGENT_REMEMBER_LIVE_TEST")
+            .ok()
+            .as_deref()
+            != Some("1")
+            || std::env::var("REMEMBER_BIN").is_err()
+        {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("sa-remember-reflect-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let workspace = root.join("workspace");
+        let config_dir = root.join("config");
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        std::fs::create_dir_all(&config_dir).expect("config dir");
+        configure(
+            CoreConfig {
+                config_dir: config_dir.to_string_lossy().to_string(),
+                db_path: root.join("history.db").to_string_lossy().to_string(),
+                port: 0,
+                version: "test".to_string(),
+                default_client_mode: "tline".to_string(),
+                supervised: false,
+            },
+            vec![],
+        );
+        let workspace_text = workspace.to_string_lossy().replace('\\', "/");
+        let config_path = config_dir.join("model-config.json");
+        let write_config = |enabled: bool| {
+            std::fs::write(
+                &config_path,
+                serde_json::to_string(&json!({
+                    "providers": [],
+                    "presets": {"single": [{
+                        "id": "test-preset",
+                        "name": "Test Preset",
+                        "description": "LLM reflect live test",
+                        "rememberLLMConsolidation": enabled,
+                        "models": {
+                            "superagent": {"providerProfileId": "", "model": "mock-model"},
+                            "subagentDefault": {"providerProfileId": "", "model": "mock-model"},
+                            "subagentDetails": {}
+                        }
+                    }]},
+                    "activePresetId": {"single": "test-preset"}
+                }))
+                .expect("serialize config"),
+            )
+            .expect("write config");
+        };
+
+        let mock = start_mock_llm(
+            &json!({
+                "clusters": [{
+                    "source_ids": ["reflect-1", "reflect-2"],
+                    "fact": "The billing service stores durable records in PostgreSQL."
+                }]
+            })
+            .to_string(),
+        );
+
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            write_config(true);
+            for (id, content) in [
+                (
+                    "reflect-1",
+                    "Session 1: Alice migrated the billing service to PostgreSQL.",
+                ),
+                (
+                    "reflect-2",
+                    "Session 2: Alice confirmed billing records live in PostgreSQL.",
+                ),
+            ] {
+                remember_add_entry(
+                    &workspace_text,
+                    id,
+                    content,
+                    "episodic",
+                    &["session:s9"],
+                    json!({}),
+                    Some("test"),
+                    Some(0.5),
+                )
+                .expect("add episodic");
+            }
+            let req = TurnRequest {
+                session_id: "llm-reflect-test".to_string(),
+                workspace: workspace_text.clone(),
+                client_mode: "tline".to_string(),
+                agent_profile: String::new(),
+                provider_base_url: format!("http://{}/v1", mock.addr),
+                provider_api_key: "test-key".to_string(),
+                provider_model: "mock-model".to_string(),
+                provider_type: "openai".to_string(),
+                provider_error: String::new(),
+                provider_headers: Vec::new(),
+                system_prompt: String::new(),
+                model_limit: 200_000,
+                working_limit: 100_000,
+                subagent: None,
+            };
+            let tenant = remember_project_id(&workspace_text);
+            let (text, is_error) = try_llm_reflect(
+                &req,
+                &json!({"threshold": 0.5, "tenant": tenant})
+                    .as_object()
+                    .cloned()
+                    .expect("object args"),
+            )
+            .expect("reflect handled by the LLM path");
+            assert!(!is_error, "LLM reflect failed: {text}");
+            let value: Value = serde_json::from_str(&text).expect("reflect JSON");
+            assert_eq!(value.get("engine").and_then(Value::as_str), Some("llm"));
+            assert_eq!(mock.calls.load(Ordering::SeqCst), 1);
+            let results = value
+                .get("consolidated")
+                .and_then(Value::as_array)
+                .expect("consolidated array");
+            assert_eq!(results.len(), 1);
+            assert!(value.get("pruned_count").is_some());
+
+            // dry_run must stay extractive and never touch the provider.
+            let dry = try_llm_reflect(
+                &req,
+                &json!({"tenant": tenant, "dry_run": true})
+                    .as_object()
+                    .cloned()
+                    .expect("object args"),
+            );
+            assert!(
+                dry.is_none(),
+                "dry_run must fall back to extractive reflect"
+            );
+            assert_eq!(mock.calls.load(Ordering::SeqCst), 1);
+
+            // A preset that disables LLM consolidation must not call the model.
+            write_config(false);
+            let disabled = try_llm_reflect(
+                &req,
+                &json!({"tenant": tenant})
+                    .as_object()
+                    .cloned()
+                    .expect("object args"),
+            );
+            assert!(disabled.is_none());
+            assert_eq!(mock.calls.load(Ordering::SeqCst), 1);
+        }));
+
+        drop(mock);
         crate::remember_tools::shutdown_remember_runtime();
         let _ = std::fs::remove_dir_all(&root);
         if let Err(payload) = outcome {
