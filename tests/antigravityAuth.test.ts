@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 
 // Isolate session/cache files from the developer's real config dir:
 // saveFreshSession() below must never touch ~/.superagent-r.
@@ -29,6 +31,7 @@ import {
   getLastAntigravityThinking,
   getValidAntigravityAccessToken,
   loadAntigravitySession,
+  loginWithAntigravity,
   refreshAntigravitySession,
   resolveAntigravityConversationKey,
   resolveAntigravityProject,
@@ -782,5 +785,142 @@ describe("Antigravity tool schema normalization", () => {
     const wrapped = JSON.parse(seenBody);
     expect(wrapped.request.tools).toHaveLength(2);
     expect(wrapped.request.tools[1]).toEqual({ googleSearch: {} });
+  });
+});
+
+describe("Antigravity browser login callback listener", () => {
+  /** Binds a real HTTP server so the fixed callback port is genuinely occupied. */
+  function occupyPort(port: number): Promise<{ server: Server; port: number }> {
+    return new Promise((resolve, reject) => {
+      const server = createServer((_req, res) => res.end("occupied by another app"));
+      server.once("error", reject);
+      server.listen(port, "127.0.0.1", () => {
+        resolve({ server, port: (server.address() as AddressInfo).port });
+      });
+    });
+  }
+
+  async function closeServer(server: Server): Promise<void> {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  async function freePort(): Promise<number> {
+    const { server, port } = await occupyPort(0);
+    await closeServer(server);
+    return port;
+  }
+
+  async function waitFor(predicate: () => boolean, timeoutMs = 6000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (predicate()) return;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error("timed out waiting for the login callback listener");
+  }
+
+  /** Token + userinfo + project stubs: no network, deterministic session. */
+  const stubFetch = (async (input: any) => {
+    const url = String(input);
+    if (url.includes("oauth2.googleapis.com/token")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ access_token: "ag-token", refresh_token: "ag-rt", expires_in: 3600 }),
+      };
+    }
+    if (url.includes("userinfo")) {
+      return { ok: true, status: 200, json: async () => ({ email: "user@example.com" }) };
+    }
+    // Project discovery is best-effort; a failure falls back to the default id.
+    return { ok: false, status: 500, json: async () => ({}) };
+  }) as any;
+
+  it("waits out a port that is still closing and completes the browser callback", async () => {
+    const blocker = await occupyPort(0);
+    let authorize: URL | undefined;
+    const loginPromise = loginWithAntigravity({
+      port: blocker.port,
+      timeoutMs: 8000,
+      openBrowser: () => {},
+      onAuthorizeUrl: (url) => {
+        authorize = url;
+      },
+      fetchFn: stubFetch,
+    });
+    // The first bind attempt loses to the blocker; release it inside the retry window.
+    setTimeout(() => void blocker.server.close(), 150);
+
+    await waitFor(() => Boolean(authorize));
+    const state = authorize!.searchParams.get("state")!;
+    const res = await fetch(
+      `http://127.0.0.1:${blocker.port}/oauth-callback?code=auth-code&state=${state}`
+    );
+    expect(res.status).toBe(200);
+
+    const session = await loginPromise;
+    expect(session.accessToken).toBe("ag-token");
+    expect(session.projectId).toBe(ANTIGRAVITY_DEFAULT_PROJECT_ID);
+  });
+
+  it("names the occupying application when the port is taken for good", async () => {
+    const blocker = await occupyPort(0);
+    try {
+      let authorize: URL | undefined;
+      const error = await loginWithAntigravity({
+        port: blocker.port,
+        timeoutMs: 8000,
+        openBrowser: () => {},
+        onAuthorizeUrl: (url) => {
+          authorize = url;
+        },
+        fetchFn: stubFetch,
+      }).then(
+        () => null,
+        (err: Error) => err
+      );
+
+      expect(error).toBeInstanceOf(Error);
+      expect(error!.message).toContain(String(blocker.port));
+      expect(error!.message).toMatch(/another application that answers HTTP requests/);
+      expect(error!.message).toContain("accounts.google.com");
+      expect(authorize).toBeUndefined();
+    } finally {
+      await closeServer(blocker.server);
+    }
+  });
+
+  it("supersedes a pending login so a retry is not blocked by this process's own listener", async () => {
+    const port = await freePort();
+    let firstAuthorize: URL | undefined;
+    const first = loginWithAntigravity({
+      port,
+      timeoutMs: 8000,
+      openBrowser: () => {},
+      onAuthorizeUrl: (url) => {
+        firstAuthorize = url;
+      },
+      fetchFn: stubFetch,
+    });
+    await waitFor(() => Boolean(firstAuthorize));
+
+    let secondAuthorize: URL | undefined;
+    const second = loginWithAntigravity({
+      port,
+      timeoutMs: 8000,
+      openBrowser: () => {},
+      onAuthorizeUrl: (url) => {
+        secondAuthorize = url;
+      },
+      fetchFn: stubFetch,
+    });
+
+    await expect(first).rejects.toThrow(/newer login attempt/);
+    await waitFor(() => Boolean(secondAuthorize));
+
+    const state = secondAuthorize!.searchParams.get("state")!;
+    const res = await fetch(`http://127.0.0.1:${port}/oauth-callback?code=auth-code&state=${state}`);
+    expect(res.status).toBe(200);
+    await expect(second).resolves.toMatchObject({ accessToken: "ag-token" });
   });
 });

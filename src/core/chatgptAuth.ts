@@ -8,11 +8,17 @@
  * `<configDir>/chatgpt-auth.json` and refreshed transparently at request
  * time (see {@link createChatGPTFetch}).
  */
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { getRootConfigDir } from "./config/paths.js";
+import {
+  cancelPendingLogin,
+  registerPendingLogin,
+  startLoginCallbackListener,
+  unregisterPendingLogin,
+} from "./loginCallbackListener.js";
 import { openSystemBrowser } from "./mcp/remoteMcpOAuthProvider.js";
 
 export const CHATGPT_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
@@ -276,29 +282,55 @@ export async function loginWithChatGPT(
   const state = generateState();
   const authorizeUrl = buildAuthorizeUrl({ codeChallenge: challenge, state, redirectUri });
 
+  // A waiting attempt must give up the port before this one tries to bind it.
+  cancelPendingLogin(port, new Error("ChatGPT login was cancelled by a newer login attempt."));
+
   return new Promise<ChatGPTSession>((resolve, reject) => {
     let settled = false;
+    let server: Server | null = null;
+    let stopListening: (() => void) | null = null;
+    let handle: { cancel: (reason: Error) => void } | null = null;
+
     const finish = (err: Error | null, session?: ChatGPTSession) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      server.close(() => {
+      stopListening?.();
+      if (handle) unregisterPendingLogin(port, handle.cancel);
+      const settle = () => {
         if (err) reject(err);
         else resolve(session!);
-      });
+      };
+      if (!server) {
+        settle();
+        return;
+      }
+      server.close(settle);
       // If keep-alive sockets delay close(), settle anyway after a grace period.
-      setTimeout(() => {
-        if (err) reject(err);
-        else resolve(session!);
-      }, 500).unref?.();
+      setTimeout(settle, 500).unref?.();
     };
+
+    handle = { cancel: (reason: Error) => finish(reason) };
+    registerPendingLogin(port, handle.cancel);
 
     const timer = setTimeout(() => {
       finish(new Error("ChatGPT login timed out waiting for the browser callback."));
     }, options.timeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS);
     timer.unref?.();
 
-    const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    const onListening = async () => {
+      try {
+        options.onAuthorizeUrl?.(authorizeUrl);
+      } catch {}
+      try {
+        if (options.openBrowser) await options.openBrowser(authorizeUrl);
+        else await openSystemBrowser(authorizeUrl);
+      } catch {
+        // Browser auto-open is best-effort; the URL was surfaced via onAuthorizeUrl.
+      }
+    };
+
+    server = createServer((req: IncomingMessage, res: ServerResponse) => {
       let url: URL;
       try {
         url = new URL(req.url || "/", `http://localhost:${port}`);
@@ -330,25 +362,14 @@ export async function loginWithChatGPT(
       );
     });
 
-    server.on("error", (err: Error) => {
-      finish(
-        new Error(
-          `Could not start the ChatGPT login callback server on port ${port}: ${err.message}. ` +
-            `Open this URL manually to sign in: ${authorizeUrl.toString()}`
-        )
-      );
-    });
-
-    server.listen(port, "127.0.0.1", async () => {
-      try {
-        options.onAuthorizeUrl?.(authorizeUrl);
-      } catch {}
-      try {
-        if (options.openBrowser) await options.openBrowser(authorizeUrl);
-        else await openSystemBrowser(authorizeUrl);
-      } catch {
-        // Browser auto-open is best-effort; the URL was surfaced via onAuthorizeUrl.
-      }
+    stopListening = startLoginCallbackListener({
+      server,
+      port,
+      redirectUri,
+      authorizeUrl,
+      loginLabel: "ChatGPT",
+      onListening,
+      onFailure: (error) => finish(error),
     });
   });
 }
