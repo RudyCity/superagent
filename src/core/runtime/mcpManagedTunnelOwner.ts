@@ -1093,60 +1093,6 @@ export async function configureManagedMcpTunnel(
   };
 }
 
-export interface McpAgentPromptApplyResult {
-  applied: Array<{ port: number; backendPid: number; sessionsClosed: number }>;
-  skipped: Array<{ port: number; code: string }>;
-}
-
-function promptApplyErrorCode(error: unknown): string {
-  const message = error instanceof Error ? error.message : "";
-  const match = /^MCP_[A-Z0-9_]+/.exec(message);
-  return match ? match[0] : "MCP_PROMPT_APPLY_FAILED";
-}
-
-/**
- * Reload every verified reloadable owner so the newly saved knowledge prompt is
- * advertised by the next initialize handshake. The configuration apply closes
- * existing sessions, so no client keeps talking under the previous prompt.
- * A busy or non-reloadable owner is reported, never force-restarted.
- */
-export async function applyMcpAgentPromptToRunningOwners(): Promise<McpAgentPromptApplyResult> {
-  const applied: McpAgentPromptApplyResult["applied"] = [];
-  const skipped: McpAgentPromptApplyResult["skipped"] = [];
-  for (const port of listManagedMcpTunnelOwnerPorts()) {
-    let lease: ManagedMcpTunnelLease | null;
-    try {
-      lease = readManagedMcpTunnelLease(port);
-    } catch {
-      skipped.push({ port, code: "MCP_PROMPT_OWNER_LEASE_UNREADABLE" });
-      continue;
-    }
-    if (!lease) continue;
-    try {
-      await verifyManagedOwnerIdentity(lease, { timeoutMs: 3000 });
-      const before = await probeManagedMcpTunnelOwner(lease);
-      if (!before || before.reloadable !== true ||
-          (before.toolMode !== "safe" && before.toolMode !== "dangerous") ||
-          (before.toolExposure !== "gateway" && before.toolExposure !== "full")) {
-        skipped.push({ port, code: "MCP_PROMPT_OWNER_NOT_RELOADABLE" });
-        continue;
-      }
-      const result = await configureManagedMcpTunnel(port, before.pid, {
-        toolMode: before.toolMode,
-        toolExposure: before.toolExposure,
-      });
-      applied.push({
-        port,
-        backendPid: result.backendPid,
-        sessionsClosed: result.sessionsClosed,
-      });
-    } catch (error) {
-      skipped.push({ port, code: promptApplyErrorCode(error) });
-    }
-  }
-  return { applied, skipped };
-}
-
 export async function reloadManagedMcpTunnelBackend(port: number): Promise<{
   success: true; port: number; publicUrl: string;
   backendPid: number; previousBackendPid: number | null;

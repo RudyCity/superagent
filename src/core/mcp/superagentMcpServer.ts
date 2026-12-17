@@ -42,9 +42,8 @@ import {
 } from "../permissions.js";
 import {
   registerResourcesAndPrompts,
-  composeMcpSessionInstructions,
+  getSuperagentMcpInstructions,
 } from "./resourcesAndPrompts.js";
-import { readMcpAgentPrompt } from "./mcpAgentPrompt.js";
 import {
   isRemoteWorkspaceTarget,
   resolveMcpChildWorkspacePath,
@@ -603,12 +602,11 @@ export function createSuperagentMcpServer(options: McpServerOptions = {}): Serve
     throw new Error("Safe-only MCP owner requires an explicit allowlist and must disable dangerous tools");
   }
   const version = getSuperAgentVersion();
-  // Explicit call-site instructions win. Otherwise the canonical protocol is
-  // extended with the operator's saved knowledge prompt so every MCP client
-  // receives it at the start of a session.
+  // Explicit call-site instructions win. Otherwise every MCP client receives
+  // the canonical protocol at the start of a session.
   const effectiveInstructions = options.instructions !== undefined
     ? options.instructions
-    : composeMcpSessionInstructions(readMcpAgentPrompt().prompt);
+    : getSuperagentMcpInstructions();
   // Same descriptor `/api/init` and the T-Line manifest advertise. It is
   // additive under MCP's `experimental` namespace, so no client is required to
   // read it and MCP stays a tools-only gateway (no chat surface here).

@@ -1,3 +1,10 @@
+## [1.30.11] - 2026-12-18
+### Removed: MCP agent knowledge prompt feature
+- **Tray Runtime > MCP**: deleted the "MCP agent knowledge prompt" card, its editor, template, preview/diff, history export and the per-owner session-prompt badge. The Tray no longer offers prompt authoring.
+- **Native and Core surface**: removed the `get_mcp_agent_prompt`, `set_mcp_agent_prompt` and `preview_mcp_agent_prompt` Tauri commands, the `mcp-agent-prompt.json` store (`mcpAgentPrompt.ts`), `applyMcpAgentPromptToRunningOwners` and `composeMcpSessionInstructions`. The MCP initialize handshake returns the canonical protocol only; an explicit `McpServerOptions.instructions` value still wins per call site.
+- **Tests and docs**: dropped the three prompt-specific test files, updated the Runtime UI test, and removed the Tray session-prompt contract from the wiki API page.
+- **No authorization change**: MCP OAuth scopes, Security Approval grants, project grants and host file rules are untouched. Existing `<config>/mcp-agent-prompt.json` files are left on disk and simply ignored.
+
 ## [1.30.10] - 2026-12-17
 ### Feat: remember auto-memory, LLM consolidation and preset control
 - **Prompt-cost controls**: auto-recall skips greetings/acknowledgements and prompts under 12 normalized characters, suppresses memories already visible in the last eight transcript messages, and caps the block at `rememberAutoRecallMaxEntries` (default 4, clamp 1-8) / `rememberAutoRecallMaxChars` (default 2400, clamp 200-4200) plus 12% of `promptContextBudget`; `/setting-remember-recall-limits` edits the caps. Consolidation candidates drop from 40 to 24. cl100k measurements: header 60 tokens, typical six-entry block 414 tokens (1,618 chars), 4,200-char theoretical cap about 1,050 tokens, and a 40 x 700-char consolidation prompt about 7,000 input tokens.
