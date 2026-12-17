@@ -14,6 +14,19 @@ import { getDefaultModel } from "../../core/slash-commands.js";
 import type { PresetMode } from "../../core/config.js";
 import { resolveProfileFromPicker, fetchModelsForProvider, getFallbackModels, resolveProviderTemplateChoice, MODEL_OVERRIDE_TEMPLATE_LABELS } from "../../core/loginWizardLogic.js";
 
+const REMEMBER_LLM_CONSOLIDATION_OPTIONS = [
+  "1. Enabled (use active Superagent model)",
+  "2. Disabled (extractive only)",
+  "< Back",
+];
+
+function rememberLLMConsolidationFromChoice(value: string): boolean | null {
+  const lower = value.trim().toLowerCase();
+  if (lower.startsWith("1") || lower === "on" || lower === "yes" || lower === "enabled" || lower === "true") return true;
+  if (lower.startsWith("2") || lower === "off" || lower === "no" || lower === "disabled" || lower === "false") return false;
+  return null;
+}
+
 interface ModelWizardContext {
   setActiveWizard: React.Dispatch<React.SetStateAction<any>>;
   setWizardOptions: React.Dispatch<React.SetStateAction<string[]>>;
@@ -46,7 +59,7 @@ export async function handlePresetStep(
     cleanFetchUrl: (url: string | undefined) => string;
   }
 ): Promise<boolean> {
-  const presetSteps = [4, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 35, 40, 41, 61, 62];
+  const presetSteps = [4, 20, 21, 22, 23, 24, 25, 26, 30, 31, 32, 33, 34, 35, 36, 40, 41, 61, 62];
   if (!presetSteps.includes(step)) {
     return false;
   }
@@ -181,19 +194,23 @@ export async function handlePresetStep(
     }
     setActiveWizard({
       type: "model",
-      step: 22,
-      data: { ...data, presetDescription: desc, presetModels: JSON.stringify({}) },
+      step: 26,
+      data: {
+        ...data,
+        presetDescription: desc,
+        presetModels: JSON.stringify({}),
+        presetRememberLLMConsolidation: "true",
+      },
     });
-    setWizardOptions(getPresetOptionsList({}));
+    setWizardOptions([...REMEMBER_LLM_CONSOLIDATION_OPTIONS]);
     setWizardSelectedIndex(0);
     setInput("");
-  } else if (step === 22 || step === 32) {
-    const models: Record<string, string> = data.presetModels ? JSON.parse(data.presetModels) : {};
-    if (value === "< Back") {
-      const nextStep = step === 22 ? 21 : 31;
+  } else if (step === 26 || step === 36) {
+    if (value.toLowerCase() === "< back" || value.toLowerCase() === "back") {
+      const backStep = step === 26 ? 21 : 31;
       setActiveWizard({
         type: "model",
-        step: nextStep,
+        step: backStep,
         data: { ...data },
       });
       setWizardOptions([]);
@@ -201,11 +218,51 @@ export async function handlePresetStep(
       setInput(data.presetDescription || "");
       return true;
     }
+    const enabled = rememberLLMConsolidationFromChoice(value);
+    if (enabled === null) {
+      addLine({
+        type: "error",
+        content: "Invalid choice. Select 1 (Enabled) or 2 (Disabled).",
+        timestamp: now,
+      });
+      return true;
+    }
+    const nextStep = step === 26 ? 22 : 32;
+    const models: Record<string, string> = data.presetModels ? JSON.parse(data.presetModels) : {};
+    setActiveWizard({
+      type: "model",
+      step: nextStep,
+      data: { ...data, presetRememberLLMConsolidation: enabled ? "true" : "false" },
+    });
+    setWizardOptions(getPresetOptionsList(models));
+    setWizardSelectedIndex(0);
+    setInput("");
+  } else if (step === 22 || step === 32) {
+    const models: Record<string, string> = data.presetModels ? JSON.parse(data.presetModels) : {};
+    if (value === "< Back") {
+      const nextStep = step === 22 ? 26 : 36;
+      setActiveWizard({
+        type: "model",
+        step: nextStep,
+        data: { ...data },
+      });
+      setWizardOptions([...REMEMBER_LLM_CONSOLIDATION_OPTIONS]);
+      setWizardSelectedIndex(0);
+      setInput("");
+      return true;
+    }
     if (value.includes("Save Preset")) {
       const presetName = data.presetName || "";
       const presetDescription = data.presetDescription || "";
       try {
-        const savedPath = saveModelPreset(presetName, presetDescription, models, presetMode);
+        const rememberLlmConsolidation = data.presetRememberLLMConsolidation !== "false";
+        const savedPath = saveModelPreset(
+          presetName,
+          presetDescription,
+          models,
+          presetMode,
+          rememberLlmConsolidation
+        );
 
         applyModelPreset(presetName, presetMode, true);
         const nextActiveModel = getEffectiveMasterModel(presetMode) || getDefaultModel();
@@ -219,6 +276,7 @@ export async function handlePresetStep(
         const subagentModel = getTierModelWithProvider("single", "subagent") || "(use default)";
         updatedList += `  Single Agent Model: ${singleModel}\n` +
           `  Subagent (depth 2): ${subagentModel}`;
+        updatedList += `\n  Remember LLM consolidation: ${rememberLlmConsolidation ? "ENABLED (active Superagent model)" : "DISABLED (extractive)"}`;
 
         const allModels = getAllTierModels("single");
         for (const [key, val] of Object.entries(allModels)) {
@@ -524,7 +582,13 @@ export async function handlePresetStep(
     setActiveWizard({
       type: "model",
       step: 31,
-      data: { ...data, presetName: name, presetDescription: desc, presetModels: JSON.stringify(models) },
+      data: {
+        ...data,
+        presetName: name,
+        presetDescription: desc,
+        presetModels: JSON.stringify(models),
+        presetRememberLLMConsolidation: preset?.rememberLLMConsolidation === false ? "false" : "true",
+      },
     });
     setWizardOptions([]);
     setWizardSelectedIndex(0);
@@ -551,11 +615,11 @@ export async function handlePresetStep(
     
     setActiveWizard({
       type: "model",
-      step: 32,
+      step: 36,
       data: { ...data, presetDescription: updatedDesc }
     });
 
-    setWizardOptions(getPresetOptionsList(models));
+    setWizardOptions([...REMEMBER_LLM_CONSOLIDATION_OPTIONS]);
     setWizardSelectedIndex(0);
     setInput("");
   } else if (step === 40) {

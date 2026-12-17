@@ -703,5 +703,77 @@ describe("Model Presets", () => {
     expect(outsideId).not.toBe("agent-a-iso");
     expect(outsideId).not.toBe("agent-b-iso");
   });
-});
 
+  it("persists the remember LLM consolidation switch into the preset and JSON config", () => {
+    const testConfig = {
+      settings: { concurrencyLimit: 0, rateLimitRpm: 60, rateLimitCapacity: 60 },
+      providers: [
+        { id: "openai", name: "OpenAI", provider: "openai", apiKey: "sk-test", baseUrl: "" }
+      ],
+      presets: {
+        single: [{
+          id: "test-single",
+          name: "Test Single",
+          description: "Test",
+          models: {
+            superagent: { providerProfileId: "openai", model: "gpt-4o" },
+            subagentDefault: { providerProfileId: "openai", model: "gpt-4o" },
+            subagentDetails: {}
+          }
+        }]
+      },
+      activePresetId: { single: "test-single" }
+    };
+    fs.writeFileSync(configPath, JSON.stringify(testConfig, null, 2), "utf-8");
+    clearModelConfigCache();
+    clearSessionActivePreset();
+
+    saveModelPreset(
+      "extractive-preset",
+      "Extractive consolidation preset",
+      {
+        MODEL_SINGLE_SUPERAGENT: "openai:gpt-4o",
+        MODEL_SINGLE_SUBAGENT: "openai:gpt-4o",
+      },
+      "single",
+      false,
+    );
+    applyModelPreset("extractive-preset", "single", true);
+
+    const stored = getModelPresets().find(p => p.name === "extractive-preset");
+    expect(stored?.rememberLLMConsolidation).toBe(false);
+    const active = getActivePreset<any>("single");
+    expect(active.id).toBe("extractive-preset");
+    expect(active.rememberLLMConsolidation).toBe(false);
+
+    // Re-saving without an explicit flag keeps the stored choice.
+    saveModelPreset("extractive-preset", "Updated description", {
+      MODEL_SINGLE_SUPERAGENT: "openai:gpt-4o",
+    });
+    expect(getModelPresets().find(p => p.name === "extractive-preset")?.rememberLLMConsolidation).toBe(false);
+
+    saveModelPreset(
+      "extractive-preset",
+      "LLM preset",
+      { MODEL_SINGLE_SUPERAGENT: "openai:gpt-4o" },
+      "single",
+      true,
+    );
+    expect(getModelPresets().find(p => p.name === "extractive-preset")?.rememberLLMConsolidation).toBe(true);
+
+    // A brand-new preset that copies the active model config inherits the flag.
+    saveModelPreset("copied-from-active", "Copied from active preset");
+    expect(getModelPresets().find(p => p.name === "copied-from-active")?.rememberLLMConsolidation).toBe(true);
+
+    saveModelPreset(
+      "extractive-active",
+      "Extractive active preset",
+      { MODEL_SINGLE_SUPERAGENT: "openai:gpt-4o" },
+      "single",
+      false,
+    );
+    applyModelPreset("extractive-active", "single", true);
+    saveModelPreset("copied-from-extractive", "Copied from extractive preset");
+    expect(getModelPresets().find(p => p.name === "copied-from-extractive")?.rememberLLMConsolidation).toBe(false);
+  });
+});

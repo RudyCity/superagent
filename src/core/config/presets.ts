@@ -241,7 +241,7 @@ export function getModelPresets(mode?: PresetMode): (ModelPreset & { mode?: Pres
  * Save a model preset into model-presets.json.
  * - mode is optional; single-agent is the only section.
  */
-export function saveModelPreset(name: string, description: string, models?: Record<string, string>, mode?: PresetMode): string {
+export function saveModelPreset(name: string, description: string, models?: Record<string, string>, mode?: PresetMode, rememberLLMConsolidation?: boolean): string {
   const presetName = name.toLowerCase().trim();
   if (!presetName) {
     throw new Error("Preset name cannot be empty");
@@ -253,10 +253,14 @@ export function saveModelPreset(name: string, description: string, models?: Reco
   const targetMode: PresetMode = presetSection(mode);
 
   let modelsToSave: Record<string, string> = models || {};
+  let inheritedRememberLLMConsolidation: boolean | undefined;
 
   if (!models) {
     // Read from active preset in JSON config instead of env vars
     const activePreset = getActivePreset<any>(targetMode);
+    if (typeof activePreset?.rememberLLMConsolidation === "boolean") {
+      inheritedRememberLLMConsolidation = activePreset.rememberLLMConsolidation;
+    }
     if (activePreset?.models) {
       const m = activePreset.models;
       if (m.superagent?.model) {
@@ -292,9 +296,13 @@ export function saveModelPreset(name: string, description: string, models?: Reco
     name: presetName,
     description: description || "Custom model preset.",
     models: modelsToSave,
-    ...(existingIdx !== -1 && typeof section[existingIdx].rememberLLMConsolidation === "boolean"
-      ? { rememberLLMConsolidation: section[existingIdx].rememberLLMConsolidation }
-      : {}),
+    ...(typeof rememberLLMConsolidation === "boolean"
+      ? { rememberLLMConsolidation }
+      : existingIdx !== -1 && typeof section[existingIdx].rememberLLMConsolidation === "boolean"
+        ? { rememberLLMConsolidation: section[existingIdx].rememberLLMConsolidation }
+        : typeof inheritedRememberLLMConsolidation === "boolean"
+          ? { rememberLLMConsolidation: inheritedRememberLLMConsolidation }
+          : {}),
   };
 
   if (existingIdx !== -1) {
