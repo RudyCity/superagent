@@ -761,15 +761,16 @@ pub(crate) fn execute_kill_process(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    if pid_value.is_null() && process_id_arg.is_empty() {
+        return (
+            "Error: Invalid process ID \"undefined\". Please provide a valid positive integer PID."
+                .to_string(),
+            true,
+        );
+    }
     let mut guard = state().lock().unwrap();
     let mut pid_num_outer: Option<i64> = None;
-    let idx = if pid_value.is_null() && process_id_arg.is_empty() {
-        // Convenience fallback (U68): most recent own background process.
-        guard
-            .background
-            .iter()
-            .rposition(|b| b.session_id == req.session_id)
-    } else {
+    let idx = {
         let pid_num = pid_value.as_i64().or_else(|| {
             pid_value
                 .as_str()
@@ -982,3 +983,41 @@ pub(crate) fn execute_view_background_processes(args: &Value) -> (String, bool) 
     (lines.join("\n"), false)
 }
 
+#[cfg(test)]
+mod kill_process_pid_tests {
+    use super::execute_kill_process;
+    use crate::host::TurnRequest;
+    use crate::provider::ToolCallAccum;
+    use serde_json::json;
+
+    #[test]
+    fn kill_process_requires_pid_like_ts() {
+        let req = TurnRequest {
+            session_id: "sess_kill_process_pid_test".to_string(),
+            workspace: ".".to_string(),
+            client_mode: "tline".to_string(),
+            agent_profile: "single".to_string(),
+            provider_base_url: "http://127.0.0.1:1/v1".to_string(),
+            provider_api_key: String::new(),
+            provider_model: "stub-model".to_string(),
+            provider_type: "openai".to_string(),
+            provider_error: String::new(),
+            provider_headers: Vec::new(),
+            system_prompt: String::new(),
+            model_limit: 0,
+            working_limit: 0,
+            subagent: None,
+        };
+        let tc = ToolCallAccum {
+            id: "call_kill_process_pid".to_string(),
+            name: "kill_process".to_string(),
+            args_text: String::new(),
+        };
+        let (out, is_error) = execute_kill_process(&req, &tc, &json!({}), "Kill process");
+        assert!(is_error, "{out}");
+        assert_eq!(
+            out,
+            "Error: Invalid process ID \"undefined\". Please provide a valid positive integer PID."
+        );
+    }
+}

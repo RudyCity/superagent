@@ -1,6 +1,6 @@
 // Execution helpers family: workspace-relative path resolution,
 // argv/shell command running with timeouts and workspace search.
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::host::resolve_path;
 
@@ -14,6 +14,15 @@ pub(crate) fn resolve_against_workspace(workspace: &str, path: &str) -> String {
 }
 
 pub(crate) fn run_argv(workspace: &str, program: &str, argv: &[String]) -> (String, bool) {
+    run_argv_with_timeout(workspace, program, argv, 120_000)
+}
+
+pub(crate) fn run_argv_with_timeout(
+    workspace: &str,
+    program: &str,
+    argv: &[String],
+    timeout_ms: u64,
+) -> (String, bool) {
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(program);
     cmd.args(argv)
@@ -25,7 +34,7 @@ pub(crate) fn run_argv(workspace: &str, program: &str, argv: &[String]) -> (Stri
         Ok(child) => child,
         Err(e) => return (format!("Failed to start shell: {e}"), true),
     };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -48,7 +57,7 @@ pub(crate) fn run_argv(workspace: &str, program: &str, argv: &[String]) -> (Stri
                 if std::time::Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return ("Command timed out after 120s".to_string(), true);
+                    return (format!("Command timed out after {}s", timeout_ms / 1000), true);
                 }
                 std::thread::sleep(std::time::Duration::from_millis(25));
             }
@@ -65,98 +74,116 @@ pub(crate) fn run_shell_command(workspace: &str, command: &str) -> (String, bool
     }
 }
 
-/// First page (offset 0, 200 matches) of a literal substring search. Kept for
+/// First page (offset 0, 200 matches) of a workspace search. Kept for
 /// callers that do not paginate.
 pub(crate) fn search_workspace(root: &str, pattern: &str) -> String {
     search_workspace_page(root, pattern, 0, 200)
 }
 
-/// Literal substring search with pagination. `offset` is zero-based over the
-/// match list and `limit` caps this page (clamped to 1..=200). The collected
-/// budget is larger than one page so later pages can actually be reached.
+/// Search with the ripgrep engine crates (regex syntax, smart-case, ignore
+/// files and hidden-file rules) and paginate the match list.
+///
+/// Paths are relative to the workspace root. `offset` is zero-based over the
+/// match list and `limit` caps this page (clamped to 1..=200).
 pub(crate) fn search_workspace_page(
     root: &str,
     pattern: &str,
     offset: usize,
     limit: usize,
 ) -> String {
+    search_workspace_page_from(root, root, pattern, offset, limit)
+}
+
+/// Like `search_workspace_page`, but only `root` is searched while display
+/// paths stay relative to `workspace` (matching TS ripgrep_search output).
+pub(crate) fn search_workspace_page_from(
+    workspace: &str,
+    root: &str,
+    pattern: &str,
+    offset: usize,
+    limit: usize,
+) -> String {
+    use grep_matcher::Matcher as _;
+    use grep_regex::RegexMatcherBuilder;
+    use grep_searcher::{sinks::UTF8, BinaryDetection, SearcherBuilder};
+    use ignore::WalkBuilder;
+
     const MAX_MATCHES: usize = 2_000;
-    const MAX_BUDGET: usize = 500_000;
-
-    fn walk(dir: &str, pattern: &str, lines: &mut Vec<String>, budget: &mut usize) {
-        if *budget > MAX_BUDGET || lines.len() >= MAX_MATCHES {
-            return;
-        }
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
-        paths.sort();
-        for p in paths {
-            if *budget > MAX_BUDGET || lines.len() >= MAX_MATCHES {
-                return;
+    let matcher = match RegexMatcherBuilder::new()
+        .case_smart(true)
+        .line_terminator(Some(b'\n'))
+        .build(pattern)
+    {
+        Ok(m) => m,
+        Err(e) => return format!("Error: ripgrep error: {e}"),
+    };
+    let mut searcher = SearcherBuilder::new()
+        .line_number(true)
+        .binary_detection(BinaryDetection::quit(b'\0'))
+        .build();
+    let base = Path::new(workspace);
+    let walker = WalkBuilder::new(Path::new(root))
+        .hidden(true)
+        .parents(true)
+        .git_ignore(true)
+        .git_exclude(true)
+        .git_global(true)
+        .follow_links(false)
+        .sort_by_file_path(|a, b| a.cmp(b))
+        .filter_entry(|entry| {
+            if entry.depth() == 0 {
+                return true;
             }
-            let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            if p.is_dir() {
-                if matches!(name.as_str(), ".git" | "node_modules" | "target") {
-                    continue;
-                }
-                walk(&p.to_string_lossy(), pattern, lines, budget);
-            } else if p.is_file() {
-                if let Ok(bytes) = std::fs::read(&p) {
-                    if bytes.len() > 1_000_000 {
-                        continue;
-                    }
-                    let text = String::from_utf8_lossy(&bytes);
-                    for (i, line) in text.lines().enumerate() {
-                        if line.contains(pattern) {
-                            let shown: String = line.chars().take(250).collect();
-                            *budget += shown.len();
-                            lines.push(format!(
-                                "{}:{}: {}",
-                                p.to_string_lossy().replace('\\', "/"),
-                                i + 1,
-                                shown
-                            ));
-                            if lines.len() >= MAX_MATCHES {
-                                break;
-                            }
-                        }
-                    }
-                }
+            let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+            if !is_dir {
+                return true;
             }
-        }
-    }
-
+            !matches!(
+                entry.file_name().to_str(),
+                Some(".git" | "node_modules" | "dist")
+            )
+        })
+        .build();
     let mut lines: Vec<String> = Vec::new();
-    let mut budget = 0usize;
-    if Path::new(root).is_file() {
-        if let Ok(bytes) = std::fs::read(root) {
-            if bytes.len() <= 1_000_000 {
-                let text = String::from_utf8_lossy(&bytes);
-                for (i, line) in text.lines().enumerate() {
-                    if line.contains(pattern) {
-                        let shown: String = line.chars().take(250).collect();
-                        budget += shown.len();
-                        lines.push(format!(
-                            "{}:{}: {}",
-                            root.replace('\\', "/"),
-                            i + 1,
-                            shown
-                        ));
-                        if lines.len() >= MAX_MATCHES {
-                            break;
-                        }
-                    }
-                }
-            }
+    for entry in walker {
+        if lines.len() >= MAX_MATCHES {
+            break;
         }
-    } else {
-        walk(root, pattern, &mut lines, &mut budget);
+        let Ok(entry) = entry else { continue };
+        if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
+            continue;
+        }
+        let path = entry.path();
+        let display = path
+            .strip_prefix(base)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let remaining = MAX_MATCHES - lines.len();
+        let mut file_lines: Vec<String> = Vec::new();
+        let result = searcher.search_path(
+            &matcher,
+            path,
+            UTF8(|line_number, line| {
+                let column = matcher
+                    .find(line.as_bytes())
+                    .ok()
+                    .flatten()
+                    .map(|m| m.start() + 1)
+                    .unwrap_or(1);
+                let text = line.trim_end_matches(['\r', '\n']);
+                file_lines.push(format!("{}:{}:{}:{}", display, line_number, column, text));
+                Ok(file_lines.len() < remaining)
+            }),
+        );
+        if result.is_ok() {
+            lines.extend(file_lines);
+        }
     }
     if lines.is_empty() {
         return "No matches found.".to_string();
     }
+    lines.sort();
     let limit = limit.clamp(1, 200);
     let total = lines.len();
     let start = offset.min(total);
@@ -179,7 +206,7 @@ mod tests {
     use super::search_workspace_page;
 
     #[test]
-    fn paginates_literal_matches_with_next_offset_hint() {
+    fn paginates_ripregep_matches_with_next_offset_hint() {
         let root = std::env::temp_dir().join(format!("sa-search-page-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
@@ -191,13 +218,85 @@ mod tests {
         let root_str = root.to_string_lossy().replace('\\', "/");
 
         let first = search_workspace_page(&root_str, "needle", 0, 200);
-        assert_eq!(first.lines().filter(|line| line.starts_with(&root_str)).count(), 200);
+        assert_eq!(first.lines().filter(|line| line.starts_with("a.txt:")).count(), 200);
         assert!(first.contains("Next offset=200"));
 
         let second = search_workspace_page(&root_str, "needle", 200, 200);
-        assert_eq!(second.lines().filter(|line| line.starts_with(&root_str)).count(), 50);
+        assert_eq!(second.lines().filter(|line| line.starts_with("a.txt:")).count(), 50);
         assert!(!second.contains("Next offset="));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn regex_smart_case_and_column_numbers() {
+        let root = std::env::temp_dir().join(format!("sa-search-regex-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.txt"), "Alpha foo\nbeta FOO\n").unwrap();
+        let root_str = root.to_string_lossy().replace('\\', "/");
+
+        let insensitive = search_workspace_page(&root_str, "foo", 0, 200);
+        assert!(insensitive.contains("a.txt:1:7:Alpha foo"), "{insensitive}");
+        assert!(insensitive.contains("a.txt:2:6:beta FOO"), "{insensitive}");
+
+        let sensitive = search_workspace_page(&root_str, "FOO", 0, 200);
+        assert!(!sensitive.contains("Alpha foo"), "{sensitive}");
+        assert!(sensitive.contains("a.txt:2:6:beta FOO"), "{sensitive}");
+
+        let regex = search_workspace_page(&root_str, "f[o]+", 0, 200);
+        assert_eq!(regex.lines().count(), 2, "{regex}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ignore_hidden_gitignore_and_default_excluded_dirs() {
+        let root =
+            std::env::temp_dir().join(format!("sa-search-ignore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules")).unwrap();
+        std::fs::write(root.join(".gitignore"), "ignored.txt\n").unwrap();
+        std::fs::write(root.join(".hidden.txt"), "needle").unwrap();
+        std::fs::write(root.join("ignored.txt"), "needle").unwrap();
+        std::fs::write(root.join("kept.txt"), "needle").unwrap();
+        std::fs::write(root.join("node_modules/pkg.txt"), "needle").unwrap();
+        let root_str = root.to_string_lossy().replace('\\', "/");
+
+        let out = search_workspace_page(&root_str, "needle", 0, 200);
+        assert!(out.contains("kept.txt:1:1:needle"), "{out}");
+        assert!(!out.contains("ignored.txt"), "{out}");
+        assert!(!out.contains(".hidden.txt"), "{out}");
+        assert!(!out.contains("node_modules"), "{out}");
+
+        let invalid = search_workspace_page(&root_str, "[", 0, 200);
+        assert!(invalid.starts_with("Error: ripgrep error:"), "{invalid}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn run_argv_with_timeout_kills_a_slow_child() {
+        #[cfg(windows)]
+        let (program, args) = (
+            "cmd",
+            vec![
+                "/C".to_string(),
+                "ping -n 6 127.0.0.1 >nul".to_string(),
+            ],
+        );
+        #[cfg(not(windows))]
+        let (program, args) = ("sh", vec!["-c".to_string(), "sleep 5".to_string()]);
+
+        let started = std::time::Instant::now();
+        let (out, is_error) =
+            super::run_argv_with_timeout(".", program, &args, 200);
+        assert!(is_error, "{out}");
+        assert!(out.contains("timed out"), "{out}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(4),
+            "timeout should kill the child promptly"
+        );
     }
 }

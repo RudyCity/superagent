@@ -63,6 +63,33 @@ pub(crate) fn compute_threshold_full(
     (((calculated.min(working)) as f64) * reserve).floor() as i64
 }
 
+/// Model window resolved the same way the CLI resolves it for the footer:
+/// the persisted `contextWindowLimit` override wins, otherwise the cached
+/// provider/static limit in `model_caches`. Without this fallback the Core
+/// treated every model as 128k, so a 1.05M model compacted at ~102k while the
+/// footer showed the 300k working cap.
+fn effective_model_limit(req: &TurnRequest) -> i64 {
+    if req.model_limit > 0 {
+        return req.model_limit;
+    }
+    cached_model_limit(&req.provider_model).unwrap_or(0)
+}
+
+fn cached_model_limit(model: &str) -> Option<i64> {
+    let clean = model.rsplit_once('@').map(|(_, name)| name).unwrap_or(model);
+    let conn = Connection::open_with_flags(
+        &current_config().db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()?;
+    let mut stmt = conn
+        .prepare("select context_limit from model_caches where id = ?1")
+        .ok()?;
+    let limit: Option<i64> = stmt.query_row([clean], |row| row.get(0)).ok();
+    // Provider misreports below this threshold are ignored, matching the CLI.
+    limit.filter(|value| *value >= 16_384)
+}
+
 pub(crate) fn ensure_compaction_fallback_column(conn: &Connection) {
     let _ = conn.execute(
         "ALTER TABLE compaction_events ADD COLUMN used_fallback INTEGER NOT NULL DEFAULT 0",
@@ -1082,7 +1109,7 @@ pub(crate) fn maybe_compact(req: &TurnRequest, messages: &mut Vec<Value>, seqs: 
     let is_anthropic = req.provider_type.to_lowercase().contains("anthropic");
     let reserve = compaction_reserve_for(&req.session_id);
     let threshold = compute_threshold_full(
-        req.model_limit,
+        effective_model_limit(req),
         req.working_limit,
         reserve,
         is_anthropic,

@@ -125,6 +125,9 @@ fn fixture() -> (PathBuf, String, Arc<Mutex<Vec<String>>>, u16) {
     let dir = std::env::temp_dir().join(unique);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    // U15 init now writes safe.directory via `git config --global`; isolate the
+    // test fixture from the developer's real global Git configuration.
+    std::env::set_var("GIT_CONFIG_GLOBAL", dir.join("test-gitconfig"));
     // Stub OpenAI-compatible provider for the chat-stream test.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let stub_port = listener.local_addr().unwrap().port();
@@ -945,10 +948,14 @@ fn fixture() -> (PathBuf, String, Arc<Mutex<Vec<String>>>, u16) {
                         sse_text("remote-status-ok")
                     } else if last_content.contains("Muse watcher is not running.") {
                         sse_text("muse-ready-ok")
+                    } else if last_content.contains("hello team") {
+                        sse_text("inbox-ok")
                     } else if last_content.contains("worker-claimed-ok") {
                         sse_text("worker-claimed-relay-ok")
                     } else if last_content.contains("Claimed t1:") {
-                        sse_text("worker-claimed-ok")
+                        // U91: a report that claims completion carries a Status
+                        // line, which settlement classifies as `completed`.
+                        sse_text("worker-claimed-ok\n- Status: completed\n- Evidence: apps/superagent-core/crates/sa-core/src/team_tools.rs:1")
                     } else if last_content.contains("# TEAM CONTEXT") {
                         sse_text("team-created-ok")
                     } else if last_content.contains("Added 1 task(s):") {
@@ -957,8 +964,6 @@ fn fixture() -> (PathBuf, String, Arc<Mutex<Vec<String>>>, u16) {
                         sse_text("updated-ok")
                     } else if last_content.contains("Posted #") {
                         sse_text("message-ok")
-                    } else if last_content.contains("hello team") {
-                        sse_text("inbox-ok")
                     } else if last_content.contains("paused. Workers keep") {
                         sse_text("paused-ok")
                     } else if last_content.contains("resumed.") {
@@ -1199,10 +1204,20 @@ fn fixture() -> (PathBuf, String, Arc<Mutex<Vec<String>>>, u16) {
                         &serde_json::json!({"action": "tail"}),
                     )
                 } else if last_content.contains("kill the background") {
+                    let pid = {
+                        let guard = state().lock().unwrap();
+                        guard
+                            .background
+                            .iter()
+                            .rev()
+                            .find(|b| b.pid != 0)
+                            .map(|b| b.pid as i64)
+                            .unwrap_or(0)
+                    };
                     sse_tool(
                         "call_36",
                         "kill_process",
-                        &serde_json::json!({}),
+                        &serde_json::json!({"pid": pid}),
                     )
                 } else if last_content.contains("list mcp") {
                     sse_tool(
@@ -3461,7 +3476,10 @@ fn fixture() -> (PathBuf, String, Arc<Mutex<Vec<String>>>, u16) {
            (6, 'sess_b', 'user', 'other needle', 'Other ws');
          CREATE TABLE workspaces (
            id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE,
-           is_trusted INTEGER NOT NULL DEFAULT 1
+           is_trusted INTEGER NOT NULL DEFAULT 1,
+           created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000),
+           updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000),
+           name TEXT
          );
          INSERT INTO workspaces (id, path, is_trusted) VALUES
            ('w1', 'D:\\work', 1),
@@ -3665,6 +3683,41 @@ fn ping_and_sessions_match_typescript_contract() {
         serde_json::json!({"method":"GET","path":"/nope","query":{},"headers":{},"body":""}),
     );
     assert_eq!(missing["status"], 404);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn init_trusts_workspace_in_db_and_git_config() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, config_dir, _captured, _stub_port) = fixture();
+    let project = dir.join("trusted-project");
+    std::fs::create_dir_all(&project).unwrap();
+    let ws = project.to_string_lossy().replace('\\', "/");
+    let gitconfig = dir.join("test-gitconfig");
+    let previous = std::env::var_os("GIT_CONFIG_GLOBAL");
+    std::env::set_var("GIT_CONFIG_GLOBAL", &gitconfig);
+
+    crate::rune_natives::sa_trust_workspace(&ws);
+    let git_text = std::fs::read_to_string(&gitconfig).unwrap_or_default();
+    match previous {
+        Some(value) => std::env::set_var("GIT_CONFIG_GLOBAL", value),
+        None => std::env::remove_var("GIT_CONFIG_GLOBAL"),
+    }
+
+    let db = Connection::open(format!("{config_dir}/history.db")).unwrap();
+    let (id, path, name, trusted): (String, String, Option<String>, i64) = db
+        .query_row(
+            "SELECT id, path, name, is_trusted FROM workspaces WHERE path = ?1",
+            [&ws],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(id, crate::daemon_exec::workspace_id_for(&ws));
+    assert_eq!(path, ws);
+    assert_eq!(name.as_deref(), Some("trusted-project"));
+    assert_eq!(trusted, 1);
+    assert!(git_text.contains(&ws), "gitconfig missing safe.directory: {git_text}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -5265,7 +5318,7 @@ fn session_and_background_tools() {
 #[test]
 fn mcp_tools_roundtrip() {
     let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (dir, _config_dir, _captured, _stub_port) = fixture();
+    let (dir, config_dir, _captured, _stub_port) = fixture();
     let ws = dir.to_string_lossy().replace('\\', "/");
     let mut engine = build_engine(include_str!("core.rn")).expect("engine");
     let post = |path: &str, body: Value| {
@@ -5348,7 +5401,13 @@ fn mcp_tools_roundtrip() {
         "listing must not prompt: {ev1:?}"
     );
 
-    // call_mcp_tool prompts in off mode; approval round-trips the echo.
+    // MCP permission isolation: full YOLO must NOT auto-authorize MCP; the
+    // call still prompts, and approval round-trips the echo.
+    std::fs::write(
+        format!("{config_dir}/yolo-mode.json"),
+        r#"{"mode":"full"}"#,
+    )
+    .unwrap();
     let chat2 = dispatch(
         &mut engine,
         post(
@@ -5876,21 +5935,41 @@ fn team_coordination_flow() {
     );
     {
         let tdb = Connection::open(format!("{config_dir}/teams.db")).unwrap();
-        let (assignee, status): (Option<String>, String) = tdb
+        // U91: the spawn claimed t1 and settlement closed it from the report;
+        // the worker row is left behind, not active.
+        let (assignee, status, evidence): (Option<String>, String, String) = tdb
             .query_row(
-                "SELECT assignee, status FROM team_tasks WHERE id = 't1'",
+                "SELECT assignee, status, evidence FROM team_tasks WHERE id = 't1'",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .unwrap();
-        assert_eq!(status, "claimed");
-        let who = assignee.expect("worker must hold the claim");
-        assert!(who.starts_with("sub_"), "worker instance id expected, got {who}");
-        assert_ne!(who, sid);
-        let members: i64 = tdb
-            .query_row("SELECT COUNT(*) FROM team_members", [], |r| r.get(0))
+        assert_eq!(status, "done", "settled task must be closed");
+        // Like the TS store, a terminal row keeps its assignee for audit.
+        assert!(
+            assignee.as_deref().unwrap_or_default().starts_with("sub_"),
+            "the finished worker stays recorded: {assignee:?}"
+        );
+        assert!(
+            evidence.contains("worker-claimed-ok"),
+            "settlement records the report as evidence: {evidence}"
+        );
+        let active: i64 = tdb
+            .query_row(
+                "SELECT COUNT(*) FROM team_members WHERE status IN ('active','idle')",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
-        assert!(members >= 2, "lead + worker members expected, got {members}");
+        assert_eq!(active, 1, "only the lead stays active after settlement");
+        let left: i64 = tdb
+            .query_row(
+                "SELECT COUNT(*) FROM team_members WHERE status = 'left'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 1, "the finished worker row is marked left");
     }
     assert!(
         run_turn(&mut engine, "update the task please", "team-005").contains("updated-ok")
@@ -5899,9 +5978,8 @@ fn team_coordination_flow() {
         run_turn(&mut engine, "post a team message please", "team-006")
             .contains("message-ok")
     );
-    assert!(
-        run_turn(&mut engine, "read the team inbox please", "team-007").contains("inbox-ok")
-    );
+    let inbox_turn = run_turn(&mut engine, "read the team inbox please", "team-007");
+    assert!(inbox_turn.contains("inbox-ok"), "inbox turn: {inbox_turn}");
     assert!(
         run_turn(&mut engine, "pause the team please", "team-008").contains("paused-ok")
     );
@@ -8683,6 +8761,9 @@ fn manage_mcp_flow() {
             std::fs::read_to_string(format!("{config_dir}/model-config.json")).unwrap();
         assert!(cfg_text.contains("echo2-mcp"), "added server must persist to config");
     }
+    // U70: YOLO full no longer auto-authorizes MCP calls; grant explicitly
+    // for this flow (the prompt path is covered by mcp_tools_roundtrip).
+    crate::rune_natives::grant_session(&sid);
     let out_call = run_turn(&mut engine, "call mcp echo please", "mcpflow-003");
     assert!(out_call.contains("called-ok"), "assembled: {out_call}");
     assert!(
@@ -9412,6 +9493,652 @@ fn chrome_extras_flow() {
     std::env::remove_var("SUPERAGENT_TEST_CHROME_UDD");
     unsubscribe_events(sub_id);
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ─── U91/U94: team worker lifecycle and enforced task scope ──────────────────
+
+fn team_lifecycle_request(session_id: &str, workspace: &str) -> TurnRequest {
+    TurnRequest {
+        session_id: session_id.to_string(),
+        workspace: workspace.to_string(),
+        client_mode: "tline".to_string(),
+        agent_profile: "single".to_string(),
+        provider_base_url: "http://127.0.0.1:1/v1".to_string(),
+        provider_api_key: String::new(),
+        provider_model: "stub-model".to_string(),
+        provider_type: "openai".to_string(),
+        provider_error: String::new(),
+        provider_headers: Vec::new(),
+        system_prompt: String::new(),
+        model_limit: 100_000,
+        working_limit: 50_000,
+        subagent: None,
+    }
+}
+
+fn team_lifecycle_enable(config_dir: &str) {
+    let cfg_path = format!("{config_dir}/model-config.json");
+    let mut cfg: Value = serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["settings"] = serde_json::json!({"teamCoordination": true});
+    std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+}
+
+fn team_lifecycle_team_id(conn: &Connection) -> String {
+    conn.query_row(
+        "SELECT id FROM teams ORDER BY created_at DESC LIMIT 1",
+        [],
+        |r| r.get::<_, String>(0),
+    )
+    .expect("team row")
+}
+
+#[test]
+fn team_worker_assignment_and_enforced_scope() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, config_dir, _captured, _stub_port) = fixture();
+    team_lifecycle_enable(&config_dir);
+    let ws = dir.to_string_lossy().replace('\\', "/");
+    let lead = team_lifecycle_request("sess_team_u91_assign", &ws);
+    let (created, create_err) =
+        crate::team_tools::execute_team_create(&lead, &serde_json::json!({"objective": "Ship U91"}));
+    assert!(!create_err, "team create: {created}");
+    let add = |title: &str, extra: Value| {
+        let mut args = serde_json::json!({"action": "add", "title": title});
+        if let Some(obj) = extra.as_object() {
+            for (k, v) in obj {
+                args[k] = v.clone();
+            }
+        }
+        let (out, err) = crate::team_tools::execute_team_task(&lead, &args);
+        assert!(!err, "add task: {out}");
+    };
+    add("t1 first", serde_json::json!({}));
+    add("t2 depends", serde_json::json!({"dependsOn": ["t1"]}));
+    add("t3 scoped", serde_json::json!({"fileScope": ["src/core"]}));
+    add(
+        "t4 nested scoped",
+        serde_json::json!({"fileScope": ["src/core/host.rs"]}),
+    );
+    add("t5 free", serde_json::json!({}));
+
+    let spawn = |task: Option<&str>, team: Option<&str>, agent: &str| {
+        crate::team_tools::team_prepare_worker_spawn(&lead, team, task, agent, "coder", "coder")
+    };
+    // The oldest ready task goes to the first worker.
+    let first = spawn(None, None, "sub_assign_1")
+        .expect("spawn 1")
+        .expect("binding 1");
+    assert_eq!(first.task_id, "t1");
+    assert!(
+        first.snapshot.contains("# TEAM CONTEXT"),
+        "snapshot: {}",
+        first.snapshot
+    );
+    // t2 is dependency-blocked, so the next ready task is the scoped t3.
+    let second = spawn(None, None, "sub_assign_2")
+        .expect("spawn 2")
+        .expect("binding 2");
+    assert_eq!(second.task_id, "t3");
+    assert_eq!(second.task_scope, vec!["src/core".to_string()]);
+    // t4's scope overlaps the task t3 already holds, so t5 is taken next.
+    let third = spawn(None, None, "sub_assign_3")
+        .expect("spawn 3")
+        .expect("binding 3");
+    assert_eq!(third.task_id, "t5");
+
+    let refusal = spawn(None, None, "sub_assign_4").expect_err("nothing claimable");
+    assert!(refusal.contains("has no ready task"), "{refusal}");
+    assert!(refusal.contains("blocked by t1"), "{refusal}");
+    let named_blocked = spawn(Some("t2"), None, "sub_assign_5").expect_err("blocked task");
+    assert!(
+        named_blocked.contains("cannot claim task \"t2\""),
+        "{named_blocked}"
+    );
+    assert!(named_blocked.contains("dependency"), "{named_blocked}");
+    let named_busy = spawn(Some("t4"), None, "sub_assign_6").expect_err("scope conflict");
+    assert!(named_busy.contains("scope_conflict"), "{named_busy}");
+    let unknown_team = spawn(None, Some("team-missing"), "sub_assign_7").expect_err("unknown team");
+    assert!(
+        unknown_team.contains("not found for this workspace"),
+        "{unknown_team}"
+    );
+
+    {
+        let conn = crate::team_tools::open_team_db().expect("team db");
+        // Claimed tasks belong to their worker instance ids.
+        for (task, worker) in [("t1", "sub_assign_1"), ("t3", "sub_assign_2"), ("t5", "sub_assign_3")] {
+            let (status, assignee): (String, Option<String>) = conn
+                .query_row(
+                    "SELECT status, assignee FROM team_tasks WHERE id = ?1",
+                    rusqlite::params![task],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(status, "claimed", "{task}");
+            assert_eq!(assignee.as_deref(), Some(worker), "{task}");
+        }
+        // A refused spawn leaves no active member row behind.
+        let active: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM team_members WHERE status IN ('active','idle')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(active, 4, "lead + three workers stay active");
+        let refused_active: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM team_members WHERE agent_id LIKE 'sub_assign_%' AND status IN ('active','idle')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(refused_active, 3);
+    }
+
+    // U94: the claimed task's scope is what the tool executor enforces, even
+    // though the spawn named no fileScope.
+    let effective = crate::team_tools::narrow_file_scope(&[], &second.task_scope);
+    assert_eq!(effective.scope, vec!["src/core".to_string()]);
+    let mut worker = team_lifecycle_request("sess_team_u91_assign", &ws);
+    worker.subagent = Some(SubContext {
+        name: "coder".to_string(),
+        role: "coder".to_string(),
+        allowed_tools: Vec::new(),
+        file_scope: effective.scope.clone(),
+        instance_id: "sub_assign_2".to_string(),
+        team_id: Some(second.team_id.clone()),
+    });
+    assert!(crate::policy::sub_scope_allows(
+        &worker,
+        &[format!("{ws}/src/core/team/teamAssignment.ts")]
+    ));
+    assert!(!crate::policy::sub_scope_allows(
+        &worker,
+        &[format!("{ws}/docs/plans/plan.md")]
+    ));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn team_worker_settlement_flow() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, config_dir, _captured, _stub_port) = fixture();
+    team_lifecycle_enable(&config_dir);
+    let ws = dir.to_string_lossy().replace('\\', "/");
+    let lead = team_lifecycle_request("sess_team_u91_settle", &ws);
+    let (created, create_err) =
+        crate::team_tools::execute_team_create(&lead, &serde_json::json!({"objective": "Settle"}));
+    assert!(!create_err, "team create: {created}");
+    let add = |args: Value| {
+        let (out, err) = crate::team_tools::execute_team_task(&lead, &args);
+        assert!(!err, "add task: {out}");
+    };
+    add(serde_json::json!({"action": "add", "title": "review me", "acceptance": ["tests pass"]}));
+    add(serde_json::json!({"action": "add", "title": "close me"}));
+    add(serde_json::json!({"action": "add", "title": "fail me"}));
+
+    let spawn = |agent: &str| {
+        crate::team_tools::team_prepare_worker_spawn(&lead, None, None, agent, "coder", "coder")
+            .expect("spawn")
+            .expect("binding")
+    };
+    let review_binding = spawn("sub_settle_1");
+    assert_eq!(review_binding.task_id, "t1");
+    let done_binding = spawn("sub_settle_2");
+    assert_eq!(done_binding.task_id, "t2");
+    let failed_binding = spawn("sub_settle_3");
+    assert_eq!(failed_binding.task_id, "t3");
+
+    // A task with acceptance criteria enters review, never `done`, from the
+    // worker that wrote it.
+    crate::subagent_tools::finish_team_worker(
+        &Some(review_binding),
+        "sub_settle_1",
+        Some("Implemented the join\n- Status: completed\n- Evidence: src/core/team/x.ts:10"),
+        "completed",
+        true,
+    );
+    crate::subagent_tools::finish_team_worker(
+        &Some(done_binding),
+        "sub_settle_2",
+        Some("Shipped\n- Status: completed"),
+        "completed",
+        false,
+    );
+    crate::subagent_tools::finish_team_worker(
+        &Some(failed_binding),
+        "sub_settle_3",
+        Some("Blocked on a missing table\n- Status: failed"),
+        "failed",
+        false,
+    );
+
+    {
+        let conn = crate::team_tools::open_team_db().expect("team db");
+        let read = |task: &str| -> (String, Option<String>, String, String) {
+            conn.query_row(
+                "SELECT status, assignee, evidence, blockers FROM team_tasks WHERE id = ?1",
+                rusqlite::params![task],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap()
+        };
+        // Review keeps the evidence but `leaveTeam` releases the claim, exactly
+        // like the TS store.
+        let (status, _assignee, evidence, _blockers) = read("t1");
+        assert_eq!(status, "pending");
+        assert!(
+            evidence.contains("Status: completed"),
+            "evidence: {evidence}"
+        );
+        let (status, assignee, evidence, _) = read("t2");
+        assert_eq!(status, "done");
+        assert_eq!(assignee.as_deref(), Some("sub_settle_2"));
+        assert!(evidence.contains("Shipped"), "evidence: {evidence}");
+        let (status, assignee, _evidence, blockers) = read("t3");
+        assert_eq!(status, "pending", "an attempt below the ceiling retries");
+        assert!(assignee.is_none());
+        assert!(blockers.contains("failed: Blocked"), "blockers: {blockers}");
+        let active: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM team_members WHERE status IN ('active','idle')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(active, 1, "every worker left the board");
+        let handoff: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM team_events WHERE kind = 'message'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(handoff, 1, "reportTo:'team' posts one handoff");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn team_inbox_pump_delivers_unread_board_messages() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, config_dir, _captured, _stub_port) = fixture();
+    team_lifecycle_enable(&config_dir);
+    let ws = dir.to_string_lossy().replace('\\', "/");
+    let lead = team_lifecycle_request("sess_team_u91_inbox", &ws);
+    let (created, create_err) =
+        crate::team_tools::execute_team_create(&lead, &serde_json::json!({"objective": "Inbox"}));
+    assert!(!create_err, "team create: {created}");
+    let conn = crate::team_tools::open_team_db().expect("team db");
+    let team_id = team_lifecycle_team_id(&conn);
+    drop(conn);
+
+    assert!(
+        crate::team_tools::team_pump_inbox_once(&team_id, "sess_team_u91_inbox", 5).is_none(),
+        "an empty board has nothing to push"
+    );
+    let (posted, post_err) =
+        crate::team_tools::execute_team_message(&lead, &serde_json::json!({"message": "hello board"}));
+    assert!(!post_err, "post message: {posted}");
+    let nudge = crate::team_tools::team_pump_inbox_once(&team_id, "sess_team_u91_inbox", 5)
+        .expect("unread broadcast must be pushed");
+    assert!(nudge.contains("[TEAM_INBOX]"), "{nudge}");
+    assert!(nudge.contains("sess_team_u91_inbox (note): hello board"), "{nudge}");
+    assert!(
+        crate::team_tools::team_pump_inbox_once(&team_id, "sess_team_u91_inbox", 5).is_none(),
+        "the pump advances the inbox cursor"
+    );
+    let (posted, post_err) = crate::team_tools::execute_team_message(
+        &lead,
+        &serde_json::json!({"to": "another-member", "message": "private note"}),
+    );
+    assert!(!post_err, "post addressed message: {posted}");
+    assert!(
+        crate::team_tools::team_pump_inbox_once(&team_id, "sess_team_u91_inbox", 5).is_none(),
+        "messages addressed elsewhere are not delivered"
+    );
+
+    // The provider loop drains this queue between rounds, so the nudge reaches
+    // the worker without a tool call.
+    {
+        let mut guard = state().lock().unwrap();
+        guard.sub_records.push(SubRecord {
+            id: "sub_inbox_probe".to_string(),
+            parent_session: "sess_team_u91_inbox".to_string(),
+            type_name: "coder".to_string(),
+            role: "coder".to_string(),
+            status: "running".to_string(),
+            result: None,
+            inbox: Vec::new(),
+            file_scope: Vec::new(),
+        });
+    }
+    crate::subagent_tools::push_subagent_inbox("sub_inbox_probe", nudge.clone());
+    assert_eq!(
+        crate::subagent_tools::take_subagent_inbox("sub_inbox_probe"),
+        vec![nudge]
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn team_file_scope_and_settlement_units() {
+    use crate::team_tools::{narrow_file_scope, render_file_scope_block, team_classify_report_outcome};
+    let none: Vec<String> = Vec::new();
+    let task_scope = vec!["src/core".to_string()];
+    let spawn_scope = vec!["src/core/team".to_string()];
+    // task only → the board contract is authoritative
+    assert_eq!(narrow_file_scope(&none, &task_scope).scope, task_scope);
+    // spawn only → nothing on the board to honour
+    assert_eq!(narrow_file_scope(&spawn_scope, &none).scope, spawn_scope);
+    // spawn narrower than the task → keep the explicit grant
+    assert_eq!(
+        narrow_file_scope(&spawn_scope, &task_scope).scope,
+        spawn_scope
+    );
+    // spawn broader than the task → narrow it to the task
+    let broad = vec!["src".to_string()];
+    let narrowed = narrow_file_scope(&broad, &task_scope);
+    assert_eq!(narrowed.scope, task_scope);
+    assert!(narrowed.narrowed);
+    assert_eq!(narrowed.dropped, broad);
+    // disjoint → never widen the parent grant, so the explicit scope wins
+    let disjoint = narrow_file_scope(&["docs".to_string()], &task_scope);
+    assert_eq!(disjoint.scope, vec!["docs".to_string()]);
+    assert!(!disjoint.narrowed);
+    // glob roots and duplicate/backslash normalization
+    assert_eq!(
+        narrow_file_scope(&["src/**".to_string()], &task_scope).scope,
+        task_scope
+    );
+    let messy = vec!["src\\core\\".to_string(), "src/core".to_string(), "  ".to_string()];
+    assert_eq!(
+        crate::team_tools::team_normalize_scope_entries(&messy),
+        task_scope
+    );
+
+    let block = render_file_scope_block(&task_scope, true);
+    assert!(block.contains("## FILE SCOPE (Enforced)"), "{block}");
+    assert!(block.contains("  - src/core"), "{block}");
+    assert!(block.contains("board task you claimed"), "{block}");
+    assert!(render_file_scope_block(&none, false).is_empty());
+    assert!(render_file_scope_block(&task_scope, false).contains("delegation request"));
+
+    // A completion claim without a Status line is unverified, never success.
+    assert_eq!(team_classify_report_outcome(""), "unverified");
+    assert_eq!(team_classify_report_outcome("did things"), "unverified");
+    assert_eq!(team_classify_report_outcome("Status: completed"), "completed");
+    assert_eq!(team_classify_report_outcome("- **Status:** completed"), "completed");
+    assert_eq!(team_classify_report_outcome("Status: succeeded"), "completed");
+    assert_eq!(team_classify_report_outcome("Status: blocked"), "blocked");
+    assert_eq!(team_classify_report_outcome("Status: partial"), "partial");
+    assert_eq!(team_classify_report_outcome("Status: failed"), "failed");
+    assert_eq!(
+        team_classify_report_outcome("Verification: false\nStatus: completed"),
+        "failed"
+    );
+}
+
+#[test]
+fn team_legacy_status_check_migrates_and_pause_resume_work() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, config_dir, _captured, _stub_port) = fixture();
+    team_lifecycle_enable(&config_dir);
+    let db_path = format!("{config_dir}/teams.db");
+    {
+        // Legacy TS schema: no workspace/session columns, CHECK without 'paused'.
+        let legacy = Connection::open(&db_path).unwrap();
+        legacy
+            .execute_batch(
+                r#"CREATE TABLE teams (
+  id         TEXT PRIMARY KEY,
+  goal_json  TEXT NOT NULL,
+  revision   INTEGER NOT NULL DEFAULT 1,
+  status     TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','closed')),
+  created_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+INSERT INTO teams (id, goal_json, revision, status, created_by, created_at, updated_at)
+VALUES ('team-legacy', '{"objective":"legacy board","acceptance":[],"nonGoals":[],"constraints":[]}', 1, 'open', 'sess_legacy', 111, 222);"#,
+            )
+            .unwrap();
+    }
+
+    // Opening a legacy board must migrate it: previously the schema batch
+    // failed on idx_teams_workspace (column not yet added) and pause/resume
+    // silently missed because the old CHECK rejected 'paused'.
+    let conn = crate::team_tools::open_team_db().expect("legacy teams.db must migrate");
+    let sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'teams'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(sql.contains("'paused'"), "legacy CHECK was not rebuilt: {sql}");
+    let (status, goal): (String, String) = conn
+        .query_row(
+            "SELECT status, goal_json FROM teams WHERE id = 'team-legacy'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(status, "open");
+    assert!(goal.contains("legacy board"), "row not preserved: {goal}");
+    drop(conn);
+
+    let ws = dir.to_string_lossy().replace('\\', "/");
+    let lead = team_lifecycle_request("sess_team_u93_legacy", &ws);
+    let (paused, pause_err) =
+        crate::team_tools::execute_team_pause(&lead, &serde_json::json!({"teamId": "team-legacy"}));
+    assert!(!pause_err, "pause on migrated legacy board: {paused}");
+    assert!(paused.contains("Team team-legacy paused"), "{paused}");
+    {
+        let check = Connection::open(&db_path).unwrap();
+        let status: String = check
+            .query_row(
+                "SELECT status FROM teams WHERE id = 'team-legacy'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "paused", "the paused transition must persist");
+    }
+
+    let (resumed, resume_err) = crate::team_tools::execute_team_resume(
+        &lead,
+        &serde_json::json!({"teamId": "team-legacy"}),
+    );
+    assert!(!resume_err, "resume on migrated legacy board: {resumed}");
+    assert!(resumed.contains("Team team-legacy resumed"), "{resumed}");
+    {
+        let check = Connection::open(&db_path).unwrap();
+        let status: String = check
+            .query_row(
+                "SELECT status FROM teams WHERE id = 'team-legacy'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "open", "the resume transition must persist");
+        let scratch: i64 = check
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'teams_new'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(scratch, 0, "migration scratch table must not survive");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn initial_prompt_dispatches_a_turn() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, _config_dir, captured, _stub_port) = fixture();
+    let ws = dir.to_string_lossy().replace('\\', "/");
+    let sid = "sess_initial_prompt_29".to_string();
+    let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+    let post = |path: &str, body: Value| {
+        let mut headers = auth_headers(serde_json::json!({}));
+        headers["x-workspace-path"] = Value::String(ws.clone());
+        serde_json::json!({
+            "method": "POST",
+            "path": path,
+            "query": {},
+            "headers": headers,
+            "body": body.to_string(),
+        })
+    };
+    let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+    let init = dispatch(
+        &mut engine,
+        post(
+            "/api/init",
+            serde_json::json!({
+                "workspace": ws,
+                "sessionId": sid,
+                "initialPrompt": "INITIAL-MARKER-29",
+            }),
+        ),
+    );
+    assert_eq!(init["status"], 200, "init: {init}");
+    let events = collect_events(&rx, 30, |e| {
+        event_type(e) == "chat_turn_status"
+            && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+    });
+    assert!(
+        events.iter().any(|e| event_type(e) == "chat_turn_status"),
+        "initial prompt did not dispatch a completed turn"
+    );
+    let requests = captured.lock().unwrap().join("\n---\n");
+    assert!(
+        requests.contains("INITIAL-MARKER-29"),
+        "initialPrompt was not sent to the provider"
+    );
+    unsubscribe_events(sub_id);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sqlite_busy_timeout_waits_for_a_writer_and_wal_is_enabled() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, config_dir, _captured, _stub_port) = fixture();
+    let db_path = format!("{config_dir}/history.db");
+    let hold = Connection::open(&db_path).unwrap();
+    let mode: String = hold
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode.to_lowercase(), "wal");
+    hold.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        let conn = crate::rune_natives::open_rw().unwrap();
+        ready_tx.send(()).unwrap();
+        let started = std::time::Instant::now();
+        let result = conn
+            .execute(
+                "INSERT INTO workspaces (id,path,is_trusted) VALUES ('busy1','D:/busy-workspace',1)",
+                [],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string());
+        (result, started.elapsed())
+    });
+    ready_rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("writer did not start");
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    hold.execute_batch("COMMIT").unwrap();
+    let (result, elapsed) = writer.join().unwrap();
+    assert!(result.is_ok(), "writer should wait then succeed: {result:?}");
+    assert!(
+        elapsed >= std::time::Duration::from_millis(80),
+        "writer should have waited for the lock, elapsed={elapsed:?}"
+    );
+    let count: i64 = hold
+        .query_row("SELECT COUNT(*) FROM workspaces WHERE id='busy1'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn empty_project_rule_file_shadows_later_scoped_candidate() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, _config_dir, captured, _stub_port) = fixture();
+    let ws = dir.to_string_lossy().replace('\\', "/");
+    std::fs::create_dir_all(dir.join(".agents")).unwrap();
+    std::fs::write(dir.join(".agents").join("AGENTS.md"), "").unwrap();
+    assert!(
+        crate::rune_natives::sa_file_exists(&format!("{ws}/.agents/AGENTS.md")),
+        "the empty first candidate must exist for the test"
+    );
+    let cwd_root = dir.join("cwd-root");
+    std::fs::create_dir_all(cwd_root.join(".agents")).unwrap();
+    std::fs::write(
+        cwd_root.join(".agents").join("AGENTS.md"),
+        "LATER-SCOPED-MARKER\n",
+    )
+    .unwrap();
+    let previous_cwd = std::env::current_dir().unwrap();
+    std::env::set_current_dir(&cwd_root).unwrap();
+
+    let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+    let post = |path: &str, body: Value| {
+        let mut headers = auth_headers(serde_json::json!({}));
+        headers["x-workspace-path"] = Value::String(ws.clone());
+        serde_json::json!({
+            "method": "POST",
+            "path": path,
+            "query": {},
+            "headers": headers,
+            "body": body.to_string(),
+        })
+    };
+    let init = dispatch(
+        &mut engine,
+        post("/api/init", serde_json::json!({"workspace": ws})),
+    );
+    assert_eq!(init["status"], 200, "init: {init}");
+    let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+    let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
+    let chat = dispatch(
+        &mut engine,
+        post(
+            "/api/chat",
+            serde_json::json!({
+                "message": "hello there",
+                "sessionId": sid,
+                "clientMessageId": "u40-turn-001",
+            }),
+        ),
+    );
+    assert_eq!(chat["status"], 200, "chat: {chat}");
+    let _events = collect_events(&rx, 30, |e| {
+        event_type(e) == "chat_turn_status"
+            && e.get("state").and_then(|v| v.as_str()) == Some("completed")
+    });
+    unsubscribe_events(sub_id);
+    std::env::set_current_dir(previous_cwd).unwrap();
+
+    let requests = captured.lock().unwrap().clone();
+    let main_req = requests.last().expect("main completion request captured");
+    let main_body_text = main_req.split("\r\n\r\n").nth(1).unwrap_or("");
+    assert!(main_body_text.contains("PROJECT-SCOPED RULES (.agents/AGENTS.md):"));
+    assert!(
+        !main_body_text
+            .contains("PROJECT-SCOPED RULES (.agents/AGENTS.md):\\nLATER-SCOPED-MARKER"),
+        "empty first existing project-rule file must shadow later scoped candidates"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

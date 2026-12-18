@@ -115,7 +115,7 @@ use crate::plugin_tools::{
 };
 use crate::tool_schemas::{
     describe_tools_text, normalize_sub_role, resolve_sub_role, role_allowed_tools,
-    tool_catalog_text, tool_description, tool_schemas,
+    tool_description, tool_discovery_text, tool_schemas,
 };
 use crate::file_tools::{
     execute_apply_patch, execute_glob, execute_grep, execute_list_directory, execute_multi_replace_file_content,
@@ -376,16 +376,21 @@ fn execute_tool_inner(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, descr
         "list_directory" => execute_list_directory(req, tc, args, description),
         "git_action" => execute_git_action(req, tc, args, description),
         "git_worktree" => execute_git_worktree(req, tc, args, description),
-        "schedule" => execute_schedule(args),
+        "schedule" => execute_schedule(req, args),
         "replace_file_content" => execute_replace_file_content(req, tc, args, description),
         "multi_replace_file_content" => execute_multi_replace_file_content(req, tc, args, description),
         "apply_patch" => execute_apply_patch(req, tc, args, description),
         "list_tools" => {
             let mut query = get_str("query");
-            if query.is_empty() {
-                query = get_str("intent");
+            for alias in ["q", "filter", "keyword"] {
+                if query.is_empty() {
+                    query = get_str(alias);
+                }
             }
-            let mut text = tool_catalog_text(&query);
+            let intent = get_str("intent");
+            let limit = args.get("limit").and_then(|v| v.as_f64());
+            let mut text =
+                tool_discovery_text(&query, &intent, limit, team_coordination_enabled());
             let plugin_tools: Vec<String> = crate::plugin_host::tool_schemas(&req.workspace, req.subagent.is_some())
                 .iter()
                 .filter_map(|s| {
@@ -403,20 +408,31 @@ fn execute_tool_inner(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, descr
             (text, false)
         }
         "describe_tool" => {
-            let names: Vec<String> = args
-                .get("names")
-                .and_then(|v| v.as_array())
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let mut names: Vec<String> = Vec::new();
+            for key in ["names", "tools"] {
+                match args.get(key) {
+                    Some(Value::Array(items)) => {
+                        for item in items {
+                            if let Some(name) = item.as_str() {
+                                names.push(name.to_string());
+                            }
+                        }
+                    }
+                    Some(Value::String(name)) => names.push(name.clone()),
+                    _ => {}
+                }
+            }
+            if names.is_empty() {
+                for key in ["tool", "name"] {
+                    if let Some(name) = args.get(key).and_then(|v| v.as_str()) {
+                        names.push(name.to_string());
+                    }
+                }
+            }
             if names.is_empty() {
                 return ("Error: describe_tool requires names:[...]".to_string(), true);
             }
-            let mut text = describe_tools_text(&names);
+            let mut text = describe_tools_text(&names, team_coordination_enabled());
             for name in &names {
                 if let Some(entry) = crate::plugin_host::find_tool(&req.workspace, name) {
                     text.push_str(&format!(
@@ -576,11 +592,31 @@ fn execute_tool_inner(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, descr
                 .map(|items| {
                     items
                         .iter()
-                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .map(|v| match v {
+                            Value::String(s) => s.clone(),
+                            Value::Object(obj) => ["label", "name", "command", "title", "value"]
+                                .iter()
+                                .find_map(|key| obj.get(*key).and_then(|x| x.as_str()))
+                                .map(|s| s.to_string())
+                                .unwrap_or_else(|| v.to_string()),
+                            other => other.to_string(),
+                        })
                         .collect()
                 })
                 .unwrap_or_default();
-            match request_question(&req.session_id, &req.workspace, &question, &options) {
+            let is_multi_select = args
+                .get("isMultiSelect")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let input_type = args.get("type").and_then(|v| v.as_str());
+            match request_question(
+                &req.session_id,
+                &req.workspace,
+                &question,
+                &options,
+                is_multi_select,
+                input_type,
+            ) {
                 Some(answer) => (answer, false),
                 None => ("Question expired or was dismissed".to_string(), true),
             }

@@ -22,18 +22,42 @@ pub(crate) enum Policy {
 pub(crate) fn yolo_mode() -> String {
     // Mirrors getYoloModeState: persisted file is the authority, missing or
     // corrupt state fails closed to "off".
-    let text = std::fs::read_to_string(
-        Path::new(&current_config().config_dir).join("yolo-mode.json"),
-    )
-    .unwrap_or_default();
+    //
+    // Revocation must apply immediately, so the file is still consulted on
+    // every check; only the JSON parse is cached, keyed by file stamp.
+    let path = Path::new(&current_config().config_dir).join("yolo-mode.json");
+    let stamp = yolo_mode_stamp(&path);
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<((u128, u64), String)>>> =
+        std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if let (Some(stamp), Ok(guard)) = (stamp, cache.lock()) {
+        if let Some((cached_stamp, mode)) = guard.as_ref() {
+            if *cached_stamp == stamp {
+                return mode.clone();
+            }
+        }
+    }
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
     let mode = serde_json::from_str::<Value>(&text)
         .ok()
         .and_then(|v| v.get("mode").and_then(|m| m.as_str()).map(|s| s.to_string()))
         .unwrap_or_default();
-    match mode.as_str() {
+    let mode = match mode.as_str() {
         "scoped" | "full" => mode,
         _ => "off".to_string(),
+    };
+    if let (Some(stamp), Ok(mut guard)) = (stamp, cache.lock()) {
+        *guard = Some((stamp, mode.clone()));
     }
+    mode
+}
+
+/// Cheap change detector for `yolo-mode.json` (mtime + size).
+fn yolo_mode_stamp(path: &Path) -> Option<(u128, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?;
+    let since_epoch = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some((since_epoch.as_nanos(), meta.len()))
 }
 
 pub(crate) fn normalize_cmp_path(p: &str) -> String {
@@ -298,8 +322,13 @@ pub(crate) fn collect_read_paths(args: &Value) -> Vec<String> {
     out
 }
 
-pub(crate) fn collect_writes(args: &Value) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = Vec::new();
+pub(crate) fn collect_writes(args: &Value) -> Vec<(String, String, bool)> {
+    let top_overwrite = args
+        .get("overwrite")
+        .or_else(|| args.get("Overwrite"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let mut out: Vec<(String, String, bool)> = Vec::new();
     if let Some(items) = args.get("files").and_then(|v| v.as_array()) {
         for item in items {
             let path = item
@@ -313,7 +342,12 @@ pub(crate) fn collect_writes(args: &Value) -> Vec<(String, String)> {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            out.push((path, content));
+            let overwrite = item
+                .get("overwrite")
+                .or_else(|| item.get("Overwrite"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(top_overwrite);
+            out.push((path, content, overwrite));
         }
     }
     if out.is_empty() {
@@ -329,7 +363,7 @@ pub(crate) fn collect_writes(args: &Value) -> Vec<(String, String)> {
             .unwrap_or("")
             .to_string();
         if !path.is_empty() {
-            out.push((path, content));
+            out.push((path, content, top_overwrite));
         }
     }
     out
@@ -443,8 +477,67 @@ pub(crate) fn glob_workspace(root: &str, pattern: &str) -> String {
     }
 }
 
-pub(crate) fn tool_schemas_filtered(req: &TurnRequest) -> Value {
-    let all = tool_schemas();
+/// True only when the whole message is an unambiguous greeting, thanks or
+/// acknowledgement. Mirrors the TS `conversation` request category, which
+/// exposes just `switch_mode`; anything longer or mixed keeps the full toolset.
+pub(crate) fn is_simple_conversation(text: &str) -> bool {
+    let normalized = text
+        .trim()
+        .to_lowercase()
+        .trim_matches(|c: char| c.is_whitespace() || matches!(c, '.' | '!' | '?' | ',' | '~' | '…'))
+        .to_string();
+    if normalized.is_empty() || normalized.chars().count() > 24 {
+        return false;
+    }
+    const PHRASES: &[&str] = &[
+        "hi", "hai", "hey", "hello", "halo", "yo", "p", "hi there", "hello there",
+        "good morning", "good afternoon", "good evening", "good night",
+        "selamat pagi", "selamat siang", "selamat sore", "selamat malam",
+        "pagi", "siang", "sore", "malam", "apa kabar", "kabar baik",
+        "thanks", "thank you", "thanks a lot", "thx", "ty", "makasih", "terima kasih",
+        "ok", "okay", "oke", "sip", "mantap", "nice", "great", "cool",
+        "bye", "goodbye", "dadah", "see you", "test", "tes", "ping",
+    ];
+    PHRASES.contains(&normalized.as_str())
+}
+
+pub(crate) fn tool_schemas_filtered(req: &TurnRequest, conversation: bool) -> Value {
+    let mut all = tool_schemas();
+    // Plugin-contributed tools join the catalog before tier/role filtering so
+    // the same gates apply to them as to built-ins.
+    if let Some(items) = all.as_array_mut() {
+        let known: std::collections::HashSet<String> = items
+            .iter()
+            .filter_map(|i| i.pointer("/function/name").and_then(|v| v.as_str()))
+            .map(|s| s.to_string())
+            .collect();
+        for schema in crate::plugin_host::tool_schemas(&req.workspace, req.subagent.is_some()) {
+            let name = schema
+                .pointer("/function/name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if !known.contains(&name) {
+                items.push(schema);
+            }
+        }
+    }
+    if conversation && req.agent_profile != "studio" {
+        // Same minimal exposure as the TS conversation category. `switch_mode`
+        // stays callable so the model can leave a read-only mode if needed.
+        if let Some(items) = all.as_array() {
+            return Value::Array(
+                items
+                    .iter()
+                    .filter(|item| {
+                        item.pointer("/function/name").and_then(|v| v.as_str()) == Some("switch_mode")
+                    })
+                    .cloned()
+                    .collect(),
+            );
+        }
+        return all;
+    }
     if req.agent_profile == "studio" {
         if let Some(items) = all.as_array() {
             return Value::Array(
@@ -538,3 +631,74 @@ pub(crate) fn scope_denied() -> (String, bool) {
     )
 }
 
+#[cfg(test)]
+mod conversation_fast_path_tests {
+    use super::{is_simple_conversation, tool_schemas_filtered};
+    use crate::host::TurnRequest;
+
+    fn request() -> TurnRequest {
+        TurnRequest {
+            session_id: "sess_policy_conversation".to_string(),
+            workspace: ".".to_string(),
+            client_mode: "tline".to_string(),
+            agent_profile: "single".to_string(),
+            provider_base_url: "http://127.0.0.1:1/v1".to_string(),
+            provider_api_key: String::new(),
+            provider_model: "stub-model".to_string(),
+            provider_type: "openai".to_string(),
+            provider_error: String::new(),
+            provider_headers: Vec::new(),
+            system_prompt: String::new(),
+            model_limit: 0,
+            working_limit: 0,
+            subagent: None,
+        }
+    }
+
+    #[test]
+    fn unambiguous_greetings_and_acknowledgements_are_conversation() {
+        for text in ["hai", "Hai!", "hello", "halo.", "  thanks  ", "makasih", "oke", "pagi", "test"] {
+            assert!(is_simple_conversation(text), "expected conversation for {text:?}");
+        }
+    }
+
+    #[test]
+    fn actionable_or_mixed_text_keeps_the_toolset() {
+        for text in [
+            "hi, audit the repo",
+            "audit",
+            "hai tolong cek build",
+            "thanks for the fix, now run tests",
+            "run_command ls",
+            "test the login flow",
+            "",
+        ] {
+            assert!(!is_simple_conversation(text), "expected tools for {text:?}");
+        }
+    }
+
+    #[test]
+    fn conversation_turn_exposes_only_switch_mode() {
+        let all = tool_schemas_filtered(&request(), false);
+        let conversation = tool_schemas_filtered(&request(), true);
+
+        let all_items = all.as_array().expect("full catalog");
+        let conversation_items = conversation.as_array().expect("conversation catalog");
+        assert!(all_items.len() > 100, "full catalog shrank unexpectedly");
+        assert_eq!(conversation_items.len(), 1, "conversation must expose one tool");
+        assert_eq!(
+            conversation_items[0]
+                .pointer("/function/name")
+                .and_then(|v| v.as_str()),
+            Some("switch_mode")
+        );
+
+        let all_bytes = serde_json::to_string(&all).unwrap().len();
+        let conversation_bytes = serde_json::to_string(&conversation).unwrap().len();
+        // The greeting prompt must shrink by ~two orders of magnitude, not a few percent.
+        assert!(
+            conversation_bytes * 50 < all_bytes,
+            "expected a large catalog drop, got {conversation_bytes} vs {all_bytes} bytes"
+        );
+    }
+}

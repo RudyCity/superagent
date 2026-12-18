@@ -1117,7 +1117,7 @@ fn loose_ws(v) {
 }
 
 fn accept_turn(session_id, workspace, client_mode, turn_id, msg_json) {
-    if s_len(msg_json) > 33554432 {
+    if sa_utf8_byte_len(msg_json) > 33554432 {
         return #{ok: false, error: "Chat payload exceeds durable turn size limit", state: "", duplicate: false};
     }
     let digest = sa_sha256_hex(msg_json);
@@ -1336,19 +1336,17 @@ fn build_system_prompt(workspace, session_id, msg_json, client_mode, agent_profi
     let loaded_path = "";
     let scoped = [workspace + "/.agents/AGENTS.md", workspace + "/.agents/agents.md", cwd + "/.agents/AGENTS.md", cwd + "/.agents/agents.md"];
     for p in scoped {
-        if loaded_path == "" {
+        if loaded_path == "" && sa_file_exists(p) {
             let content = sa_read_file(p);
-            if content != "" {
-                parts.push("PROJECT-SCOPED RULES (.agents/AGENTS.md):\n" + content);
-                loaded_path = p;
-            }
+            parts.push("PROJECT-SCOPED RULES (.agents/AGENTS.md):\n" + content);
+            loaded_path = p;
         }
     }
     let skill_rows = [];
     for key in ["instruction-fidelity"] {
         let found = "";
         let header = "";
-        for cand in [workspace + "/.agents/skills/" + key + "/SKILL.md", cwd + "/.agents/skills/" + key + "/SKILL.md"] {
+        for cand in [workspace + "/.agents/skills/" + key + "/SKILL.md", cwd + "/.agents/skills/" + key + "/SKILL.md", sa_package_root() + "/.agents/skills/" + key + "/SKILL.md"] {
             if found == "" {
                 let content = sa_read_file(cand);
                 if content != "" {
@@ -1557,6 +1555,8 @@ fn init_route(req) {
     if profile == "studio" && !valid_studio_session_id(sid) {
         return resp(400, "{\"error\":\"A Studio agent session requires a sessionId starting with 'studio-'.\",\"code\":\"STUDIO_SESSION_ID_REQUIRED\"}");
     }
+    // U15 init side effects: trusted-directory DB row + git safe.directory.
+    sa_trust_workspace(target);
     // Slice 81: init already carries the client zone on the desktop/T-Line
     // bootstrap; validated and stored for the time-context block.
     let init_tz = jget(body, "browserTimeZone");

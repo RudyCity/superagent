@@ -5,68 +5,60 @@ use serde_json::Value;
 
 use crate::host::{http_get_full, http_get_text, load_model_config_json};
 
-fn html_to_text(html: &str) -> String {
-    let lower = html.to_lowercase();
-    let mut cleaned = String::with_capacity(html.len());
-    let mut rest = html;
-    let mut rest_lower = lower.as_str();
-    loop {
-        let script_at = rest_lower.find("<script");
-        let style_at = rest_lower.find("<style");
-        let cut = match (script_at, style_at) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        };
-        match cut {
-            None => {
-                cleaned.push_str(rest);
-                break;
-            }
-            Some(idx) => {
-                cleaned.push_str(&rest[..idx]);
-                let close_tag = if rest_lower[idx..].starts_with("<script") {
-                    "</script>"
+fn html_to_markdown(html: &str) -> String {
+    let mut md = html.to_string();
+    for tag in [
+        "script", "style", "head", "nav", "footer", "iframe", "noscript", "header",
+    ] {
+        let pattern = format!(r"(?is)<{tag}\b[^>]*>.*?</{tag}>");
+        if let Ok(re) = regex::Regex::new(&pattern) {
+            md = re.replace_all(&md, "").into_owned();
+        }
+    }
+    for (tag, prefix) in [("h1", "#"), ("h2", "##"), ("h3", "###"), ("h4", "####")] {
+        let pattern = format!(r"(?is)<{tag}\b[^>]*>(.*?)</{tag}>");
+        if let Ok(re) = regex::Regex::new(&pattern) {
+            let replacement = format!("\n{prefix} $1\n");
+            md = re.replace_all(&md, replacement.as_str()).into_owned();
+        }
+    }
+    let strip_tags = regex::Regex::new(r"(?s)<[^>]+>").unwrap();
+    if let Ok(re) = regex::Regex::new(r#"(?is)<a\b[^>]*href="([^"]*)"[^>]*>(.*?)</a>"#) {
+        md = re
+            .replace_all(&md, |caps: &regex::Captures| {
+                let text = strip_tags.replace_all(&caps[2], "").trim().to_string();
+                if text.is_empty() {
+                    String::new()
                 } else {
-                    "</style>"
-                };
-                match rest_lower[idx..].find(close_tag) {
-                    Some(end) => {
-                        let advance = idx + end + close_tag.len();
-                        rest = &rest[advance..];
-                        rest_lower = &rest_lower[advance..];
-                    }
-                    None => break,
+                    format!("[{text}]({})", &caps[1])
                 }
-            }
-        }
+            })
+            .into_owned();
     }
-    let mut no_tags = String::with_capacity(cleaned.len());
-    let mut in_tag = false;
-    for ch in cleaned.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ => {
-                if !in_tag {
-                    no_tags.push(ch);
-                }
-            }
-        }
+    if let Ok(re) = regex::Regex::new(r"(?is)<li\b[^>]*>(.*?)</li>") {
+        md = re.replace_all(&md, "\n* $1").into_owned();
     }
-    let decoded = no_tags
+    if let Ok(re) = regex::Regex::new(r"(?is)<p\b[^>]*>(.*?)</p>") {
+        md = re.replace_all(&md, "\n\n$1\n\n").into_owned();
+    }
+    if let Ok(re) = regex::Regex::new(r"(?is)<br\s*/?>") {
+        md = re.replace_all(&md, "\n").into_owned();
+    }
+    md = strip_tags.replace_all(&md, " ").into_owned();
+    md = md
         .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&amp;", "&");
-    let joined: String = decoded
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    joined.chars().take(256_000).collect()
+        .replace("&#39;", "'");
+    if let Ok(re) = regex::Regex::new(r"[ \t]+") {
+        md = re.replace_all(&md, " ").into_owned();
+    }
+    if let Ok(re) = regex::Regex::new(r"\n\s*\n\s*\n+") {
+        md = re.replace_all(&md, "\n\n").into_owned();
+    }
+    md.trim().to_string()
 }
 
 pub(crate) fn execute_fetch_url(args: &Value) -> (String, bool) {
@@ -89,7 +81,10 @@ pub(crate) fn execute_fetch_url(args: &Value) -> (String, bool) {
                     Err(_) => (body.chars().take(256_000).collect(), false),
                 }
             } else if content_type.contains("html") {
-                (html_to_text(&body), false)
+                (
+                    html_to_markdown(&body).chars().take(256_000).collect(),
+                    false,
+                )
             } else {
                 (body.chars().take(256_000).collect(), false)
             }
@@ -854,3 +849,26 @@ pub(crate) fn execute_web_search(args: &Value) -> (String, bool) {
     }
 }
 
+#[cfg(test)]
+mod html_markdown_tests {
+    use super::html_to_markdown;
+
+    #[test]
+    fn converts_headings_links_lists_paragraphs_and_entities() {
+        let html = r#"<html><head><title>T</title></head><body><header>HEADER</header><h1>Title</h1><p>Hello <b>bold</b><br>next</p><a href="https://example.com">Link <span>me</span></a><ul><li>one</li><li>two</li></ul><script>evil()</script><footer>FOOT</footer><p>Tom &amp; Jerry&nbsp;!</p></body></html>"#;
+        let md = html_to_markdown(html);
+        for absent in ["evil()", "FOOT", "HEADER", "<h1>"] {
+            assert!(!md.contains(absent), "unexpected {absent:?} in: {md}");
+        }
+        for expected in [
+            "# Title",
+            "Hello bold",
+            "next",
+            "[Link me](https://example.com)",
+            "* one",
+            "Tom & Jerry !",
+        ] {
+            assert!(md.contains(expected), "missing {expected:?} in: {md}");
+        }
+    }
+}

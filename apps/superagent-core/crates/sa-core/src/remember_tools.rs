@@ -776,7 +776,7 @@ fn confirm_remember_mutation(
         _ => return None,
     };
     let options = vec!["Yes".to_string(), "No".to_string()];
-    match request_question(&req.session_id, &req.workspace, &prompt, &options) {
+    match request_question(&req.session_id, &req.workspace, &prompt, &options, false, None) {
         Some(answer) if answer == "Yes" => None,
         Some(_) => Some((
             format!("{name} cancelled; no memory was changed."),

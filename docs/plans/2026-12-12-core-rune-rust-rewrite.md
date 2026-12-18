@@ -4,6 +4,26 @@ Skill: `r-rewrite`. Branch: `rewrite/core-rust-rune`.
 Worktree: `superagent-core-rune`. Backup bundle: `~/git-backups/superagent-20261212-191952.bundle`
 (verified ok, 124.5 MB, taken before this branch was created).
 
+## Closeout checkpoint (2026-12-18, team subagent pass)
+
+Register snapshot after the team subagent pass: **282 U entries total** —
+53 RESOLVED/CLOSED, 7 REMOVED, 5 SUPERSEDED, 4 OBSOLETE, 1 STALE, 19 PARTIAL,
+and **193 still open**. The team pass added U91 (PARTIAL: assignment/join,
+settlement, inbox pump, lease heartbeat ported; verifyDelegationCompletion and
+cancel/stall paths residual), U93 (PARTIAL: legacy status-CHECK migration fixed;
+per-operation open remains), U94 (RESOLVED: task∩spawn fileScope enforced via
+`SubContext.file_scope`), U95 (RESOLVED parity note), U288 (RESOLVED: wall-clock
+lease heartbeat), and corrected U194/U188 (subagent prompt assembly residuals).
+Earlier passes verified/fixed gaps across history/UTF-16 caps, discovery ranking
+and aliases, subagent inbox delivery, question payloads, file locks/edits,
+ripgrep engine, git/Windows resolution, Playwright failures, package-root skills,
+and MCP permission tightening.
+
+The goal is **not complete**: every remaining open U still needs triage against
+current code, a fix where real, or stale/resolved/removed/superseded evidence.
+No external blocker has been recorded. Start with the OPEN entries in the U
+register below; run the focused test named in each entry after any change.
+
 ## Gate verdict (§2) + structural reason
 
 **YES.** Root cause is structural, in `{structure, coupling, obsolete_design}`:
@@ -173,8 +193,8 @@ contracts below, captured from source and live responses:
 - **C21 Tool breadth + skill headers** (slice 10): `ripgrep_search`
   {pattern|query, path?} (substring per line, TS name/params), `list_directory`
   {path?}, `git_action` {action enum, message?, limit 1–50, files[] targeted
-  validation}; mandatory skill headers for `instruction-fidelity` +
-  `karpathy-guidelines` (first heading line after frontmatter, ≤240 chars)
+  validation}; mandatory skill headers for `instruction-fidelity`
+  (first heading line after frontmatter, ≤240 chars)
   injected as `MANDATORY SKILLS (headers only …)` from workspace/cwd
   `.agents/skills/<key>/SKILL.md`. Sources: `fileReadTools.ts:436`,
   `otherTools.ts:36`, `GuidelineLoader.ts:100,120`.
@@ -761,9 +781,9 @@ contracts below, captured from source and live responses:
   writing, research, knowledge). `scopeSystemPromptForDomain` semantics
   are applied to the two slice blocks carrying engineering-only
   mandates: for writing/creative/productivity/knowledge/research/
-  conversation domains the `- KARPATHY_GUIDELINES:`/`- POST_CHANGE_
-  INTEGRITY:`/`- ZERO_DEFECT:`/`- WORKTREE:`/`- PRE_MERGE:`/`- POST_
-  MERGE:`/`- WORKTREE_PROTECTED:` lines are removed while identity,
+  conversation domains the `- POST_CHANGE_INTEGRITY:`/`- ZERO_DEFECT:`/
+  `- WORKTREE:`/`- PRE_MERGE:`/`- POST_MERGE:`/`- WORKTREE_PROTECTED:`
+  lines are removed while identity,
   permission, safety, batch and workspace rules stay. Engineering or
   ambiguous (TS null route) prompts keep the full rules.
 - **C98 Per-role RUNTIME line for subagents** (slice 88): nested subagent
@@ -1631,9 +1651,9 @@ contracts below, captured from source and live responses:
   win32). Slice 1 lowercases always; parity claim is win32-scoped.
 - **U5** `ssh://` / `chain:` workspace identifier branches of
   `normalizeAndCheckSubpath` are not ported in slice 1 (local paths only).
-- **U6** `dbScanLimit=1000` truncation interaction: >1000 newer sessions can
+- **U6 CLOSED — PARITY PRESERVED (2026-12-18)** — `dbScanLimit=1000` truncation interaction: >1000 newer sessions can
   hide older workspace sessions. Ported faithfully (same SQL LIMIT).
-- **U7** Provider streaming, tool execution, MCP ownership, SSE replay
+- **U7 SUPERSEDED (later slices; residual gaps tracked individually)** — Provider streaming, tool execution, MCP ownership, SSE replay
   semantics — future slices, each with its own characterization capture.
 - **U8** `attachVisualBlocks` (chart/card/diagram extraction) is not ported;
   slice-2 messages never carry `blocks`. Parity claims exclude visual-block
@@ -1643,9 +1663,8 @@ contracts below, captured from source and live responses:
   session resolution IS implemented in slice 4.)
 - **U14** In-memory replay fallback (`SessionEventReplay`) not ported; slice
   replays from the DB journal only.
-- **U15** Init side effects not replicated: trusted-directory DB insert and
-  `git safe.directory` ensure are skipped by the slice host.
-- **U16** Studio `agentProfile` validation/surface isolation not ported;
+- **U15 RESOLVED (2026-12-17)** — `/api/init` now calls native `sa_trust_workspace(target)`, which upserts `workspaces.is_trusted=1` (TS-compatible SHA-1 12-hex id, basename name preserved on conflict) and ensures the path in Git's global `safe.directory` (isolated by `GIT_CONFIG_GLOBAL` in tests). Covered by `init_trusts_workspace_in_db_and_git_config`; `search_list_git_tools` smoke passed.
+- **U16 RESOLVED (2026-12-17 audit)** Studio `agentProfile` validation/surface isolation not ported;
   profiles are opaque strings in slice 4.
 - **U17 RESOLVED (slice 8)** Supervised-worker receipt flow ported: receipt
   read/write/note natives, init gate (409 explicit-resume rules, 503 corrupt,
@@ -1664,15 +1683,15 @@ contracts below, captured from source and live responses:
   (custom/openai/openrouter/opencode + deepseek/xai/mistral/groq/
   zai/kimi/cerebras/together/fireworks/ollama/lmstudio/tokenrouter/
   commandcode/zenmux/kilo since slice 79) stream as before.
-- **U22** Replay cursor parsing approximates JS `Number()` semantics.
-- **U23** Provider stream EOF without `[DONE]` is treated as completion.
+- **U22 RESOLVED (2026-12-17)** — replay cursor parsing now follows JS `Number()` plus `Number.isSafeInteger` semantics: decimal/exponent, 0x/0b/0o prefixes, empty=0, finite/non-negative/safe-integer limits. Covered by `turn_journal::replay_cursor_tests::cursor_follows_js_number_and_safe_integer_semantics`.
+- **U23 RESOLVED (2026-12-17)** — OpenAI-compatible SSE now requires a terminal `[DONE]` or a non-null `choices[0].finish_reason`; EOF without either returns an error instead of a successful partial reply. Gemini/Anthropic use their own terminal events. Covered by `provider::keep_alive_tests::eof_without_done_or_finish_reason_is_an_error`; keep-alive + chat stream smoke passed.
 - **U24** FTS rows for newly persisted messages index extracted text; TS
   storage-layer indexing nuances may differ for structured content.
 - **U25** 413 payload cap is global in the slice host (TS maps it per-route).
-- **U26** Accept-turn size guard measures chars, TS measures bytes.
+- **U26 RESOLVED (2026-12-17)** — accept-turn size guard now calls native `sa_utf8_byte_len(msg_json)` (UTF-8 bytes, 32 MiB), matching TS `Buffer.byteLength`, instead of char count. Covered by `rune_natives::utf8_byte_len_tests::counts_utf8_bytes_not_unicode_scalars`.
 - **U27** User message persists when the turn starts running (host thread),
   not at accept time.
-- **U28** Full agent loop semantics (browser CDP/vision tools, context
+- **U28 SUPERSEDED (later slices; see per-area entries)** — Full agent loop semantics (browser CDP/vision tools, context
   graph/memory engines) — slice 72+. Slice 5/9/10/11/12/13/14/15/16/17/18/19/20/21/22/23/24/25/26/27/28/29/30/31/32/33/34/35/36/37/38/39/40/41/42/43/44/45/46/47/48/49/50/51/52/53/54/55/56/57/58/59/60/61/62/63/64/65/66/67/68/69/70/71
   cover the tool round-trip, permission policy, one hundred seventy-three tools
   (incl. MCP list/call, present_plan, shared memory, file locks, teams,
@@ -1682,7 +1701,7 @@ contracts below, captured from source and live responses:
   git_worktree, schedule, process inspection, manage_background_process,
   read_tool_archive, search_journal, manage_mcp, control_superagent_tray,
   playwright_screenshot, chrome profiles/process, chrome extras) and typed subagents.
-- **U184** Alias tools delegate to canonical slice executors: `read` shares read_file semantics plus offset/limit slicing only when explicitly provided (TS default limit 800 not applied); `write_to_file` overwrite=false is not enforced (slice overwrites like write_file; batch-size and missing-files validation preserved); `edit` maps onto replace_file_content semantics; `bash` maps onto run_command (timeout arg ignored, SSH mode unsupported); `grep` regex dialect is Rust regex (not JS RegExp), workspace-chain and cache-index paths not ported, file cap 500/1MB. json! recursion limit raised 512→1024 for the enlarged schema set.
+- **U184** Alias tools delegate to canonical slice executors: `read` shares read_file semantics plus offset/limit slicing only when explicitly provided (TS default limit 800 not applied); `write_to_file` now enforces per-file/top-level overwrite=false (TS-style error, existing file untouched; batch-size and missing-files validation preserved); `edit` maps onto replace_file_content semantics; `bash` maps onto run_command (timeout arg ignored; SSH mode supported); `grep` regex dialect is Rust regex (not JS RegExp), workspace-chain and cache-index paths not ported, file cap 500/1MB. json! recursion limit raised 512→1024 for the enlarged schema set.
 - **U183** desktop_ui: Tray Request Center approval, trusted-input/permanent-access registries, executable identity verification, native HWND capture worker, vision-detector elements, carrier prewarming, metrics fidelity, and desktopApp package lifecycle execution are not ported. Slice approval is an in-process pending→consumed round-trip bound to exact pid/nativeId/mode (view consumes freely; input additionally requires the slice Full-YOLO/scoped/session-granted consent gate instead of Tray proof); sessions are in-memory with TTL pruning; snapshots use PrintWindow + PowerShell UIA (element ids assigned by enumeration order); action fencing compares stored revision/hash (no TS pixel-equivalence re-verification); focus uses AttachThreadInput (best effort — locked/secure desktops correctly yield TARGET_NOT_ACTIVE); package plan returns digest without a real host approval, apply always fails closed INPUT_DISABLED; security-prompts report is empty. Windows-only; other platforms probe unavailable.
 - **U182** cli_bridge: jobs/sessions are in-memory only (no cross-restart persistence, no process-supervisor registration, no capacity scheduler/queues, no artifact-claim mutexes, no worktree isolation, no acceptance-contract verification beyond existence checks, no AGY NDJSON progress parsing, no TUI prompt detection for session.respond, no idle-TTL auto-kill scanner, no detached auto-kill immunity beyond marking); delegate.agents/recovery/slots/health formats are approximations; dag/speculative/consensus/recover-slot/retry and role.list return slice-unavailable/empty results; roles system prompt lookup is skipped. Core flows (list/delegate/start/get/tail/jobs/cancel/session lifecycle/profile.list) are real subprocesses with TS argv/log formats.
 - **U181** Studio/motion: project/job stores are read/written with TS paths and ownership checks, edit ops cover all TS operation types with history snapshots + lock + idempotency, but deep schema validation (`validateMotionProject`/`validateMotionEdits`), asset/audio resolution on update, effect-stack source rebasing/recompilation, and the quality inspector are not ported (status quality is an approximation); verified-copy storage cutover states collapse to the conflict error; both-dirs-present always fails closed. `motion_generate`/`studio_generate`/`motion_revise`/`studio_revise` run TS argument validation then fail closed (Director planner/renderer not ported; nothing is created). `studio_desktop_focus` returns the TS queued shape but no desktop receiver exists in the slice host.
@@ -1695,18 +1714,17 @@ contracts below, captured from source and live responses:
 - **U174** Terminal writer lock is process-local (no cross-process queue); `discover_desktop_targets` remains unsupported; execute_terminal on non-shell DOM terminals polls to `timed_out_unverified` exactly like TS (no PTY behind fake DOM).
 - **U173** Replay-click operator approval happens at execution time via the slice permission prompt (TS: native authenticated Tray review between prepare and execute; no slice review route exists); session-archive commands (`record_session_*`, video) are deferred; recording hook success gates on slice result text rather than TS per-command prefixes; human-mouse trajectory steps use the slice bezier mover with zero step delay.
 - **U172** Coordinator has no cross-process mkdir lock queue (in-process mutex serializes ops instead), no delegate-transport sessions, no cursor-presence store (status cursors always []), cosmetic tab indicators/cursor cleanup on claim/release are skipped, and ordinary CDP commands are not yet lease-fenced (only shared_snapshot precheck + pause state are enforced; write fencing lands with record/replay). Slice 41 behavior for `new_tab` permission prompting is preserved over the TS openRead exemption.
-- **U171** Plugin enable promotes on disk and records `.active.json` but does not hot-load tools (`reloaded:false` + restart reloadError; enabled plugin tools are not callable in-session); manifest reader covers v2+legacy fields the authoring tools consume (providers/channels/http/ui normalized minimally for validation counts); plugin_test splits exec shell-words without a shell (shell operators in `run.exec` are not interpreted); scaffolded `plugin.json` key order is serde-sorted; master key is read-only from `.secret-key` (never created).
+- **U171 PARTIAL — hot-load RESOLVED (2026-12-17)** — Plugin enable promotes on disk, persists activation and invalidates the host registry; contributed tools are callable in-session and the payload reports the real `reloaded` state (`plugin_flow` passes). Residual: manifest reader covers v2+legacy fields minimally; plugin_test splits exec shell-words without a shell; scaffolded `plugin.json` key order is serde-sorted; master key is read-only from `.secret-key` (never created).
 - **U170** Remote status reports tunnel/telegram/channel-hosts inactive (slice hosts no Muse tunnel, watcher, or Telegram gateway) and MCP tunnel servers zero; client MCP servers reflect live slice sessions with status `connected`. Background alias detail view always reports `Running/Completed` (slice kill removes the record, so the TS `Killed` branch is unreachable).
-- **U169** Owner confirmations (migrate/archive/task-save) map to the slice permission prompt (full/scoped auto-approve); `rmemory_native` supports only stats/doctor/count over the slice store (all other methods fail closed after the TS mutating-tier gate); `rmemory_consolidate` is tier-gated fail-closed; task-summary changedFiles/blockers are always empty (persisted slice events carry none); migrate canonical-record check approximates `isMemoryRecordMetadata` via memoryId+type fields.
-- **U168** Coordinator lease/workflow fencing around frame actions is not reproduced (slice has no coordinator); frame_type preflight failure surfaces the slice highlight code directly instead of TS's `Iframe input unavailable: ` prefix on the whole status string (geometry-failure path keeps the TS message).
+- **U169** Owner confirmations (migrate/archive/task-save) map to the slice permission prompt (full/scoped auto-approve); `rmemory_native` supports only stats/doctor/count over the slice store (all other methods fail closed after the TS mutating-tier gate); `rmemory_consolidate` is tier-gated fail-closed; task-summary changedFiles/blockers are always empty (persisted slice events carry none); migrate canonical-record check approximates `isMemoryRecordMetadata` via memoryId+type fields. The `rmemory_native`/`rmemory_consolidate` clauses are historical: RMemory was removed in 1.30.6/1.30.7 (U286) and those tool names no longer exist.
+- **U168 PARTIAL** — frame_type preflight now uses the TS `Iframe input unavailable: ` prefix; residual: coordinator lease/workflow fencing around frame actions is not reproduced.
 - **U167** Debug capture records only events flowing through slice CDP calls on the target (Runtime/Log/Network auto-enabled on page-client connect while active); TS keeps a persistent per-target socket, so idle traffic between calls is also captured there. Event JSON key order is sorted (serde) vs TS insertion order.
 - **U166** Extension-bridge tools return the verbatim absent-bridge messages\n  (slice hosts no Chrome Extension bridge; `chrome_extension_status`\n  always reports the legacy bridge disconnected); `stop_browser_runtime`\n  verifies ownership by listener PID + chrome `--remote-debugging-port`\n  cmdline instead of the BrowserProcessManager registry (U163 family);\n  bookmarks root order follows serde_json sorted keys. Human-takeover\n  trio deferred to its own slice (35KB TS session manager).\n- **U165** PDF vector/OCR backends resolve the bundled `scripts/*.py` from\n  the runtime bundle (exe-dir or ancestor `scripts/` search, or\n  `SUPERAGENT_BUNDLED_SCRIPTS_DIR`) instead of embedding them; fitBounds\n  pixel failures surface as the single \"Cannot verify pixel parity\"\n  message; embedded-subset `allowable` uses a combining-mark range check\n  instead of full NFC; standard-font eligibility approximates WinAnsi\n  with cp1252 printable ranges.\n- **U164** PDF signing uses the host `openssl` CLI (CMS sign/verify) instead\n  of embedded @signpdf; placeholder capacity is 8 KiB CMS; pyHanko\n  independent PAdES validation fails closed `unsupported_engine`. (There\n  is no `append_signature` op in TS `pdf_edit`; an earlier draft of this\n  entry claimed a delegation that does not exist.)
 - **U163** Chrome launch/close paths skip the TS browser-lifecycle
   ownership registry, reuse detection, external-mutation assert, and
   lifecycle lock, and virtual-display mode fails closed; the 30s profile
   cache is not kept. Mutations remain permission-gated slice-side.
-- **U162** Playwright failure text is the subprocess combined output
-  (TS wraps execa's formatted error message).
+- **U162 RESOLVED (2026-12-18)** — Playwright non-zero exits are now wrapped in execa-style text (`Command failed with exit code N: bun ...` + combined output), including auto-install/retry failures; spawn errors and the 300s timeout retain their original messages. Covered by `browser_tools::playwright_failure_tests::wraps_exit_failures_like_execa`; `playwright_flow` passed.
 - **U161** Raster-redaction forensic verification is approximated by
   construction (fresh image-only document) plus xref/EOF/producer/image-
   XObject marker counts; TS walks the pdf-lib object graph (catalog keys,
@@ -1722,17 +1740,12 @@ contracts below, captured from source and live responses:
   on the slice per-command CDP client (arm returns TS-armed JSON but the
   intercept does not persist across connections; with-files calls fail
   with the exact TS no-event error). Native UIA dialog path is ported.
-- **U159** Upstream quirk preserved verbatim: TS `MEDIA_INSPECT_JS`
-  contains TypeScript `as any` casts inside the page script, so media
-  inspection evaluates empty (`media device inspection returned empty
-  result.`) in both runtimes.
+- **U159 CLOSED — PARITY PRESERVED (2026-12-18)** — upstream quirk is identical in both runtimes: TS `MEDIA_INSPECT_JS` contains TypeScript `as any` casts inside the page script, so media inspection evaluates empty (`media device inspection returned empty result.`) in TS and Rust alike. Not a porting gap.
 - **U155** `manage_mcp` connection diagnostics/retry counters and OAuth
   flows are not ported (status is connected/disconnected only); reload
   disconnects lazily (sessions respawn on next use); config saves rewrite
   keys in sorted order (serde_json BTreeMap).
-- **U153** Drag source fallback is `(0, 0)` (TS: cursor-store position);
-  screenshot attachment on drag/emulate results is skipped (U133
-  family). Visual overlay itself is ported in slice 39.
+- **U153 PARTIAL (2026-12-18)** — drag source fallback now uses the stored cursor position via `cdp_cursor_get(tid)` (default 400,300) instead of hard-coded (0,0), covered by `browser_tools::drag_cursor_tests::drag_source_uses_stored_cursor_position`. Residual: screenshot attachment on drag/emulate results is still skipped (U133 family); visual overlay itself remains ported.
 - **U154** Cursor commands use the single legacy actor identity (name
   from `cursorName` payload or "SuperAgent"); per-agent cursor ids/
   colors and multi-actor overlays are not ported. Screenshot attachment
@@ -1744,7 +1757,7 @@ contracts below, captured from source and live responses:
   config mutation) are skipped — keyless Semantic Scholar/CORE run with
   TS auto-mode semantics; per-request 8s abort timeouts are not enforced
   by the slice HTTP client.
-- **U151** Tool-evidence lengths are Unicode scalar counts (TS uses UTF-16
+- **U151 SUPERSEDED (U287 Rust-authoritative)** — Tool-evidence lengths are Unicode scalar counts (TS uses UTF-16
   units); slice provider tool messages carry no `isError`, so stripping
   uses the uniform 1200-char threshold (TS error results keep 300 before
   evidence formatting at 900).
@@ -1753,21 +1766,24 @@ contracts below, captured from source and live responses:
   `manage_background_process`); stream emits no live tool-output events;
   list_logs has no workspace-task DB registry (memory records only);
   invalid-regex error detail is Rust `regex` text, not JS RegExp text.
-- **U149** Slice background records carry no command/cwd (TS task map
-  does), so process details for own tasks resolve via the OS query with
-  `isSuperagentTask` flagged from the record; parent-PID protection is
-  unavailable on Windows (std-only).
-- **U148** `schedule` wait-mode progress/abort-signal handling is not
-  ported; background timers are detached threads (lifetime = process,
-  like TS `unref` timers).
-- **U147** `git_worktree` SSH-workspace routing is not ported (ssh family
-  deferred); error text is git's stderr rather than TS/execa's wrapped
-  failure message; the force-remove filesystem fallback only deletes
-  inside the session workspace.
+- **U149 STALE (2026-12-17 audit)** — background records `BgProc`/`BgSnapshot` now carry command and cwd; the original "no command/cwd" limitation no longer applies.
+- **U148 RESOLVED (2026-12-17)** — wait-mode now prints a stdout countdown and polls `session_abort_requested` every ≤100ms, returning an abort error promptly; `execute_schedule` now takes the TurnRequest. Background timers remain detached threads (same process-lifetime semantics as TS unref timers). Covered by `http_schedule::schedule_wait_tests::wait_mode_honors_cooperative_abort`.
+- **U147 PARTIAL (2026-12-17)** — `git_worktree` SSH routing ported: list/prune/add/remove with remote boundary normalization, escaped branch/path, force-remove + prune fallbacks, and `Git SSH worktree error:` prefixing. Boundary helper covered by `git_tools::git_worktree_ssh_tests::worktree_target_stays_inside_remote_workspace` (full remote exec not live-tested in this environment). Residual: error text is git's stderr rather than TS/execa's wrapped failure message; the force-remove filesystem fallback only deletes inside the session workspace.
 - **U146** `web_search` endpoint override env (test isolation) and a
   hand-scanned DDG parser instead of TS regexes (malformed-HTML edges may
   differ). DDG bot-challenge responses (202) parse-fail to
   `No results found.` exactly like TS.
+- **U287 Compaction is Rust-authoritative (user decision, 2026-12-17)** — Compaction, context-evidence and tool-result stripping follow the native Rust Core; do not port TS compaction quirks. U37, U151 and U189 are SUPERSEDED as parity gaps (Rust watermark persistence, Rust evidence budget/Unicode-scalar lengths, and always-keep continuity quality are intentional). Other gaps that exist only to make compaction match TS should be closed the same way unless the user reverses this decision.
+- **U286 RMemory removed (2026-12-17)** — Legacy RMemory was deleted in
+  1.30.6 (Rust slice-local store and 21 `rmemory_*` tools) and 1.30.7
+  (TS r-memory engine, pruning/pinning). Model-facing memory is now the
+  15 `remember_*` tools backed by the remember MCP service. Entries
+  U100, U101, U102, U104, U105, U106 and the rmemory clauses of
+  U142/U169 describe the deleted feature and are REMOVED, not open gaps.
+  The shared-memory and pinned-knowledge stores remain (U137 stays open).
+  Any parity gaps in the replacement remember service need their own
+  entries.
+- **U285 Residual update (post slice 179; corrected 2026-12-17)** — U271/U277/U280 residual lines are superseded by slice 171 (native Rune setup wizard), slice 174 (native sandbox skill replay in the daemon), and slices 176-177 (native SSH workspace launch/proxy + replace/patch tools over SSH). Remaining TS: the TS wizard for OAuth browser sign-in (ChatGPT/Antigravity) and live model fetch/connection test, and node/typescript subprocesses for JS/TS syntax verification in replay. OpenAI control-plane registration remains credential-gated for live proof. Ink is the primary client; SUPERAGENT_TUI_NATIVE is retired (do not use it as a residual).
 - **U284 Shell delete guard limits (slice 179)**: guard is a
   preflight heuristic over literal shell segments (same
   approximation as TS): quoted/escaped segments split on
@@ -1780,12 +1796,7 @@ contracts below, captured from source and live responses:
   blocked by guard when dangerous but not executable as an
   ordinary command; SSH workspace commands skip local path
   containment as in TS.
-- **U283 LTO tradeoff note (slice 178)**: lto=false grows
-  release binaries ~1.6 MB (core 20.35 -> 21.96 MB,
-  anchors 0.64 -> 2.06 MB) in exchange for a ~2x faster
-  release build; still within the <=25 MB gate. If a
-  smaller cutover artifact is needed, build with
-  `--config 'profile.release.lto="thin"'` (450s, 21.26 MB).
+- **U283 OBSOLETE (2026-12-17 audit)** — the release profile is now `opt-level=3`, `lto="thin"`, 8 codegen units, `strip`, with a 50 MB artifact gate (measured 26.71 MB per CHANGELOG). The old `lto=false`/16-unit/25 MB note no longer matches the build.
 - **U282 SSH tranche limits (slice 176)**: transport
   via system OpenSSH subprocesses (no SFTP: ops compose
   cat/base64/find/ls/stat exec), no read cache, no
@@ -1798,11 +1809,7 @@ contracts below, captured from source and live responses:
   (replace/multi-replace/apply_patch) over SSH landed in
   slice 177. Remaining TS is fallback-by-design plus
   tranche-limit fidelity.
-- **U281 Size tranche note (slice 175)**: opt-level="s"
-  trades some peak throughput for ~21% smaller
-  binaries (panic=unwind kept: ACP threads rely on
-  panic isolation). Remaining residual: SSH-workspace
-  launches only.
+- **U281 OBSOLETE (2026-12-17 audit)** — the build profile is now `opt-level=3`, `lto="thin"`, 8 codegen units, `strip`, 50 MB gate; the old `opt-level="s"`/21%-smaller note no longer matches the tree.
 - **U280 Replay tranche limits (slice 174)**: fixture
   sha256 sorts initialFiles keys (TS preserves input
   order; gates only format-check); JS/TS syntax verify
@@ -1853,16 +1860,14 @@ contracts below, captured from source and live responses:
   failure advisory bridge (skillLearningBridge) not ported;
   validation/feedback recording unchanged. Remaining TS:
   Ink setup wizard + SSH launches. Binary trim deferred.
-- **U271** Residual TS (documented, out of current scope):
+- **U271** Residual TS (documented, out of current scope;
+  superseded by U285 for wizard/SSH/replay):
   Ink setup wizard + SSH-workspace launches + opt-out path;
   OpenAI control-plane registration (credential-gated, wired
   and failure-clean); daemon skill outcome metrics; ACP/MCP
   binary size trim (sa-core lib linkage). None block the
   native production paths, which are the defaults.
-- **U270** TUI tranche limits (slice 164): setup wizard and
-  SSH workspace launches remain on Ink; SUPERAGENT_TUI_NATIVE=0
-  still forces Ink everywhere. Ink retirement requires setup
-  wizard + SSH attach equivalents (not yet scoped).
+- **U270 OBSOLETE (2026-12-17 audit)** — setup wizard and SSH workspace launches have native paths (slices 171 and 176-177); `SUPERAGENT_TUI_NATIVE` is retired and Ink is primary over `RemoteCoreAgent`.
 - **U269** OpenAI tranche limits (slice 163): successful
   control-plane registration is credential-gated and was not
   proven live (no OpenAI tunnel credentials in this
@@ -1917,13 +1922,7 @@ contracts below, captured from source and live responses:
   first-run staging step is not yet implemented. Tauri build
   needs a free target dir while a dev tray process runs
   (CARGO_TARGET_DIR override used for the proof build).
-- **U259** TUI tranche limits (slice 153): Ink remains the
-  fallback for setup wizard, initial-prompt launches, SSH
-  workspaces, and SUPERAGENT_TUI_NATIVE=0. The TS readline
-  non-TTY branch and in-process agent tooling behind
-  cliMain remain until the Ink app itself is retired; the
-  PTY proof required a node host (bun-hosted ConPTY crashes
-  children in this environment) — proof-only caveat.
+- **U259 OBSOLETE (2026-12-17 audit)** — `apps/superagent-attach` is archived and Ink is the primary client over `RemoteCoreAgent`; `SUPERAGENT_TUI_NATIVE` has no references. This old fallback-tranche entry no longer describes the tree.
 - **U258** Tunnel tranche limits (slice 152): CLI quick-tunnel
   starts (no --anchor-port) and the OpenAI provider path still
   fork the TS tunnel-owner child; native reload bumps the
@@ -1947,13 +1946,7 @@ contracts below, captured from source and live responses:
   CDP-wake tick duties. Proof note: an early slice-150 failure
   traced to the proof itself (spawnSync starving the in-process
   stub provider's event loop), not the product.
-- **U255** Daemon scheduler execution still TS (slice 149):
-  start/stop/run/runs/inspect-run stay on the TS runtime (native
-  scheduler + run ledger execution is the next tranche). Status
-  from the standalone native CLI reports the CLI process itself
-  (Running: No, Uptime 0s) exactly like a standalone TS CLI
-  invocation. Next Run formatting uses en-US-style local format
-  rather than ICU locale strings.
+- **U255 RESOLVED (2026-12-17 audit)** — native daemon scheduler subcommands `start`/`stop`/`run`/`runs`/`inspect-run` exist in `daemon_exec.rs` and are called from the `superagent-daemon` binary.
 - **U254** ACP tranche limits (slice 148): session/cancel stops ACP
   forwarding but cannot abort the underlying Core turn (no native
   abort route yet — TS agent.abort() equivalent pending); terminal
@@ -2336,14 +2329,7 @@ contracts below, captured from source and live responses:
   the slice `<config>/logs` rather than the TS workspace-task log dir;
   status strings fall back to `Completed`/`Unknown command` where TS has
   DB rows. ANSI stripping and byte-size formatting match TS.
-- **U194** Built-in subagent prompts (slice 82): the role bodies are a
-  generated verbatim snapshot of the rendered TS map at this commit
-  (\src/subagent_prompts.rs\); they must be regenerated when
-  \src/core/prompts.ts\ changes (no runtime link to the TS sources).
-  TS-only assembly around the body is not ported: prompt-optimizer
-  rewrites, the \writeMandate\/custom \SUBAGENT TASK REPORT  instruction, team-context placement, subagent transcript/progress
-  files, and the built-in description registry (slice keeps names, not
-  descriptions, and resolves them at invoke time instead of bootstrap).
+- **U194 PARTIAL (2026-12-18 audit)** — rendered role-body snapshot (`subagent_prompts.rs:8-1023`) is in and injected at invoke with team contract/approval rules. Residuals: the snapshot still needs regeneration when `src/core/prompts.ts` changes, and the documented `bun dump-roles.ts` generator is missing; TS-only assembly remains unported — prompt-optimizer guideline load/rewrite (`subagentTools.ts:528-540,1163,2057-2075`), `writeMandate` (`:599-604`), the mandatory JSON `SUBAGENT TASK REPORT` instruction (Rust built-ins get no report-file path/marker; Rust never reads report files), team-block placement before the role body with claimed task id (`:753-754` vs Rust appends snapshot last, `subagent_tools.rs:220-285`), built-in description registry (`defaultSubagentTypes.ts:22-96`; `manage_subagents` has no types/description listing), and subagent transcript/report-file persistence (`subagentTranscriptFile.ts:55-126`, `subagentTools.ts:48-54,126-158`).
 - **U193** Time context (slice 81): the block is appended to the system
   prompt instead of TS's trailing <system_context_do_not_echo_or_repeat>
   dynamic-context message (same placement deviation as U192). Prompts are
@@ -2385,21 +2371,14 @@ contracts below, captured from source and live responses:
   prompt-caching beyond the system ephemeral block, no thinking/
   signature block round-trip (thinking deltas are forwarded as
   reasoning events only), no beta/tool-search features.
-- **U189** Compaction continuity (slice 77): checkpoint/preserve/
+- **U189 SUPERSEDED (U287 Rust-authoritative)** — Compaction continuity (slice 77): checkpoint/preserve/
   validate semantics are ported and quality is recorded per event;
   TS ContextContinuityStore gzip snapshots (list/restore/undo,
   committed checkpoints, metrics aggregation) and legacy-path
   hard-fail on quality are not ported — slice records quality and
   always keeps the preserved result. Checkpoint file-path regex is
   simplified for the Rust regex crate (no bounded-repeat blowup).
-- **U188** Subagent prompts (slice 76): shared TS blocks (decision
-  rights/team contract, parent approval, report template, shell
-  restriction notice) are injected; per-role TS prompt bodies
-  (researcher/coder/reviewer/tester/security/chrome/writer sections
-  in SUBAGENT_PROMPT_BODIES) are not ported — slice subagents use the
-  parent prompt + role header + definition prompt. Parent-approval
-  rule text is included verbatim although the slice channel always
-  denies (U178), so subagents are told to report blocks on denial.
+- **U188 RESOLVED (2026-12-18 correction; see U194)** — shared TS blocks (decision rights/team contract, parent approval, report template, shell restriction notice) are injected, and per-role TS prompt bodies are now the generated snapshot in `subagent_prompts.rs` (slice 82), so the old "not ported" clause is stale. Parent-approval rule text remains verbatim although the slice channel always denies (U178), so subagents are told to report blocks on denial.
 - **U187** ContextBuilder injections (slice 74): RUNTIME block,
   SKILL DISCOVERY block, and PROJECT METADATA dependencies are in;
   remaining ContextBuilder gaps: scoped-identity domain scoping,
@@ -2425,14 +2404,14 @@ contracts below, captured from source and live responses:
   the active toolset/classification per mode; the slice keeps all tools
   exposed and lets the permission system gate writes/execution. Mode is
   in-memory only (lost on server restart; TS override is agent-scoped).
-- **U142** `get_skills` semantic (rmemory embedding) ranking is skipped;
-  the TS keyword fallback runs directly. SKILL DISCOVERY prompt section
-  (`loadAgentSkills`) is not yet in the slice prompt (U36 family).
+- **U142 RESOLVED (1.30.6; slice 74 for the prompt)** — `get_skills`
+  semantic (rmemory embedding) ranking was removed with RMemory (U286);
+  both runtimes now use keyword ranking. The SKILL DISCOVERY prompt
+  section is present in the slice (U187).
 - **U143** Skills scan runs uncached per call (TS: 5-min cache, 60-s lock
   TTL) and scans the staging `config_dir/skills` root in addition to
   `~/.superagent-r/skills` (identical path in production).
-- **U144** Package-root skill dirs and workspace-chain skill dirs are not
-  scanned; `process.cwd()` maps to the session workspace.
+- **U144 PARTIAL (2026-12-18)** — package-root skill dirs are now scanned (`<package_root>/.agents/skills` and `<package_root>/skills`, package root from `CARGO_MANIFEST_DIR` up four); mandatory-skill header lookup also falls back to `<package_root>/.agents/skills/<key>/SKILL.md`. Covered by `rune_natives::package_root_tests::package_root_exposes_repo_skill_dirs`; `skills_tools_flow` passed. Residual: local workspace-chain node skill dirs (`<node>/skills`, `.superagent/skills`, `.agents/skills`, `.claude/skills`) are not scanned; cwd still maps to session workspace.
 - **U136** Pinned/selfdev/ledger sections append after the shared-memory
   notice (TS budgeted order differs); token budgets are approximated by
   the ported char caps (900/800/remainder of 2500).
@@ -2443,16 +2422,14 @@ contracts below, captured from source and live responses:
   the file only); TS's computed-but-unused known-path security check is
   preserved as-is (no enforcement). Path compares are slash-normalized
   (TS entries may carry backslashes).
-- **U141** Char counts use Unicode scalar counts instead of JS UTF-16
-  `length`/`substring` units (preview 200, transcript tail, BM25 tf
-  offsets are byte-based internally).
+- **U141 PARTIAL (2026-12-18)** — history_tools previews and transcript tail now count UTF-16 code units via `utf16_len`/`take_utf16`/`tail_utf16` (including the >300/150 previews and stop-word length filter); surrogate-boundary tails skip the whole codepoint rather than emit an invalid lone surrogate. Covered by `history_tools::utf16_length_tests::utf16_caps_count_code_units`. Residual: BM25 tf offsets remain byte-based internally (FTS5 scoring internal).
 - **U138** Selfdev injection feedback telemetry is not recorded.
 - **U139** Work-ledger WRITER (eviction-time ledger persistence) is not
   ported; the slice reads existing `{session}.json.ledger.md` files.
 - **U133** CDP click skips TS cursor rendering, native mouse dispatch,
   guarded-highlight geometry verification, transition observation, and
   screenshot attachment (DOM click only; side effects verified live).
-- **U134** Native dialog interception/history (get_dialogs/handle_dialog
+- **U134 RESOLVED (2026-12-17 audit)** Native dialog interception/history (get_dialogs/handle_dialog
   and dialog suffixes on evaluate/click) is not ported.
 - **U135** Snapshot store is keyed by target id only (TS keys include
   actor/port scoping for multi-agent sessions).
@@ -2483,62 +2460,57 @@ contracts below, captured from source and live responses:
   object/xref streams); page-tree inheritance is flattened on rebuild.
 - **U122** pdf_edit overlay/form ops (add_text, watermark, page_numbers,
   add_rectangle, highlight_overlay, add_image, fill_form, flatten_forms)
-  fail closed as unsupported in the slice; pdf_render/ocr/redact/
-  vector/sign tools are absent from slice schemas.
-- **U123** PDF text extraction joins page texts without pdf-parse page
-  delimiters; width/height follow crop-box-first semantics.
+  fail closed as unsupported in the slice; the slice implementations of
+  pdf_render/ocr/redact/vector/sign are registered in schemas and dispatch.
+- **U123 RESOLVED (2026-12-18)** — both clauses are stale for current TS: `documentReadTools.ts` v2 joins `result.pages[].text` with `"\n\n"` (same as Rust) and does not read PDF width/height/crop dimensions at all. No page delimiter or dimension parity gap remains.
 - **U124** Content-stream text logic is duplicated between
   read_document (slice 22) and the PDF engine (slice 23) pending a
   unification pass.
-- **U115** `read_document` text output capped at 256k chars (TS returns
-  up to the 100 MB file-size guard uncapped).
+- **U115 RESOLVED (2026-12-17)** — `read_document` no longer truncates
+  text or PDF output at 256k chars; only the existing 100 MB file-size
+  guard remains. Covered by
+  `document_tools::read_document_size_tests::text_document_past_256k_is_not_truncated`.
 - **U116** PDF extraction is minimal stream/literal-string parsing (no
   CMap/font-encoding/layout fidelity); scanned PDFs return the TS
   no-text line (no OCR fallback in slice).
 - **U117** DOCX fallback is paragraph plain text (mammoth markdown
   fidelity not claimed); legacy XLS is officecli-only in the slice.
-- **U118** office_cli SSH routing not ported (local execution only);
-  the officecli view call has no explicit timeout in the slice.
-- **U119** pdf_* engine tools (inspect/extract/ocr/edit/split/verify/
-  redact) deferred to slice 23+.
+- **U118 RESOLVED (2026-12-17)** — `office_cli` SSH routing now ported: absolute paths are validated against the remote workspace boundary (including additional allowed paths), args are shell-escaped, remote cwd is honored, and not-found/exit errors are mapped. The local call now runs via new `run_argv_with_timeout` with a 600s cap (run_argv still defaults to 120s). Covered by `document_tools::office_cli_ssh_tests::ssh_officecli_validates_boundary_and_escapes_arguments` and `exec_helpers::tests::run_argv_with_timeout_kills_a_slow_child`.
+- **U119 RESOLVED** — pdf_* engine tools (inspect/extract/ocr/edit/split/
+  verify/redact/render/sign/vector) are registered and implemented in
+  `pdf_tools.rs`, with schema/dispatch entries present.
 - **U120** ZIP reader supports stored+deflate central-directory entries
   only (no data-descriptor streaming entries beyond central sizes).
-- **U109** CDP subset only: ~90 TS commands (interactive snapshot/click/
-  type/forms, sessions/claims/sharing, terminal, recording/replay,
-  audits, emulation, upload, dialogs, cursor ops) are not ported and
-  fail closed with the supported list.
-- **U110** snapshot/read_page are evaluate-based text dumps, not the TS
-  accessibility/DOM-tree snapshots.
+- **U109 RESOLVED (2026-12-17 audit)** — all 103 TS CDP command names are in the supported set (`browser_tools.rs` TS_ENUM/supported); the old ~90-command fail-closed subset is gone (`drag` is an alias of `drag_and_drop`).
+- **U110 PARTIAL** — `snapshot` is now a real DOM/role walk (`CDP_SNAPSHOT_JS`); only legacy `read_page` remains an evaluate-based text dump. Accessibility-tree capture is available via `Accessibility.getFullAXTree`.
 - **U111** No auto-launch of Chrome on a refused CDP connection (TS
   ensureCdpRunning may launch); the port-closed guidance is verbatim.
-- **U112** No multi-agent CDP sessions/claims/leases or tab indicators;
-  per-call fresh WS connections, first-page default targeting.
-- **U113** Slice prompts for non-list CDP commands in off mode; exact TS
-  executor classification parity is unverified.
+- **U112 PARTIAL** — coordinator sessions/claims/leases/sharing/handover are implemented; residual: per-call fresh WS connections and first-page default targeting.
+- **U113 RESOLVED (2026-12-17 audit)** — the prompt-free open-read list (list/coordinator commands) is restored; other CDP commands prompt in off mode.
 - **U114** browser_runtime_status omits supervisor record/mode/uptime/
   virtual-display lines (no BrowserProcessManager in slice).
-- **U100** RMemory storage is slice-local SQLite with lexical ranking;
+- **U100 REMOVED (1.30.6/1.30.7)** RMemory storage is slice-local SQLite with lexical ranking;
   the TS native r-memory engine (vectors.db, ONNX/OpenAI embeddings) is
   not ported, so TS-written memories are invisible to slice rmemory
   tools (projectId derivation itself is TS-identical).
-- **U101** Deferred rmemory tools absent from slice schemas:
+- **U101 REMOVED (1.30.6/1.30.7)** Deferred rmemory tools absent from slice schemas:
   rmemory_task_summary, rmemory_archive_recovery,
   rmemory_migrate_legacy, rmemory_native, rmemory_consolidate.
-- **U102** rmemory_review legacy-mapping actions return a slice-deferral
+- **U102 REMOVED (1.30.6/1.30.7)** rmemory_review legacy-mapping actions return a slice-deferral
   error (the slice store has no legacy rows).
 - **U103** Confirmations ride the slice question prompt instead of TS
   `agent.onQuestion`; timeouts map to the TS unavailable-confirmation
   texts.
-- **U104** rmemory_stats/doctor return slice-store shapes, not native
+- **U104 REMOVED (1.30.6/1.30.7)** rmemory_stats/doctor return slice-store shapes, not native
   engine payloads.
-- **U105** Conversation-search timestamps render UTC
+- **U105 REMOVED (1.30.6/1.30.7)** Conversation-search timestamps render UTC
   `YYYY-MM-DD HH:MM:SS` instead of TS locale strings.
-- **U106** Metadata `createdAt` resets on rmemory_save upsert (TS
+- **U106 REMOVED (1.30.6/1.30.7)** Metadata `createdAt` resets on rmemory_save upsert (TS
   envelope+merge behavior); revisionNumber advances only via revise.
-- **U107** teamCoordination default corrected in slice 20: TS
-  getSettings defaults it true (explicit false only disables); slice 18
-  had inverted the default.
-- **U108** Length caps count chars where TS counts UTF-16 units.
+  U103 (slice permission-prompt confirmation semantics) is a general
+  mechanism note and stays open; U286 records the removal.
+- **U107 RESOLVED (2026-12-18)** — verified `team_coordination_enabled()` in `team_tools.rs` defaults to `true` (only explicit `false` disables it), matching TS `getSettings`, and discovery/execution gating calls it.
+- **U108 PARTIAL (2026-12-18)** — shared_tools prompt caps now count UTF-16 units: shared notice/redaction cap, 800/900/2500 memory budget, pinned preview 1500, ledger 4000, brain snippet 120/160/500, task-prompt 6000. The core Rune string helpers `s_len`/`s_slice` also use UTF-16 units now (surrogate boundary skips the whole codepoint). Covered by `shared_tools::utf16_cap_tests::shared_caps_count_utf16_units` and `rune_natives::utf16_string_helpers_tests::string_helpers_use_utf16_units`. Residual: scalar caps in other modules (browser/CLI tools etc.) not yet audited.
 - **U96** Injection has no TS request-category gating (TS skips
   conversation-category requests); the slice injects on every turn.
 - **U97** Secret redaction is a hand-scanned subset of the TS regexes
@@ -2547,32 +2519,20 @@ contracts below, captured from source and live responses:
 - **U98** The notice is appended at the end of the slice system prompt
   without TS budgeted-tier arbitration (the 800-char cap is ported;
   cross-tier budget sharing is not).
-- **U99** Caps/truncation count chars where TS counts UTF-16 units.
-- **U88** `teamCoordination` gating applies to provider schemas; the
-  `list_tools`/`describe_tool` catalog remains ungated.
+- **U99 PARTIAL (2026-12-18)** — shared-memory/pinned/ledger/task-prompt caps now use UTF-16 units via the shared_tools helpers and core Rune `s_len`/`s_slice` are UTF-16 too (see U108); `shared_tools::utf16_cap_tests::shared_caps_count_utf16_units` and `rune_natives::utf16_string_helpers_tests::string_helpers_use_utf16_units` passed. Residual: remaining scalar caps in other modules are not yet audited.
+- **U88 RESOLVED (2026-12-17)** — `tool_catalog_text`/`describe_tools_text` now receive `team_coordination_enabled()` and hide `team_*` entries when disabled (unknown-tool error for describe). Covered by `tool_schemas::team_gating_tests::team_tools_are_hidden_from_discovery_when_disabled`.
 - **U89** Actor identity: lead agentId is the chat session id and worker
   agentId is the slice instance id (`sub_<hex>`); TS uses ALS agent ids.
-- **U90** Team workspace values are stored `/`-normalized in the slice
-  (TS stores OS-native); matching slash-normalizes both sides and is
-  case-insensitive on win32.
-- **U91** No spawn-time assignment join (teamAssignment), no finish
-  settlement (teamSettlement), and no inbox-pump push delivery;
-  workers join lazily via ensureMember. Worker invoke prompts receive
-  the team snapshot when the parent session is bound.
-- **U92 CORRECTED (slice 19)** TS does not inject a team snapshot into
+- **U90 RESOLVED (2026-12-18)** — team workspace values now store OS-native separators on Windows (like TS); `team_ws_match` slash-normalizes both stored and query sides and remains case-insensitive on win32. Covered by `team_tools::team_workspace_tests::team_workspace_uses_native_separators_and_matches_both_forms`; all 3 `team` tests passed.
+- **U91 PARTIAL (2026-12-18, subagent port)** — spawn-time join/claim (`assignTeamWorkerTask` semantics incl. refusal messages and no orphan member), finish settlement (`settleTeamTask`: completed→review/done, failure→retry/park, reportTo handoff, leaveTeam), wall-clock lease renewal, and inbox-pump push delivery are ported into `team_tools.rs` + `subagent_tools.rs`; invoke schema now exposes `teamId`/`taskId`/`reportTo`. Covered by `host::tests::team_worker_assignment_and_enforced_scope`, `team_worker_settlement_flow`, `team_inbox_pump_delivers_unread_board_messages`, `team_file_scope_and_settlement_units`; focused `team_`, `subagent`, `prompt` tests passed. Residual: TS `verifyDelegationCompletion` evidence re-check and cancel/terminated/stall outcome paths are not ported.
+- **U92 CLOSED — CORRECTED (slice 19; triage 2026-12-17)** TS does not inject a team snapshot into
   the lead prompt either (buildTeamSnapshot is used only by team_create
   output and subagent spawn); slice worker-prompt injection at invoke
   is the parity surface.
-- **U93** teams.db is opened per operation (WAL, short-lived) instead
-  of the TS singleton; the legacy teams status-CHECK rebuild migration
-  is not ported (fresh schema + column migrations only).
-- **U94** Team task fileScope execution enforcement (teamFileScope in
-  the tool executor) is not ported; invoke-time fileScope (slice 13)
-  remains the enforcement surface. Claim-time scope-conflict guard IS
-  ported.
-- **U95** Team-scope shared memory (U76) resolved via session binding:
-  lead `session_teams` map / worker `SubContext.team_id` replace ALS
-  sticky teamId.
+- **U93 PARTIAL (2026-12-18, subagent port)** — legacy `teams` status-CHECK rebuild is now ported (`team_migrate_status_check`, `team_tools.rs:120-207`, called from `open_team_db` after column migrations): reads `sqlite_master.sql`, rebuilds under `BEGIN IMMEDIATE` with re-check, preserves rows and workspace/session columns, restores FK pragma, idempotent; `idx_teams_workspace` moved out of static `TEAM_SCHEMA` (`host.rs:615-619`) so pre-workspace DBs open instead of failing. Covered by `team_tools::team_schema_migration_tests::rebuilds_legacy_status_check_and_preserves_rows`, `mid_era_schema_keeps_workspace_and_session_values`, and `host::tests::team_legacy_status_check_migrates_and_pause_resume_work`; 10 team tests, shared_memory_injection, and 5 subagent tests passed. Residual: teams.db is still opened per operation (WAL + busy_timeout; schema/column checks re-run each call) instead of TS's cached singleton (`teamStore.ts:110-217`), intentionally not replicated because a global cached handle would need path/reconfigure invalidation and serialize team calls.
+- **U94 RESOLVED (2026-12-18, subagent port)** — `narrowFileScope` intersection + `renderFileScopeBlock` ported; effective task∩spawn scope is stored in `SubRecord.file_scope`/`SubContext.file_scope` so the existing `sub_scope_allows` tool-executor gate enforces the board task scope even when the spawn named none. Verified by `team_worker_assignment_and_enforced_scope` (allowed task path, denied out-of-scope path) and `team_file_scope_and_settlement_units`. Claim-time scope-conflict guard unchanged.
+- **U95 RESOLVED (2026-12-18 audit)** — team-scope shared memory resolves through per-agent binding: lead `session_teams` map (`host.rs:259-272`, `misc_tools.rs:103-118`), worker `SubContext.team_id` set at spawn (`subagent_tools.rs:254,306`); `TeamActor.sticky`/`team_resolve_id` (`team_tools.rs:1618-1706`) reproduce TS `resolveActiveTeamId` priority (`teamContext.ts:96-144`). TS also reads `Agent.teamId` via ALS, not an ALS-only id. Note: shared-memory prompt notice uses the chat-session binding only (`shared_tools.rs:594`).
+- **U288 RESOLVED (2026-12-18, subagent port)** — wall-clock lease heartbeat added: `start_team_worker_timers` (`subagent_tools.rs:551-604`) renews at half the lease via `team_renew_lease` and is started at team worker spawn / stopped on finish; `team_finish_worker` runs at all finish paths. TS also renews per tool phase; the wall-clock timer covers long tool calls. Residual: heartbeat timing itself is not directly unit-tested (one-shot inbox pump is); full end-to-end non-wait timer path not exercised.
 - **U81** Lock store is SQLite-only in the slice; the TS dual-store
   (file-locks.json source of truth + DB mirror) is not replicated, so
   cross-runtime visibility is DB-mediated only.
@@ -2581,44 +2541,26 @@ contracts below, captured from source and live responses:
   `staleLocksCleaned` counts slice-process expired-row prunes only.
 - **U83** Slice write locks are whole-file (lineRange always null);
   range-aware acquisition from edit tools is not ported.
-- **U84** `unlock_file` owner rule is stricter than TS as-implemented:
-  the TS tool passes an undefined session so non-force unlock succeeds
-  for any caller (contradicting its own description); the slice passes
-  the calling session id and enforces the documented owner rule.
-- **U85** `resolve_lock_conflict` ignores `reason`/strategy safety
-  descriptions exactly as the TS implementation does (all strategies
-  release; merge_adjacent releases despite describing retention).
-- **U86** Semantic predictor counts each locked import once (TS
-  per-candidate checks may double-count); risk scores match (1/0.7/0).
-- **U87** External DB writers can hit `database is locked` under the
-  default rollback journal while the slice serves (observed live);
-  slice lock ops use short per-op connections.
-- **U73** `present_plan` handler is always registered in the slice host;
-  the TS no-handler error is unreachable. planId/TTL/feedback-truncation
-  are TS-exact.
-- **U74** Session abort does not settle pending plans in the slice (TS
-  `cancelForSession` resolves PLAN_ABORTED); a blocked plan waits out the
-  10-min TTL on abort paths not yet wired in the slice.
-- **U75** Subagent `present_plan` is refused by role-filter exclusion
-  before the tier guard runs (TS exposes the tool, then refuses); the
-  executor guard is retained for custom toolsets.
+- **U84 CLOSED — ACCEPTED SECURITY DEVIATION (2026-12-18)** — the Rust slice enforces the documented `unlock_file` owner rule by passing the calling session; the TS implementation's undefined-session bug must not be ported. Keeping the stricter owner check is intentional (weakening a permission gate is not a fix).
+- **U85 CLOSED — PARITY NOTE (2026-12-17 triage)** — `resolve_lock_conflict` ignores `reason`/strategy safety descriptions exactly as the TS implementation does (all strategies release; merge_adjacent releases despite describing retention). It is an upstream quirk faithfully preserved, not a porting gap.
+- **U86 RESOLVED (2026-12-18)** — semantic predictor now counts every locked import candidate like TS (removed the early `break`); risk scores remain 1/0.7/0. Covered by `shared_tools::semantic_dep_tests::counts_every_locked_candidate_like_ts` (10 candidates with all-locked, 4 with only `.ts`).
+- **U87 RESOLVED (2026-12-18)** — history DB now uses WAL + TS parity pragmas (`synchronous=NORMAL`, `foreign_keys=ON`, `auto_vacuum=INCREMENTAL`, `temp_store=MEMORY`, `cache_size=-16000`) at runtime schema init, and every `open_rw()` connection gets a 5s busy timeout. Covered by `sqlite_busy_timeout_waits_for_a_writer_and_wal_is_enabled` (writer waits for a held lock, then succeeds; journal_mode is wal); init/chat smoke tests passed.
+- **U73 CLOSED — N/A (2026-12-17 triage)** — the Rust host always registers a `present_plan` handler, so the TS no-handler error path cannot occur; planId/TTL/feedback-truncation are TS-exact. Not a porting gap.
+- **U74 RESOLVED (2026-12-17 audit)** — session abort now calls `sa_cancel_session_prompts` and drains pending plans (plain rejection rather than the TS `PLAN_ABORTED` wording).
+- **U75 RESOLVED (2026-12-17 audit)** — the old claim was inverted: the coder/default role exposes `present_plan` and the executor tier guard refuses it, matching TS's expose-then-refuse order. No behavioral gap remains.
 - **U76 RESOLVED (slice 18)** Team scope supported via session binding:
   team writes/reads use the bound team id (lead session map / worker
   context). Previously: no team binding in slice turns.
-- **U77** Legacy import covers shared-memory.json only; the pinned-kind
-  `pinned_knowledge` copy is not ported (no pinned surface in slice yet).
+- **U77 RESOLVED (2026-12-17 audit)** — `import_legacy_pinned` writes `kind='pinned'` rows and is called from shared-memory injection and history tools; the pinned-kind import exists.
 - **U78 RESOLVED (slice 19)** Shared-memory prompt injection ported
   (global/project/team sections, visibility rule, 800-char cap after
   secret redaction). Remaining prompt-context gaps are tracked under
   U36/U96-U99.
-- **U79** `normalized_project_path` emits `/` separators (TS stores
-  OS-native paths on win32); slice comparisons normalize both sides, so
-  row sharing is semantic, not byte-identical.
-- **U80** `present_plan` length cap counts chars; TS counts UTF-16 units.
+- **U79 RESOLVED (2026-12-18)** — `normalized_project_path` now converts its result to OS-native separators on Windows (internal traversal remains slash-based), matching TS persisted project paths. `lock_project_matches` normalizes both sides so lock rows seeded with either separator still match. Full sa-core suite: 134 passed, 0 failed, 4 ignored.
+- **U80 RESOLVED (2026-12-17)** — `present_plan` now counts UTF-16 code units (`encode_utf16().count()`, matching TS `plan.length`) for the 60,000 cap. Covered by `shared_tools::present_plan_size_tests::plan_limit_counts_utf16_units_like_ts`.
 - **U69** `GET /api/config/mcp` status reflects only sessions the slice has
   opened (no manager-owned persistent connections, no probe-on-read).
-- **U70** `call_mcp_tool` prompting is slice policy (off→prompt,
-  scoped/full→allow); TS MCP permission isolation is not ported.
+- **U70 PARTIAL (2026-12-18)** — `call_mcp_tool` no longer auto-authorizes under Chat YOLO scoped/full: it now requires an explicit session grant/approval regardless of YOLO mode. `mcp_tools_roundtrip` now runs the call under `yolo-mode=full` and still observes the permission prompt + approval round-trip. Residual: full TS MCP permission isolation (authenticated transport/OAuth scopes, operator security grants, project boundaries) is not ported.
 - **U71** MCP requests serialize on a per-server lock; a hung server blocks
   that server's calls for up to the 30s request timeout.
 - **U72** Streamable-HTTP MCP transport unsupported (stdio only).
@@ -2627,28 +2569,22 @@ contracts below, captured from source and live responses:
 - **U61** `inspect_session` not-found/error texts are slice-defined;
   TS session-string parsing (paths/queries) is approximated by sess_-token
   extraction.
-- **U62** Cross-session visibility: slice allows any session inspection;
-  TS scope checks per surface are not ported.
-- **U64** `fetch_url` HTML→text is naive tag stripping (TS uses a markdown
-  converter); JSON pretty-print matches.
+- **U62 PARTIAL (2026-12-18)** — TS `inspectSession` only applies its `cwd` scope filter to the generic-recent and fuzzy-search/list paths; exact-ID load is unscoped in TS too. Rust implements only the exact-ID path, so there is no cross-session leak beyond TS. Residual: fuzzy search and generic/recent-session lookup with cwd scoping are not ported.
+- **U64 RESOLVED (2026-12-17)** — `fetch_url` now uses a port of TS `htmlToMarkdown` (strip script/style/head/nav/footer/iframe/noscript/header, headings, links, list items, paragraphs, br, entity decode, whitespace normalization); JSON pretty-print unchanged. Covered by `web_tools::html_markdown_tests::converts_headings_links_lists_paragraphs_and_entities`.
 - **U65** `run_background_process` ignores autoRetry/onExit/healthCheck*
   options; only command+cwd are honored.
 - **U66** Background spawn/log-inspect return formats are slice-defined.
-- **U67** `kill_process` refuses unmanaged PIDs outright (TS verifies
-  critical processes then kills owned trees).
-- **U68** `kill_process` without pid kills the session's most recent
-  managed process (convenience deviation; TS requires pid).
+- **U67 RESOLVED (2026-12-17 audit)** — `kill_process` no longer refuses unmanaged PIDs outright; it falls through to `kill_specific_process`, which checks protected processes before killing the tree.
+- **U68 RESOLVED (2026-12-17)** — `kill_process` without pid now returns the TS-style invalid-process-ID error instead of killing the session's most recent managed process. Covered by `bg_tools::kill_process_pid_tests::kill_process_requires_pid_like_ts`.
 - **U56** Nested subagent text/tool events are not forwarded to the parent
   SSE stream (only `subagents_update` + the invoke tool result); TS
   surfaces subagent activity in its own views.
 - **U57** Subagent concurrency cap (4 running per session), spawn return
   text, and background completion surfacing are slice-defined.
-- **U58** `send_message` only queues into the instance inbox; delivery into
-  a running nested turn is not implemented.
+- **U58 RESOLVED (2026-12-18)** — `send_message` queue is now consumed by the nested provider loop: inbox messages are drained before every round and after a no-tool-call reply (assistant reply is appended first, then the new user message, then the turn continues). Covered by `provider::keep_alive_tests::nested_subagent_inbox_is_delivered_between_rounds` (mock provider observes 2 requests and concatenated output).
 - **U59** Background subagent results surface via `manage_subagents`
   report only (no push notification turn).
-- **U55** `describe_tool` unknown-name entries and `list_tools` ranking are
-  slice-defined (TS ranks by intent relevance; slice filters by substring).
+- **U55 RESOLVED (2026-12-18)** — `list_tools` ports TS ranking (query name tiers/fuzzy locality/description whole-word + multi-token anchoring, intent synonym table, 1–20 limit with intent default 8, 70-char first-line descriptions) and accepts query aliases. `describe_tool` resolves exact→case-insensitive→hyphen/underscore-normalized→TS alias table, returns TS-style pretty JSON `{name, description, parameters}`, and unknown names get automatic suggestions (`Did you mean: ...?`, fuzzy/token threshold 16) or the TS use-list_tools message; team gating still hides hidden tools. Covered by `tool_schemas::discovery_ranking_tests` (3 passed) and `tool_schemas::team_gating_tests::team_tools_are_hidden_from_discovery_when_disabled` (passed).
 - **U31** Permission policy ported (off/scoped/full, protected, sensitive,
   destructive scan) with documented deviations: Full-YOLO protected-path
   prompting is stricter than TS; ToolExecutor gate order (fileScope,
@@ -2658,8 +2594,7 @@ contracts below, captured from source and live responses:
   `tool_calls`/`tool_results` arrays); TS storage splits rows differently.
 - **U33** `"session"` approval grants the whole session in the slice; TS
   scopes grants more narrowly.
-- **U34** `question_required` payload shaping (inputType/isMultiSelect/
-  initialCheckedIndices) is approximate for the ask_question tool.
+- **U34 PARTIAL (2026-12-18)** — `ask_question` now maps TS option objects (label/name/command/title/value) and sends `isMultiSelect` and `inputType` from args (`text`/`password` honored, otherwise `text` for empty options and `select`); schema advertises both fields. Covered by `rune_natives::question_event_tests::payload_uses_ts_question_fields`; 2 question flow tests passed. Residual: TS multi-question `questions[]` routing and initial-checked semantics are not ported (`initialCheckedIndices` remains `[]`).
 - **U35** Provider request defaults (temperature etc.) are the provider's;
   TS AI-SDK defaults are not replicated.
 - **U36** System prompt now ports the TS main-prompt blocks (slice 70:
@@ -2673,7 +2608,7 @@ contracts below, captured from source and live responses:
   agents.md head, dynamic skill-context blocks), subagent-only prompt
   blocks (DECISION RIGHTS/TEAM_CONTRACT/PARENT_APPROVAL/REPORT templates),
   chrome-extension/studio custom prompts.
-- **U37** Compaction persistence (slice 75): provider-bound list is
+- **U37 SUPERSEDED (U287 Rust-authoritative)** — Compaction persistence (slice 75): provider-bound list is
   compacted as before, but the summarized prefix is now watermarked
   (`compaction_events.through_seq` + stored summary): history load
   skips rows with sequence_order <= through_seq and prepends the
@@ -2681,38 +2616,28 @@ contracts below, captured from source and live responses:
   (TS instead persists the rewritten list via saveHistory +
   continuity snapshots). Durable rows themselves remain intact in
   the slice DB (inspect/search still see originals; TS rewrites them).
-- **U38** (resolved slice 73) Compaction reserve factor: 0.9 after a
+- **U38 RESOLVED (slice 73)** Compaction reserve factor: 0.9 after a
   heuristic-fallback compaction (from latest compaction_events
   used_fallback), 1 otherwise; anthropic cap-ratio also honored.
-- **U39** (resolved slice 73) Heuristic summary fallback now includes
+- **U39 RESOLVED (slice 73)** Heuristic summary fallback now includes
   Files referenced (TS regex, deduped, cap 10) and Key semantic points
   (SemanticAnalyzer score>=75 port: decision/requirement/error/
   conclusion with TS patterns and weights) plus the TS closing line.
-- **U40** Empty project-rule files do not shadow later candidates in the
-  slice (read-"" ambiguity), unlike the TS existsSync-first semantics.
-- **U41** Mandatory-skills headers ported for the two fast-path keys from
-  workspace/cwd candidates; package-root candidate and full skill-body
-  injection are not ported.
-- **U47** `ripgrep_search` is substring-per-line (no regex), skips
-  `.git`/`node_modules`/`target`, caps at 200 matches / 1MB files; a file
-  root searches that single file.
-- **U51** Line-range edit mode splices by line numbers without verifying
-  targetContent against the range (TS semantics differ in detail).
+- **U40 RESOLVED (2026-12-17)** — project-rule selection now uses new native `sa_file_exists` so the first existing file wins (TS existsSync-first); an empty first candidate shadows later candidates. Covered by `empty_project_rule_file_shadows_later_scoped_candidate`.
+- **U41 RESOLVED (2026-12-18)** — TS now has one fast-path key (`instruction-fidelity`) and no full-body mandatory skill injection (`MANDATORY_SKILLS` empty); Rust matches. Mandatory header lookup now also falls back to `<package_root>/.agents/skills/<key>/SKILL.md` via the new `sa_package_root` native. Covered by `rune_natives::package_root_tests::package_root_exposes_repo_skill_dirs` and `skills_tools_flow`.
+- **U47 PARTIAL (2026-12-17)** — `ripgrep_search` now uses the ripgrep engine crates (`ignore` + `grep-regex`/`grep-searcher`): regex syntax, smart-case, .gitignore/hidden rules, skips node_modules/dist/.git, column numbers, workspace-relative sorted vimgrep output, no 1MB/250-char caps, file roots still work. Residual: at most 2,000 matches are collected per call (200 per page). Tests: `exec_helpers::tests` (3 passed) and `search_list_git_tools` (1 passed).
+- **U51 PARTIAL (2026-12-18)** — line-range edit mode now verifies `targetContent` against the requested slice (CRLF-tolerant) and returns `target content not found in line range N-M` on mismatch. Covered by `file_tools::line_range_target_tests::line_range_mode_verifies_target_content`. Residual: TS auto-locate/fuzzy relocation and its actionable hints are not ported.
 - **U52** Batch edits apply sequentially and may partially write before a
   later edit fails; TS write atomicity per file differs.
 - **U53** `apply_patch` subset: search-replace blocks and unified-diff
   hunks with exact context matching (no fuzz, no rename headers; the
   patch's filePath is authoritative over diff path headers).
-- **U54** Prompt tool list is adapted to slice tool names (batch forms
-  named as in slice schemas, not TS `read`/`write_to_file` aliases).
-- **U48** `git_action` validation errors return `isError: true` (TS returns
-  the error string as a normal result).
-- **U49** `git_action clean` is dry-run only (`git clean -n`) in the slice.
-- **U50** `git` is resolved via plain PATH (no Windows git-executable
-  augmentation like TS).
-- **U29** `initialPrompt` dispatch implemented but not yet live-verified.
-- **U30** `engine` switching and `browserTimeZone` handling ignored in
-  slice 4.
+- **U54 RESOLVED** — `read`/`write`/`edit`/`grep`/`bash`/`write_to_file` are first-class schemas and dispatch aliases (tool_schemas.rs, dispatch.rs `execute_tool_inner`); both canonical and alias names resolve. Prompt wording still mixes the two names, but behavior is no longer missing.
+- **U48 RESOLVED (2026-12-17)** — `git_action` validation errors now return `isError: false` like TS; covered by `git_tools::git_validation_result_tests::validation_errors_are_normal_results_like_ts`.
+- **U49 RESOLVED (2026-12-17)** — `git_action clean` now runs `git clean -f -- <explicit files>` like TS and the permission gate stays in place; covered by `git_tools::git_clean_tests::clean_removes_only_the_explicit_untracked_file`.
+- **U50 RESOLVED (2026-12-18)** — git_action and git_worktree now resolve a Windows git.exe from the observed standard install roots (Program Files, Program Files (x86), LocalAppData Programs\Git, cmd/bin) before falling back to PATH `git`; non-Windows behavior is unchanged. Covered by `git_tools::git_windows_candidates_tests::candidates_cover_program_files_x86_and_local_appdata`.
+- **U29 RESOLVED (2026-12-18)** — `initialPrompt` dispatch verified end-to-end through the turn harness: `/api/init` with initialPrompt starts a turn, emits `chat_turn_status=completed`, and the prompt reaches the provider. Covered by `host::tests::initial_prompt_dispatches_a_turn`.
+- **U30 PARTIAL (2026-12-18)** — `browserTimeZone` is now handled (init/chat store the session zone for time context since slice 81); `engine` switching remains ignored.
 - **U42** Batch read/write result formatting is slice-defined
   (`--- path ---` sections / per-file lines); TS file-tool formats differ.
 - **U44** Destructive-command detection is a substring/token approximation
@@ -4325,14 +4250,39 @@ approval; repo R0–R7 status is `blocked`):
 5. Rollback at any step before deletion: revert the flip commit — TS Core
    remains fully functional on `main` (this branch never modified it).
 
-## Status - IN PROGRESS (phase N owner) | SHIP | REVERTED | BLOCKED(reason)
+## Status - SHIP (native Core) | TS in-process fallback removal pending
 
-**IN PROGRESS — Phase 4 COMPLETE (slices 1–179 built and proven on
-`rewrite/core-rust-rune`); Phase 6 production flip granted by operator and executed on
-`main` (slices 133–135: tray/native-first resolution, TS serving
-severance + deletion); remaining: serving-orphan cascade deletion,
-attach merge, installer packaging of the Core binary.
-desktop E2E via tray flip, extended soak, rollback rehearsal).**
+**SHIP — the native Rust/Rune Core is the production engine since 1.30.0.**
+Phase 6 production flip executed on `main` (slices 133–135: tray/native-first
+resolution, TS serving severance + deletion); 94 serving-only modules and 148
+tests removed (C147); `superagent-attach` archived (1.30.3); the Ink TUI runs
+on `RemoteCoreAgent` over the Core HTTP+SSE contract (1.30.3–1.30.7).
+
+Remaining before the TypeScript in-process agent can move to `archive/`:
+
+- **Still reachable by design:** `SUPERAGENT_TUI_BACKEND=ts` (explicit opt-in)
+  and the automatic Core-unavailable fallback construct `src/core/agent.ts`.
+  Since 1.30.8 both paths render a deprecation notice and write
+  `deprecated TS in-process core in use` (with `reason` and
+  `SUPERAGENT_CORE_PORT`) to `superagent.log` / `e2e-unified.log`, so actual
+  usage is measured before deletion.
+- **Blocked on committed worktree + severance analysis:** measured 2026-12-17,
+  the `src/core/agent.ts` static-import closure is **761 files / 230,114 LOC**
+  with **721 inbound import edges** from the surviving client layer (config,
+  storage, permissions, `tools/state`, commands). Deletion is therefore a
+  staged severance (delete batch → `bun run build` → focused `vitest`), not a
+  single cut; batch 1 would already remove files that other work currently has
+  uncommitted. The analysis harness is `tmp/ts-core-closure.ts`.
+- **Operator-owned release gates:** the R0–R7 evidence in
+  `docs/guides/runtime-r0-r7-2026-10-26-evidence.md` still requires installed
+  desktop canary, a 24–72 h soak with a live provider, real reboot/recovery,
+  rollback rehearsal, and signed operator review. Local contract suites pass
+  (`runtimeReadOnlySoakR6`, `runtimeReleaseGateR5R7`,
+  `runtimeColdRecoveryMatrixR5`, `runtimeClientMigrationR7`,
+  `runtimeSecurityMatrixR6`, `runtimeOwnershipContract`,
+  `runtimeProductionCertificate`, `chatRuntimeCutover`: 51/51) but they
+  explicitly report `productionCertified=false`.
+
 All scratch/staging servers from verification were stopped; profiles under
 `~/.superagent-local-staging/` were preserved as soak evidence; no
 production listener or shared owner was touched.

@@ -788,9 +788,8 @@ pub(crate) fn execute_read_document(
                 false,
             );
         }
-        let capped: String = text.chars().take(256_000).collect();
         return (
-            format!("--- Text Document Content ({}) ---\n\n{}", base, capped),
+            format!("--- Text Document Content ({}) ---\n\n{}", base, text),
             false,
         );
     }
@@ -818,9 +817,8 @@ pub(crate) fn execute_read_document(
                     false,
                 )
             } else {
-                let capped: String = trimmed.chars().take(256_000).collect();
                 (
-                    format!("--- PDF Document Content ({}) ---\n\n{}", base, capped),
+                    format!("--- PDF Document Content ({}) ---\n\n{}", base, trimmed),
                     false,
                 )
             }
@@ -871,6 +869,63 @@ pub(crate) fn execute_read_document(
             ),
             false,
         ),
+    }
+}
+
+#[cfg(test)]
+mod read_document_size_tests {
+    use super::execute_read_document;
+    use crate::host::TurnRequest;
+    use crate::provider::ToolCallAccum;
+    use serde_json::json;
+
+    fn request(workspace: &str) -> TurnRequest {
+        TurnRequest {
+            session_id: "sess_read_document_size_test".to_string(),
+            workspace: workspace.to_string(),
+            client_mode: "tline".to_string(),
+            agent_profile: "single".to_string(),
+            provider_base_url: "http://127.0.0.1:1/v1".to_string(),
+            provider_api_key: String::new(),
+            provider_model: "stub-model".to_string(),
+            provider_type: "openai".to_string(),
+            provider_error: String::new(),
+            provider_headers: Vec::new(),
+            system_prompt: String::new(),
+            model_limit: 0,
+            working_limit: 0,
+            subagent: None,
+        }
+    }
+
+    #[test]
+    fn text_document_past_256k_is_not_truncated() {
+        let root = std::env::temp_dir().join(format!(
+            "sa-read-document-size-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let body = format!("{}\nTAIL-MARKER\n", "a".repeat(300_000));
+        std::fs::write(root.join("large.txt"), body).unwrap();
+
+        let req = request(&root.to_string_lossy());
+        crate::rune_natives::grant_session(&req.session_id);
+        let tc = ToolCallAccum {
+            id: "call_read_document_size".to_string(),
+            name: "read_document".to_string(),
+            args_text: String::new(),
+        };
+        let (out, is_error) = execute_read_document(
+            &req,
+            &tc,
+            &json!({"filePath": "large.txt"}),
+            "Read document",
+        );
+        assert!(!is_error, "large text document should be readable: {out}");
+        assert!(out.contains("TAIL-MARKER"), "tail marker was truncated");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 
@@ -931,6 +986,30 @@ fn officecli_tokenize(raw: &str) -> Vec<String> {
         .collect()
 }
 
+fn office_cli_ssh_command(
+    proxy: &crate::ssh_proxy::SshProxy,
+    parts: &[String],
+) -> Result<String, String> {
+    let remote_cwd = proxy.config.remote_cwd.clone();
+    for token in parts {
+        if token.contains('/') {
+            let posix = token.replace('\\', "/");
+            if posix.starts_with('/') && proxy.normalize_posix_path(&posix).is_err() {
+                let hint = posix.split('/').take(3).collect::<Vec<_>>().join("/");
+                return Err(format!(
+                    "Error: Path \"{token}\" violates SSH workspace boundary. Use `/ssh expand {hint}` to allow access, or move the file into \"{remote_cwd}\"."
+                ));
+            }
+        }
+    }
+    let escaped = parts
+        .iter()
+        .map(|part| crate::ssh_proxy::escape_shell_arg(part))
+        .collect::<Vec<_>>()
+        .join(" ");
+    Ok(format!("officecli {escaped}"))
+}
+
 pub(crate) fn execute_office_cli(
     req: &TurnRequest,
     tc: &ToolCallAccum,
@@ -955,36 +1034,120 @@ pub(crate) fn execute_office_cli(
     {
         return ("Permission denied by user".to_string(), true);
     }
+    if let Some(proxy) = crate::ssh_proxy::current_for_workspace(&req.workspace) {
+        let command = match office_cli_ssh_command(&proxy, &clean_parts) {
+            Ok(command) => command,
+            Err(message) => return (message, false),
+        };
+        return match proxy.exec(&command, Some("."), 600_000) {
+            Ok((stdout, stderr, code)) => {
+                if code != 0 {
+                    let lower = stderr.to_lowercase();
+                    if lower.contains("command not found")
+                        || (lower.contains("not found") && lower.contains("officecli"))
+                    {
+                        return (
+                            "Error: 'officecli' command not found on remote SSH host. Install it via:\n  curl -fsSL https://d.officecli.ai/install.sh | bash"
+                                .to_string(),
+                            false,
+                        );
+                    }
+                    if !stderr.is_empty() {
+                        (stderr, false)
+                    } else if !stdout.is_empty() {
+                        (stdout, false)
+                    } else {
+                        (format!("Remote officecli failed with exit {code}"), false)
+                    }
+                } else if !stdout.is_empty() {
+                    (stdout, false)
+                } else if !stderr.is_empty() {
+                    (stderr, false)
+                } else {
+                    ("Command executed successfully with no output.".to_string(), false)
+                }
+            }
+            Err(e) => (
+                format!("Error executing officecli on remote SSH host: {e}"),
+                false,
+            ),
+        };
+    }
     let bin = officecli_bin();
-    match std::process::Command::new(&bin)
-        .args(&clean_parts)
-        .current_dir(&req.workspace)
-        .output()
-    {
-        Ok(out) => {
-            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-            if !stderr.is_empty() && stdout.is_empty() {
-                (stderr, false)
-            } else if !stdout.is_empty() {
-                (stdout, false)
-            } else if !stderr.is_empty() {
-                (stderr, false)
-            } else {
-                ("Command executed successfully with no output.".to_string(), false)
-            }
+    let (text, is_error) =
+        crate::exec_helpers::run_argv_with_timeout(&req.workspace, &bin, &clean_parts, 600_000);
+    if text.starts_with("Failed to start shell:") {
+        let lower = text.to_lowercase();
+        if lower.contains("not found")
+            || lower.contains("no such file")
+            || lower.contains("cannot find")
+        {
+            return (
+                "Error: 'officecli' command not found. Please install it using:\nWindows (PowerShell):\n  irm https://d.officecli.ai/install.ps1 | iex\nmacOS / Linux:\n  curl -fsSL https://d.officecli.ai/install.sh | bash"
+                    .to_string(),
+                false,
+            );
         }
-        Err(e) => {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                (
-                    "Error: 'officecli' command not found. Please install it using:\nWindows (PowerShell):\n  irm https://d.officecli.ai/install.ps1 | iex\nmacOS / Linux:\n  curl -fsSL https://d.officecli.ai/install.sh | bash"
-                        .to_string(),
-                    false,
-                )
-            } else {
-                (format!("Error executing officecli: {e}"), false)
-            }
+        return (format!("Error executing officecli: {text}"), false);
+    }
+    if is_error {
+        if text.is_empty() {
+            ("Error: officecli exited with a non-zero status.".to_string(), false)
+        } else {
+            (text, false)
         }
+    } else if !text.is_empty() {
+        (text, false)
+    } else {
+        ("Command executed successfully with no output.".to_string(), false)
     }
 }
 
+#[cfg(test)]
+mod office_cli_ssh_tests {
+    use super::office_cli_ssh_command;
+    use crate::ssh_proxy::{SshConfig, SshProxy};
+
+    fn proxy(extra: Vec<&str>) -> SshProxy {
+        SshProxy {
+            config: SshConfig {
+                host: "example.invalid".to_string(),
+                port: 22,
+                username: "tester".to_string(),
+                private_key_path: None,
+                remote_cwd: "/srv/project".to_string(),
+                ready_timeout_ms: None,
+                compression: false,
+                agent_forward: false,
+                proxy_jump: None,
+                bandwidth_limit: None,
+                additional_allowed_paths: extra.into_iter().map(str::to_string).collect(),
+            },
+        }
+    }
+
+    #[test]
+    fn ssh_officecli_validates_boundary_and_escapes_arguments() {
+        let p = proxy(vec![]);
+        let parts = ["view".to_string(), "/etc/passwd".to_string()];
+        let err = office_cli_ssh_command(&p, &parts).unwrap_err();
+        assert!(err.contains("violates SSH workspace boundary"), "{err}");
+
+        let parts = ["view".to_string(), "/srv/project-other/x".to_string()];
+        assert!(office_cli_ssh_command(&p, &parts).is_err());
+
+        let parts = ["view".to_string(), "/srv/project/report.docx".to_string()];
+        let command = office_cli_ssh_command(&p, &parts).unwrap();
+        assert!(command.starts_with("officecli "), "{command}");
+        assert!(command.contains("/srv/project/report.docx"), "{command}");
+
+        let parts = ["view".to_string(), "a; touch hacked".to_string()];
+        let command = office_cli_ssh_command(&p, &parts).unwrap();
+        assert!(!command.contains(" view a; touch hacked"), "{command}");
+        assert!(command.contains("touch hacked"), "{command}");
+
+        let p = proxy(vec!["/etc/allowed"]);
+        let parts = ["view".to_string(), "/etc/allowed/x.docx".to_string()];
+        assert!(office_cli_ssh_command(&p, &parts).is_ok());
+    }
+}

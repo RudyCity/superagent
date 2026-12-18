@@ -8,6 +8,7 @@ use std::sync::mpsc;
 
 use rune::Module;
 use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, OpenFlags};
+use sha1::{Digest, Sha1};
 use serde_json::{Map, Value};
 
 use crate::host::{
@@ -291,6 +292,28 @@ pub(crate) fn sa_read_file(path: &str) -> String {
 }
 
 #[rune::function(keep)]
+pub(crate) fn sa_file_exists(path: &str) -> bool {
+    std::path::Path::new(path).is_file()
+}
+
+#[rune::function(keep)]
+pub(crate) fn sa_utf8_byte_len(text: &str) -> i64 {
+    text.len() as i64
+}
+
+#[rune::function(keep)]
+pub(crate) fn sa_package_root() -> String {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest
+        .ancestors()
+        .nth(4)
+        .unwrap_or(manifest)
+        .to_string_lossy()
+        .replace('\\', "/");
+    root
+}
+
+#[rune::function(keep)]
 pub(crate) fn sa_resolve_path(path: &str) -> String {
     resolve_path(path)
 }
@@ -306,7 +329,10 @@ pub(crate) fn db_query(sql: &str, params_json: &str) -> String {
 }
 
 pub(crate) fn open_rw() -> Result<Connection, String> {
-    Connection::open(&current_config().db_path).map_err(|e| e.to_string())
+    let conn = Connection::open(&current_config().db_path).map_err(|e| e.to_string())?;
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(5000));
+    let _ = conn.execute_batch("PRAGMA foreign_keys=ON;");
+    Ok(conn)
 }
 
 /// Execute a write statement. Returns `{"ok":bool,"error":"","changes":n,
@@ -335,6 +361,84 @@ pub(crate) fn db_exec(sql: &str, params_json: &str) -> String {
         })
         .to_string(),
         Err(e) => fail(e.to_string()),
+    }
+}
+
+/// `/api/init` side effects (U15): upsert the workspace as trusted and make it
+/// a Git safe.directory. Failures are best-effort, matching the TS helpers.
+#[rune::function(keep)]
+pub(crate) fn sa_trust_workspace(workspace: &str) {
+    let is_remote = workspace.starts_with("ssh:")
+        || workspace.starts_with("ssh://")
+        || workspace.starts_with("chain:");
+    let stored_path = if is_remote {
+        workspace.to_string()
+    } else {
+        resolve_path(workspace)
+    };
+    let workspace_id = if is_remote {
+        let digest = Sha1::digest(stored_path.as_bytes());
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        hex[..12].to_string()
+    } else {
+        crate::daemon_exec::workspace_id_for(&stored_path)
+    };
+    let basename = Path::new(&stored_path)
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if let Ok(conn) = open_rw() {
+        let existing: Option<String> = conn
+            .query_row(
+                "SELECT name FROM workspaces WHERE id = ?1",
+                rusqlite::params![workspace_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .ok()
+            .flatten();
+        let name = existing.unwrap_or(basename);
+        let _ = conn.execute(
+            "INSERT INTO workspaces (id, path, name, is_trusted, updated_at) \
+             VALUES (?1, ?2, ?3, 1, ?4) \
+             ON CONFLICT(id) DO UPDATE SET \
+               path = excluded.path, name = excluded.name, \
+               is_trusted = excluded.is_trusted, updated_at = excluded.updated_at",
+            rusqlite::params![workspace_id, stored_path, name, sa_now_ms()],
+        );
+    }
+    if is_remote {
+        return;
+    }
+    let cwd = std::env::current_dir()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| ".".to_string());
+    let normalized = stored_path.replace('\\', "/");
+    let (stdout, _) = crate::exec_helpers::run_argv(
+        &cwd,
+        "git",
+        &[
+            "config".to_string(),
+            "--global".to_string(),
+            "--get-all".to_string(),
+            "safe.directory".to_string(),
+        ],
+    );
+    let already_safe = stdout
+        .lines()
+        .map(|line| line.trim().replace('\\', "/"))
+        .any(|line| line == normalized);
+    if !already_safe {
+        let _ = crate::exec_helpers::run_argv(
+            &cwd,
+            "git",
+            &[
+                "config".to_string(),
+                "--global".to_string(),
+                "--add".to_string(),
+                "safe.directory".to_string(),
+                normalized,
+            ],
+        );
     }
 }
 
@@ -589,7 +693,7 @@ pub(crate) fn jparse_obj(text: &str) -> String {
 
 #[rune::function(keep)]
 pub(crate) fn s_len(text: &str) -> i64 {
-    text.chars().count() as i64
+    text.encode_utf16().count() as i64
 }
 
 #[rune::function(keep)]
@@ -597,7 +701,25 @@ pub(crate) fn s_slice(text: &str, start: i64, len: i64) -> String {
     if start < 0 || len <= 0 {
         return String::new();
     }
-    text.chars().skip(start as usize).take(len as usize).collect()
+    let skip = start as usize;
+    let max_units = len as usize;
+    let mut out = String::new();
+    let mut units = 0usize;
+    let mut out_units = 0usize;
+    for ch in text.chars() {
+        let n = ch.len_utf16();
+        if units < skip {
+            units += n;
+            continue;
+        }
+        if out_units + n > max_units {
+            break;
+        }
+        out.push(ch);
+        out_units += n;
+        units += n;
+    }
+    out
 }
 
 #[rune::function(keep)]
@@ -1023,6 +1145,42 @@ pub(crate) fn request_permission(
     }
 }
 
+fn question_event_json(
+    question_id: &str,
+    session_id: &str,
+    workspace: &str,
+    question: &str,
+    options: &[String],
+    is_multi_select: bool,
+    input_type: Option<&str>,
+) -> Value {
+    let resolved_input_type = match input_type {
+        Some("text") => "text",
+        Some("password") => "password",
+        _ if options.is_empty() => "text",
+        _ => "select",
+    };
+    let mut event = serde_json::json!({
+        "type": "question_required",
+        "questionId": question_id,
+        "question": question,
+        "isMultiSelect": is_multi_select,
+        "initialCheckedIndices": [],
+        "inputType": resolved_input_type,
+        "sessionId": session_id,
+        "workspace": workspace,
+    });
+    if !options.is_empty() {
+        event["options"] = Value::Array(
+            options
+                .iter()
+                .map(|o| Value::String(o.clone()))
+                .collect(),
+        );
+    }
+    event
+}
+
 /// Broadcast question_required and wait for the owning session's answer.
 /// 5-minute TTL, fail-closed to None (mirrors the question broker default).
 pub(crate) fn request_question(
@@ -1030,6 +1188,8 @@ pub(crate) fn request_question(
     workspace: &str,
     question: &str,
     options: &[String],
+    is_multi_select: bool,
+    input_type: Option<&str>,
 ) -> Option<String> {
     let question_id = format!("q_{}", rand_hex(16));
     let (tx, rx) = mpsc::channel::<String>();
@@ -1042,24 +1202,15 @@ pub(crate) fn request_question(
             tx,
         });
     }
-    let mut event = serde_json::json!({
-        "type": "question_required",
-        "questionId": question_id,
-        "question": question,
-        "isMultiSelect": false,
-        "initialCheckedIndices": [],
-        "inputType": if options.is_empty() { "text" } else { "select" },
-        "sessionId": session_id,
-        "workspace": workspace,
-    });
-    if !options.is_empty() {
-        event["options"] = Value::Array(
-            options
-                .iter()
-                .map(|o| Value::String(o.clone()))
-                .collect(),
-        );
-    }
+    let event = question_event_json(
+        &question_id,
+        session_id,
+        workspace,
+        question,
+        options,
+        is_multi_select,
+        input_type,
+    );
     broadcast_event_json(&event.to_string());
     let remove = |guard: &mut HostState| {
         guard.questions.retain(|q| q.id != question_id);
@@ -1776,9 +1927,13 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_home_dir__meta)?;
     m.function_meta(sa_cwd__meta)?;
     m.function_meta(sa_read_file__meta)?;
+    m.function_meta(sa_file_exists__meta)?;
+    m.function_meta(sa_utf8_byte_len__meta)?;
+    m.function_meta(sa_package_root__meta)?;
     m.function_meta(sa_resolve_path__meta)?;
     m.function_meta(db_query__meta)?;
     m.function_meta(db_exec__meta)?;
+    m.function_meta(sa_trust_workspace__meta)?;
     m.function_meta(sa_random_session_id__meta)?;
     m.function_meta(sa_uuid__meta)?;
     m.function_meta(sa_sha256_hex__meta)?;
@@ -1847,4 +2002,75 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(s_is_digits__meta)?;
     m.function_meta(s_words__meta)?;
     Ok(m)
+}
+
+#[cfg(test)]
+mod utf8_byte_len_tests {
+    use super::sa_utf8_byte_len;
+
+    #[test]
+    fn counts_utf8_bytes_not_unicode_scalars() {
+        assert_eq!(sa_utf8_byte_len("abc"), 3);
+        assert_eq!(sa_utf8_byte_len("é"), 2);
+        assert_eq!(sa_utf8_byte_len("😀"), 4);
+        // 16,777,217 scalars would still be below 32M chars but UTF-8 is
+        // 33,554,434 bytes, exceeding TS's 32 MiB Buffer.byteLength guard.
+        assert!(sa_utf8_byte_len(&"é".repeat(16_777_217)) > 33_554_432);
+    }
+}
+
+#[cfg(test)]
+mod question_event_tests {
+    use super::question_event_json;
+
+    #[test]
+    fn payload_uses_ts_question_fields() {
+        let options = vec!["A".to_string(), "B".to_string()];
+        let event = question_event_json(
+            "q1",
+            "sess",
+            "ws",
+            "pick",
+            &options,
+            true,
+            Some("password"),
+        );
+        assert_eq!(event["isMultiSelect"], true);
+        assert_eq!(event["inputType"], "password");
+        assert!(event["initialCheckedIndices"].as_array().unwrap().is_empty());
+        assert_eq!(event["options"][1], "B");
+        let free = question_event_json("q2", "sess", "ws", "free", &[], false, None);
+        assert_eq!(free["inputType"], "text");
+        assert!(free.get("options").is_none());
+        let select = question_event_json("q3", "sess", "ws", "pick", &options, false, None);
+        assert_eq!(select["inputType"], "select");
+        let bogus = question_event_json("q4", "sess", "ws", "pick", &options, false, Some("bogus"));
+        assert_eq!(bogus["inputType"], "select");
+    }
+}
+
+#[cfg(test)]
+mod package_root_tests {
+    use super::sa_package_root;
+
+    #[test]
+    fn package_root_exposes_repo_skill_dirs() {
+        let root = std::path::PathBuf::from(sa_package_root());
+        assert!(root.join(".agents/skills/instruction-fidelity/SKILL.md").is_file());
+    }
+}
+
+#[cfg(test)]
+mod utf16_string_helpers_tests {
+    use super::{s_len, s_slice};
+
+    #[test]
+    fn string_helpers_use_utf16_units() {
+        assert_eq!(s_len("abc"), 3);
+        assert_eq!(s_len("😀"), 2);
+        assert_eq!(s_slice("😀ab", 0, 3), "😀a");
+        assert_eq!(s_slice("😀ab", 2, 2), "ab");
+        assert_eq!(s_slice("a😀b", 1, 2), "😀");
+        assert_eq!(s_slice("a😀b", 2, 3), "b");
+    }
 }

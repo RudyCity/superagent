@@ -273,7 +273,10 @@ fn installed_skills(workspace: &str) -> Vec<InstalledSkillRow> {
     let home = home_dir().to_string_lossy().replace('\\', "/");
     let home = home.trim_end_matches('/').to_string();
     let config_dir = current_config().config_dir.trim_end_matches('/').to_string();
+    let package_root = crate::rune_natives::sa_package_root();
     let mut dirs: Vec<String> = vec![
+        format!("{package_root}/.agents/skills"),
+        format!("{package_root}/skills"),
         format!("{home}/.agents/skills"),
         format!("{home}/.claude/skills"),
         format!("{home}/.superagent-r/skills"),
@@ -612,4 +615,3 @@ pub(crate) fn execute_switch_mode(req: &TurnRequest, args: &Value) -> (String, b
         false,
     )
 }
-

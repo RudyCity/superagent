@@ -8,6 +8,44 @@ use crate::host::{
     current_config, inside_root, open_rw, text_of_stored, TurnRequest, MEMORY_SCHEMA,
 };
 
+fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+fn take_utf16(text: &str, max_units: usize) -> String {
+    let mut out = String::new();
+    let mut units = 0;
+    for ch in text.chars() {
+        let n = ch.len_utf16();
+        if units + n > max_units {
+            break;
+        }
+        out.push(ch);
+        units += n;
+    }
+    out
+}
+
+fn tail_utf16(text: &str, max_units: usize) -> String {
+    let total = utf16_len(text);
+    if total <= max_units {
+        return text.to_string();
+    }
+    let skip = total - max_units;
+    let mut units = 0;
+    for (idx, ch) in text.char_indices() {
+        let n = ch.len_utf16();
+        if units >= skip {
+            return text[idx..].to_string();
+        }
+        if units + n > skip {
+            return text[idx + ch.len_utf8()..].to_string();
+        }
+        units += n;
+    }
+    String::new()
+}
+
 fn extract_session_token(raw: &str) -> String {
     if let Some(start) = raw.find("sess_") {
         let token: String = raw[start..]
@@ -85,7 +123,7 @@ pub(crate) fn execute_inspect_session(args: &Value) -> (String, bool) {
             while let Ok(Some(row)) = rows.next() {
                 let role: String = row.get(0).unwrap_or_default();
                 let content: String = row.get(1).unwrap_or_default();
-                let shown: String = text_of_stored(&content).chars().take(300).collect();
+        let shown: String = take_utf16(&text_of_stored(&content), 300);
                 recent.push(format!("[{role}] {shown}"));
             }
         }
@@ -183,7 +221,7 @@ pub(crate) fn execute_search_history(req: &TurnRequest, args: &Value) -> (String
                 continue;
             }
         }
-        let shown: String = content.chars().take(150).collect();
+        let shown: String = take_utf16(&content, 150);
         lines.push(format!("- [{role}] {session_id} @{timestamp}: {shown}"));
         if lines.len() >= 20 {
             break;
@@ -273,7 +311,7 @@ fn pinned_query_terms(query: &str) -> Vec<String> {
         .collect();
     let terms: Vec<String> = cleaned
         .split_whitespace()
-        .filter(|k| k.chars().count() > 1 && !STOP_WORDS.contains(k))
+                .filter(|k| utf16_len(k) > 1 && !STOP_WORDS.contains(k))
         .map(|s| s.to_string())
         .collect();
     if terms.is_empty() {
@@ -455,7 +493,7 @@ pub(crate) fn execute_search_pinned_knowledge(req: &TurnRequest, args: &Value) -
         let preview_flat: String = preview_src.chars().map(|c| if c == '\n' { ' ' } else { c }).collect();
         lines.push(format!(
             "    {}",
-            preview_flat.chars().take(200).collect::<String>()
+            take_utf16(&preview_flat, 200)
         ));
         lines.push(format!("    📁 Session: {}", e.source_session_path));
         lines.push(format!("    📂 Project: {}", e.working_directory));
@@ -564,11 +602,10 @@ pub(crate) fn execute_load_pinned_session(args: &Value) -> (String, bool) {
             true,
         );
     };
-    if transcript.chars().count() > max_chars {
-        let skip = transcript.chars().count() - max_chars;
+    if utf16_len(&transcript) > max_chars {
         transcript = format!(
             "... [earlier content truncated] ...\n\n{}",
-            transcript.chars().skip(skip).collect::<String>()
+            tail_utf16(&transcript, max_chars)
         );
     }
     let pinned_from: Vec<&PinnedEntryRow> = entries
@@ -589,7 +626,7 @@ pub(crate) fn execute_load_pinned_session(args: &Value) -> (String, bool) {
             header.push_str(&format!(
                 "  - [{}] {}{}\n",
                 p.role,
-                p.preview.chars().take(100).collect::<String>(),
+                take_utf16(&p.preview, 100),
                 tag_str
             ));
         }
@@ -598,3 +635,18 @@ pub(crate) fn execute_load_pinned_session(args: &Value) -> (String, bool) {
     (format!("{header}{transcript}"), false)
 }
 
+#[cfg(test)]
+mod utf16_length_tests {
+    use super::{tail_utf16, take_utf16, utf16_len};
+
+    #[test]
+    fn utf16_caps_count_code_units() {
+        assert_eq!(utf16_len("abc"), 3);
+        assert_eq!(utf16_len("😀"), 2);
+        assert_eq!(take_utf16("😀ab", 3), "😀a");
+        assert_eq!(take_utf16("😀ab", 2), "😀");
+        assert_eq!(take_utf16("😀ab", 1), "");
+        assert_eq!(tail_utf16("a😀b", 3), "😀b");
+        assert_eq!(tail_utf16("a😀b", 2), "b");
+    }
+}

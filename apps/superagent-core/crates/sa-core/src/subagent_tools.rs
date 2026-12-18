@@ -1,15 +1,19 @@
 // Subagent management family: define/invoke/manage/send_message with
 // nested prompt assembly and live-record broadcasts.
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use serde_json::Value;
 
 use crate::host::{
-    broadcast_event_json, now_ms_i64, rand_hex, run_provider_turn_inner, session_team_binding,
-    state,
-    SubContext, SubRecord, SubTypeDef, TurnRequest,
+    broadcast_event_json, rand_hex, run_provider_turn_inner, state, SubContext, SubRecord,
+    SubTypeDef, TurnRequest,
 };
 use crate::prompt_capability::{capability_line_for_tools, replace_capability_line};
-use crate::team_tools::{open_team_db, team_build_snapshot, team_get_swept};
+use crate::team_tools::{
+    narrow_file_scope, render_file_scope_block, team_classify_report_outcome, team_finish_worker,
+    team_inbox_default_max_messages, team_prepare_worker_spawn, team_pump_inbox_once,
+    team_renew_lease, TeamSpawnBinding,
+};
 use crate::tool_schemas::{normalize_sub_role, resolve_sub_role, role_allowed_tools};
 
 pub(crate) fn broadcast_subagents_for(parent_session: &str, workspace: &str) {
@@ -172,7 +176,7 @@ pub(crate) fn execute_invoke_subagent(
             }
         }
     }
-    let file_scope: Vec<String> = args
+    let spawn_file_scope: Vec<String> = args
         .get("fileScope")
         .and_then(|v| v.as_array())
         .map(|items| {
@@ -194,6 +198,29 @@ pub(crate) fn execute_invoke_subagent(
         return ("Error: too many concurrent subagents (max 4)".to_string(), true);
     }
     let sub_id = format!("sub_{}", rand_hex(12));
+    // U91: a team-bound worker joins the board and claims one task before it
+    // starts. A board with nothing claimable refuses the spawn instead of
+    // starting a worker that has no job and would race another member for one.
+    let team_binding = match team_prepare_worker_spawn(
+        req,
+        args.get("teamId").and_then(|v| v.as_str()),
+        args.get("taskId").and_then(|v| v.as_str()),
+        &sub_id,
+        &type_name,
+        &role,
+    ) {
+        Ok(binding) => binding,
+        Err(message) => return (format!("Error: {message}"), true),
+    };
+    // U94: the enforced write scope is the spawn scope intersected with the
+    // claimed task's scope; neither may widen the other.
+    let task_scope = team_binding
+        .as_ref()
+        .map(|binding| binding.task_scope.clone())
+        .unwrap_or_default();
+    let resolved_scope = narrow_file_scope(&spawn_file_scope, &task_scope);
+    let file_scope_block = render_file_scope_block(&resolved_scope.scope, !task_scope.is_empty());
+    let file_scope = resolved_scope.scope.clone();
     {
         let mut guard = state().lock().unwrap();
         guard.sub_records.push(SubRecord {
@@ -215,6 +242,10 @@ pub(crate) fn execute_invoke_subagent(
         &nested_system,
         &capability_line_for_tools(&allowed),
     );
+    // U94: the enforced-scope block leads the worker prompt, as in TS.
+    if !file_scope_block.is_empty() {
+        nested_system = format!("{file_scope_block}{nested_system}");
+    }
     nested_system.push_str(&format!("\n\n# SUBAGENT ROLE: {role} ({type_name})"));
     if !role_prompt.is_empty() {
         nested_system.push_str(&format!("\n\n{}", role_prompt));
@@ -244,26 +275,19 @@ pub(crate) fn execute_invoke_subagent(
             }
         }
     }
-    if !file_scope.is_empty() {
-        nested_system.push_str(&format!(
-            "\n\nFILE SCOPE: You may only touch these paths: {}",
-            file_scope.join(", ")
-        ));
-    }
-
-    let parent_team = session_team_binding(&req.session_id);
+    let in_team = team_binding.is_some();
     if is_builtin {
         // Built-in bodies already carry DECISION RIGHTS and the SUBAGENT
         // REPORT template; only the team contract and approval rule are added,
         // matching TS assembly.
-        if parent_team.is_some() {
+        if in_team {
             nested_system.push_str("\n\n");
             nested_system.push_str(TEAM_CONTRACT_RULE);
         }
         nested_system.push_str("\n\n");
         nested_system.push_str(PARENT_APPROVAL_RULE);
     } else {
-        if parent_team.is_some() {
+        if in_team {
             nested_system.push_str("\n\n");
             nested_system.push_str(TEAM_CONTRACT_RULE);
         } else {
@@ -275,12 +299,10 @@ pub(crate) fn execute_invoke_subagent(
         nested_system.push_str("\n\n");
         nested_system.push_str(SUBAGENT_REPORT_BASE);
     }
-    if let Some(tid) = &parent_team {
-        if let Ok(conn) = open_team_db() {
-            if let Some(state) = team_get_swept(&conn, tid, now_ms_i64()) {
-                nested_system.push_str("\n\n");
-                nested_system.push_str(&team_build_snapshot(&state, Some(&sub_id), None));
-            }
+    if let Some(binding) = &team_binding {
+        if !binding.snapshot.is_empty() {
+            nested_system.push_str("\n\n");
+            nested_system.push_str(&binding.snapshot);
         }
     }
     let nested_req = TurnRequest {
@@ -303,9 +325,21 @@ pub(crate) fn execute_invoke_subagent(
             allowed_tools: allowed,
             file_scope,
             instance_id: sub_id.clone(),
-            team_id: parent_team.clone(),
+            team_id: team_binding
+                .as_ref()
+                .map(|binding| binding.team_id.clone()),
         }),
     };
+    // Where the final report lands. Inside a team the board is the default
+    // audience; outside one the lead is.
+    let report_to_team = match args.get("reportTo").and_then(|v| v.as_str()) {
+        Some("team") => true,
+        Some("lead") => false,
+        _ => team_binding.is_some(),
+    };
+    if let Some(binding) = &team_binding {
+        start_team_worker_timers(&binding.team_id, &sub_id, binding.lease_ms);
+    }
     let progress = Arc::new(Mutex::new(String::new()));
     let (tx, rx) = mpsc::channel::<Result<(String, String, String), String>>();
     {
@@ -328,12 +362,36 @@ pub(crate) fn execute_invoke_subagent(
         let parent_session = req.session_id.clone();
         let parent_ws = req.workspace.clone();
         let rec_id = sub_id.clone();
-        std::thread::spawn(move || match rx.recv() {
-            Ok(Ok((text, _, _))) => {
-                finish_sub_record(&parent_session, &parent_ws, &rec_id, "completed", Some(text))
-            }
-            Ok(Err(e)) => finish_sub_record(&parent_session, &parent_ws, &rec_id, "failed", Some(e)),
-            Err(_) => finish_sub_record(&parent_session, &parent_ws, &rec_id, "failed", None),
+        let binding = team_binding.clone();
+        std::thread::spawn(move || {
+            let (report, outcome) = match rx.recv() {
+                Ok(Ok((text, _, _))) => {
+                    let outcome = team_classify_report_outcome(&text);
+                    finish_sub_record(
+                        &parent_session,
+                        &parent_ws,
+                        &rec_id,
+                        "completed",
+                        Some(text.clone()),
+                    );
+                    (Some(text), outcome)
+                }
+                Ok(Err(e)) => {
+                    finish_sub_record(&parent_session, &parent_ws, &rec_id, "failed", Some(e.clone()));
+                    (Some(e), "failed")
+                }
+                Err(_) => {
+                    finish_sub_record(&parent_session, &parent_ws, &rec_id, "failed", None);
+                    (None, "failed")
+                }
+            };
+            finish_team_worker(
+                &binding,
+                &rec_id,
+                report.as_deref(),
+                outcome,
+                report_to_team,
+            );
         });
         return (format!("Subagent \"{type_name}\" spawned as {sub_id}."), false);
     }
@@ -347,7 +405,15 @@ pub(crate) fn execute_invoke_subagent(
     };
     match recv_result {
         Ok(Ok((text, _, _))) => {
+            let outcome = team_classify_report_outcome(&text);
             finish_sub_record(&req.session_id, &req.workspace, &sub_id, "completed", Some(text.clone()));
+            finish_team_worker(
+                &team_binding,
+                &sub_id,
+                Some(text.as_str()).filter(|t| !t.is_empty()),
+                outcome,
+                report_to_team,
+            );
             if text.is_empty() {
                 ("(subagent produced no output)".to_string(), true)
             } else {
@@ -356,6 +422,13 @@ pub(crate) fn execute_invoke_subagent(
         }
         Ok(Err(e)) => {
             finish_sub_record(&req.session_id, &req.workspace, &sub_id, "failed", Some(e.clone()));
+            finish_team_worker(
+                &team_binding,
+                &sub_id,
+                Some(e.as_str()),
+                "failed",
+                report_to_team,
+            );
             (format!("Subagent failed: {e}"), true)
         }
         Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -367,10 +440,18 @@ pub(crate) fn execute_invoke_subagent(
                 "failed",
                 Some(partial.clone()),
             );
+            finish_team_worker(
+                &team_binding,
+                &sub_id,
+                Some(partial.as_str()).filter(|t| !t.is_empty()),
+                "failed",
+                report_to_team,
+            );
             (format!("Subagent timed out. Partial output:\n{partial}"), true)
         }
         Err(mpsc::RecvTimeoutError::Disconnected) => {
             finish_sub_record(&req.session_id, &req.workspace, &sub_id, "failed", None);
+            finish_team_worker(&team_binding, &sub_id, None, "failed", report_to_team);
             ("Subagent thread disconnected".to_string(), true)
         }
     }
@@ -422,6 +503,139 @@ pub(crate) fn execute_manage_subagents(req: &TurnRequest, args: &Value) -> (Stri
         }
         _ => (format!("Error: unknown manage_subagents action '{action}'"), true),
     }
+}
+
+pub(crate) fn take_subagent_inbox(instance_id: &str) -> Vec<String> {
+    let mut guard = state().lock().unwrap();
+    guard
+        .sub_records
+        .iter_mut()
+        .find(|r| r.id == instance_id)
+        .map(|r| std::mem::take(&mut r.inbox))
+        .unwrap_or_default()
+}
+
+/// Queue one system message for a running worker. The provider loop drains this
+/// between rounds, so a board nudge reaches the model without a tool call.
+pub(crate) fn push_subagent_inbox(instance_id: &str, text: String) {
+    let mut guard = state().lock().unwrap();
+    if let Some(rec) = guard.sub_records.iter_mut().find(|r| r.id == instance_id) {
+        rec.inbox.push(text);
+    }
+}
+
+/// Wall-clock ticks for one worker: claim renewal (lease) and board inbox push.
+struct WorkerTimers {
+    agent_id: String,
+    stop: Arc<AtomicBool>,
+}
+
+fn worker_timers() -> &'static Mutex<Vec<WorkerTimers>> {
+    static TIMERS: std::sync::OnceLock<Mutex<Vec<WorkerTimers>>> = std::sync::OnceLock::new();
+    TIMERS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Poll granularity for the timer threads: small enough that a finished worker
+/// stops within a tick, cheap enough to run while the turn is blocked.
+const TEAM_TIMER_TICK_MS: u64 = 100;
+/// TS `startInboxPump` default interval.
+const TEAM_INBOX_PUMP_INTERVAL_MS: u64 = 20_000;
+
+/// Renew at half the lease, so two beats land before a sweep could take it.
+fn team_heartbeat_interval_ms(lease_ms: i64) -> u64 {
+    let lease = lease_ms.max(2_000) as u64;
+    std::cmp::max(1_000, lease / 2)
+}
+
+/// Starts (or restarts) the wall-clock timers for one team-bound worker.
+pub(crate) fn start_team_worker_timers(team_id: &str, agent_id: &str, lease_ms: i64) {
+    stop_team_worker_timers(agent_id);
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let mut guard = worker_timers().lock().unwrap();
+        guard.push(WorkerTimers {
+            agent_id: agent_id.to_string(),
+            stop: stop.clone(),
+        });
+    }
+    {
+        let stop = stop.clone();
+        let team_id = team_id.to_string();
+        let agent_id = agent_id.to_string();
+        std::thread::spawn(move || {
+            let interval = team_heartbeat_interval_ms(lease_ms);
+            let mut waited = 0u64;
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(TEAM_TIMER_TICK_MS));
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                waited += TEAM_TIMER_TICK_MS;
+                if waited >= interval {
+                    waited = 0;
+                    let _ = team_renew_lease(&team_id, &agent_id, lease_ms);
+                }
+            }
+        });
+    }
+    {
+        let stop = stop.clone();
+        let team_id = team_id.to_string();
+        let agent_id = agent_id.to_string();
+        std::thread::spawn(move || {
+            let mut waited = 0u64;
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(TEAM_TIMER_TICK_MS));
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                waited += TEAM_TIMER_TICK_MS;
+                if waited < TEAM_INBOX_PUMP_INTERVAL_MS {
+                    continue;
+                }
+                waited = 0;
+                let max = team_inbox_default_max_messages();
+                if let Some(text) = team_pump_inbox_once(&team_id, &agent_id, max) {
+                    push_subagent_inbox(&agent_id, text);
+                }
+            }
+        });
+    }
+}
+
+/// Stops the timers for one worker. Returns true when a worker was tracked.
+pub(crate) fn stop_team_worker_timers(agent_id: &str) -> bool {
+    let mut guard = worker_timers().lock().unwrap();
+    if let Some(pos) = guard.iter().position(|entry| entry.agent_id == agent_id) {
+        let entry = guard.remove(pos);
+        entry.stop.store(true, Ordering::Relaxed);
+        return true;
+    }
+    false
+}
+
+/// Release a worker's board membership on finish: settle its claimed task, post
+/// the report to the board when asked, and stop the timers. Best-effort.
+pub(crate) fn finish_team_worker(
+    binding: &Option<TeamSpawnBinding>,
+    agent_id: &str,
+    report: Option<&str>,
+    outcome: &str,
+    report_to_team: bool,
+) {
+    stop_team_worker_timers(agent_id);
+    let Some(binding) = binding else {
+        return;
+    };
+    team_finish_worker(
+        &binding.team_id,
+        Some(&binding.task_id),
+        agent_id,
+        report,
+        outcome,
+        report_to_team,
+        binding.lease_ms,
+    );
 }
 
 pub(crate) fn execute_send_message(req: &TurnRequest, args: &Value) -> (String, bool) {

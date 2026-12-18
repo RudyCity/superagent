@@ -117,6 +117,72 @@ fn team_ensure_column(conn: &Connection, table: &str, column: &str, ddl: &str) {
     }
 }
 
+fn team_table_sql(conn: &Connection, table: &str) -> String {
+    conn.query_row(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        rusqlite::params![table],
+        |row| row.get::<_, Option<String>>(0),
+    )
+    .ok()
+    .flatten()
+    .unwrap_or_default()
+}
+
+/// Rebuild `teams` when its CHECK constraint predates the `paused` status.
+///
+/// SQLite cannot alter a CHECK in place, so the table is recreated with the
+/// current columns — `workspace`/`session_id`/`last_lead_seen_at` are added by
+/// `team_ensure_column` before this runs — and every row is copied. Idempotent:
+/// once the stored SQL mentions 'paused' this is a no-op. Port of the TS
+/// `migrateTeamsStatusCheck` forward migration.
+fn team_migrate_status_check(conn: &Connection) -> Result<(), String> {
+    let stored = team_table_sql(conn, "teams");
+    if stored.is_empty() || stored.contains("'paused'") {
+        return Ok(());
+    }
+    conn.execute_batch("PRAGMA foreign_keys=OFF;")
+        .map_err(|e| e.to_string())?;
+    let rebuilt = (|| -> Result<(), String> {
+        conn.execute_batch("BEGIN IMMEDIATE;")
+            .map_err(|e| e.to_string())?;
+        // Re-check under the write lock: a concurrent opener may have rebuilt it.
+        let current = team_table_sql(conn, "teams");
+        if !current.is_empty() && current.contains("'paused'") {
+            return conn.execute_batch("COMMIT;").map_err(|e| e.to_string());
+        }
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS teams_new;
+             CREATE TABLE teams_new (
+  id         TEXT PRIMARY KEY,
+  goal_json  TEXT NOT NULL,
+  revision   INTEGER NOT NULL DEFAULT 1,
+  status     TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','paused','closed')),
+  created_by TEXT NOT NULL,
+  workspace  TEXT,
+  session_id TEXT,
+  last_lead_seen_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+             INSERT INTO teams_new (id, goal_json, revision, status, created_by, workspace, session_id, last_lead_seen_at, created_at, updated_at)
+               SELECT id, goal_json, revision, status, created_by, workspace, session_id, last_lead_seen_at, created_at, updated_at FROM teams;
+             DROP TABLE teams;
+             ALTER TABLE teams_new RENAME TO teams;
+             COMMIT;",
+        )
+        .map_err(|e| e.to_string())
+    })();
+    if rebuilt.is_err() {
+        let _ = conn.execute_batch("ROLLBACK;");
+    }
+    let _ = conn.execute_batch("PRAGMA foreign_keys=ON;");
+    rebuilt?;
+    let _ = conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_teams_workspace ON teams(workspace COLLATE NOCASE);",
+    );
+    Ok(())
+}
+
 pub(crate) fn open_team_db() -> Result<Connection, String> {
     let path = Path::new(&current_config().config_dir).join("teams.db");
     if let Some(parent) = path.parent() {
@@ -136,6 +202,7 @@ pub(crate) fn open_team_db() -> Result<Connection, String> {
     team_ensure_column(&conn, "team_tasks", "last_error", "last_error TEXT");
     team_ensure_column(&conn, "team_tasks", "verified_by", "verified_by TEXT");
     team_ensure_column(&conn, "team_tasks", "verified_at", "verified_at INTEGER");
+    team_migrate_status_check(&conn)?;
     let _ = conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_teams_workspace ON teams(workspace COLLATE NOCASE);",
     );
@@ -172,7 +239,14 @@ fn team_normalize_workspace(raw: &str) -> Option<String> {
     while out.len() > root_len && out.ends_with('/') {
         out.pop();
     }
-    Some(out)
+    #[cfg(windows)]
+    {
+        Some(out.replace('/', "\\"))
+    }
+    #[cfg(not(windows))]
+    {
+        Some(out)
+    }
 }
 
 fn team_stored_workspace(raw: Option<&str>) -> Option<String> {
@@ -184,10 +258,11 @@ fn team_stored_workspace(raw: Option<&str>) -> Option<String> {
 
 fn team_ws_match(stored: &str, query_norm: &str) -> bool {
     let a = slash_norm_path(stored);
+    let b = slash_norm_path(query_norm);
     if cfg!(windows) {
-        a.eq_ignore_ascii_case(query_norm)
+        a.eq_ignore_ascii_case(&b)
     } else {
-        a == query_norm
+        a == b
     }
 }
 
@@ -2968,6 +3043,1019 @@ pub(crate) fn execute_team_resume(req: &TurnRequest, args: &Value) -> (String, b
         return ("Error: team not found or not paused.".to_string(), false);
     }
     (format!("Team {} resumed.", team_id), false)
+}
+
+// ─── Subagent team lifecycle (U91/U94) ───────────────────────────────────────
+// Ports the push half of `src/core/team/` into the Core: a team-bound subagent
+// claims one board task at spawn (teamAssignment.ts), executes only that task's
+// write scope (teamFileScope.ts), settles the task when it reports
+// (teamSettlement.ts), receives unread board traffic while it runs
+// (teamInboxPump.ts) and leaves the board on finish.
+
+/// TS `DEFAULT_MAX_ACTIVE_CLAIMS`: safety ceiling, not a tuning knob.
+const TEAM_MAX_ACTIVE_CLAIMS: i64 = 4;
+const TEAM_SETTLEMENT_MAX_EXCERPT: usize = 400;
+const TEAM_MAX_INBOX_NUDGE_CHARS: usize = 1_500;
+const TEAM_MAX_MESSAGE_CHARS: usize = 500;
+const TEAM_INBOX_DEFAULT_MAX_MESSAGES: i64 = 5;
+
+/// What a spawned worker owns; the caller keeps it for settlement at finish.
+#[derive(Clone, Debug)]
+pub(crate) struct TeamSpawnBinding {
+    pub(crate) team_id: String,
+    pub(crate) task_id: String,
+    /// Write scope declared by the claimed board task (authoritative contract).
+    pub(crate) task_scope: Vec<String>,
+    pub(crate) lease_ms: i64,
+    /// Rendered `# TEAM CONTEXT` snapshot for the worker prompt.
+    pub(crate) snapshot: String,
+}
+
+/// One unread board message in the shape the inbox nudge renders.
+pub(crate) struct TeamInboxMessage {
+    pub(crate) agent_id: String,
+    pub(crate) kind: String,
+    pub(crate) body: String,
+}
+
+/// Result of intersecting the spawn scope with the claimed task's scope.
+#[allow(dead_code)] // `narrowed`/`dropped` are diagnostic; tests assert on them.
+pub(crate) struct NarrowedFileScope {
+    pub(crate) scope: Vec<String>,
+    pub(crate) narrowed: bool,
+    pub(crate) dropped: Vec<String>,
+}
+
+fn team_chars_take(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        text.to_string()
+    } else {
+        text.chars().take(max).collect()
+    }
+}
+
+/// Collapses every whitespace run to one space and trims the ends.
+fn team_collapse_ws(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut pending_space = false;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            pending_space = !out.is_empty();
+            continue;
+        }
+        if pending_space {
+            out.push(' ');
+            pending_space = false;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// TS `settlementExcerpt`: the report as one evidence-sized line.
+fn team_settlement_excerpt(report: Option<&str>) -> String {
+    team_chars_take(&team_collapse_ws(report.unwrap_or("")), TEAM_SETTLEMENT_MAX_EXCERPT)
+}
+
+/// Splits one report line into `(label, value)` the way the TS status/evidence
+/// matchers do: optional list bullet, optional bold markers, `:` or `=`.
+fn team_labeled_line(raw: &str) -> Option<(String, String)> {
+    let mut line = raw.trim();
+    if line.is_empty() {
+        return None;
+    }
+    if let Some(rest) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+        line = rest.trim();
+    }
+    if let Some(rest) = line.strip_prefix("**") {
+        line = rest;
+    }
+    let (label_raw, rest) = line
+        .split_once(':')
+        .or_else(|| line.split_once('='))?;
+    let label = label_raw.trim().trim_matches('*').trim().to_lowercase();
+    if label.is_empty() {
+        return None;
+    }
+    let value = rest.trim_start();
+    let value = value.strip_prefix("**").unwrap_or(value).trim_start();
+    Some((label, value.to_string()))
+}
+
+fn team_report_status_value(report: &str) -> Option<String> {
+    for raw in report.lines() {
+        if let Some((label, value)) = team_labeled_line(raw) {
+            if label != "status" {
+                continue;
+            }
+            let picked: String = value
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .collect();
+            if !picked.is_empty() {
+                return Some(picked.to_lowercase());
+            }
+        }
+    }
+    None
+}
+
+fn team_report_failed_verification(report: &str) -> bool {
+    report.lines().any(|raw| {
+        let Some((label, value)) = team_labeled_line(raw) else {
+            return false;
+        };
+        let v = value.to_lowercase();
+        match label.as_str() {
+            "verification" => v.starts_with("false") || v.starts_with("failed") || v.starts_with('❌'),
+            "tests" => v.starts_with("failed") || v.starts_with("failing"),
+            _ => false,
+        }
+    })
+}
+
+/// TS `classifyDelegationReport`: what a worker's report actually claims.
+/// A report without a recognised `Status:` line is unverified, never success.
+pub(crate) fn team_classify_report_outcome(report: &str) -> &'static str {
+    if report.trim().is_empty() {
+        return "unverified";
+    }
+    match team_report_status_value(report).as_deref() {
+        Some("cancelled") | Some("canceled") => return "cancelled",
+        Some("blocked") => return "blocked",
+        Some("partial") | Some("incomplete") => return "partial",
+        Some("failed") | Some("error") => return "failed",
+        _ => {}
+    }
+    if team_report_failed_verification(report) {
+        return "failed";
+    }
+    match team_report_status_value(report).as_deref() {
+        Some("completed") | Some("complete") | Some("success") | Some("succeeded") => "completed",
+        _ => "unverified",
+    }
+}
+
+/// TS `normalizeScopeEntries`: slashes, trailing separators, duplicates.
+pub(crate) fn team_normalize_scope_entries(entries: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in entries {
+        let mut value = raw.trim().replace('\\', "/");
+        while value.ends_with('/') {
+            value.pop();
+        }
+        if value.is_empty() {
+            continue;
+        }
+        if !out.iter().any(|e| e == &value) {
+            out.push(value);
+        }
+    }
+    out
+}
+
+/// The literal prefix of a glob: `src/core/**` → `src/core`.
+fn team_scope_root(pattern: &str) -> String {
+    match pattern.find(['*', '?']) {
+        Some(idx) => {
+            let mut root = pattern[..idx].to_string();
+            while root.ends_with('/') {
+                root.pop();
+            }
+            root
+        }
+        None => pattern.to_string(),
+    }
+}
+
+/// TS `covers`: true when every path matched by `inner` also matches `outer`.
+fn team_scope_covers(outer: &str, inner: &str) -> bool {
+    if inner == outer {
+        return true;
+    }
+    let root = team_scope_root(outer);
+    if !root.is_empty() && (inner == root || inner.starts_with(&format!("{root}/"))) {
+        return true;
+    }
+    inner.starts_with(&format!("{outer}/"))
+}
+
+/// TS `narrowFileScope`: neither scope may widen the other. A disjoint pair
+/// keeps the explicit spawn scope (never widen the parent grant).
+pub(crate) fn narrow_file_scope(
+    explicit: &[String],
+    task_scope: &[String],
+) -> NarrowedFileScope {
+    let explicit_list = team_normalize_scope_entries(explicit);
+    let task_list = team_normalize_scope_entries(task_scope);
+    if task_list.is_empty() {
+        return NarrowedFileScope {
+            scope: explicit_list,
+            narrowed: false,
+            dropped: Vec::new(),
+        };
+    }
+    if explicit_list.is_empty() {
+        return NarrowedFileScope {
+            scope: task_list,
+            narrowed: false,
+            dropped: Vec::new(),
+        };
+    }
+    let mut picked: Vec<String> = Vec::new();
+    for entry in &explicit_list {
+        if task_list.iter().any(|task| team_scope_covers(task, entry)) {
+            picked.push(entry.clone());
+            continue;
+        }
+        // The explicit entry is broader than the task scope: narrow it to task.
+        let narrowed_to: Vec<String> = task_list
+            .iter()
+            .filter(|task| team_scope_covers(entry, task))
+            .cloned()
+            .collect();
+        if !narrowed_to.is_empty() {
+            picked.extend(narrowed_to);
+        }
+    }
+    let scope = team_normalize_scope_entries(&picked);
+    if scope.is_empty() {
+        return NarrowedFileScope {
+            scope: explicit_list,
+            narrowed: false,
+            dropped: Vec::new(),
+        };
+    }
+    let dropped: Vec<String> = explicit_list
+        .iter()
+        .filter(|entry| !scope.iter().any(|s| s == *entry))
+        .cloned()
+        .collect();
+    NarrowedFileScope {
+        narrowed: !dropped.is_empty(),
+        scope,
+        dropped,
+    }
+}
+
+/// TS `renderFileScopeBlock`: the enforced-scope block of a worker prompt.
+pub(crate) fn render_file_scope_block(scope: &[String], task_scoped: bool) -> String {
+    if scope.is_empty() {
+        return String::new();
+    }
+    let origin = if task_scoped {
+        "This scope comes from the board task you claimed; it is enforced by the tool executor."
+    } else {
+        "This scope comes from the delegation request; it is enforced by the tool executor."
+    };
+    let mut out = String::from("## FILE SCOPE (Enforced)\nYou may ONLY read/modify files matching these paths:\n");
+    for entry in scope {
+        out.push_str(&format!("  - {entry}\n"));
+    }
+    out.push_str(origin);
+    out.push('\n');
+    out.push_str("If a file outside this scope needs modification: STOP and report to parent. Do NOT edit it.\n\n---\n\n");
+    out
+}
+
+fn team_renew_lease_on(
+    conn: &Connection,
+    team_id: &str,
+    agent_id: &str,
+    lease_ms: i64,
+    now: i64,
+) -> Vec<String> {
+    let lease = lease_ms.clamp(30_000, 3_600_000);
+    let mut ids: Vec<String> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT id FROM team_tasks WHERE team_id = ?1 AND assignee = ?2 AND status IN ('claimed','in_progress','blocked','review')",
+    ) {
+        if let Ok(mut rows) = stmt.query(rusqlite::params![team_id, agent_id]) {
+            while let Ok(Some(r)) = rows.next() {
+                ids.push(r.get::<_, String>(0).unwrap_or_default());
+            }
+        }
+    }
+    let mut renewed: Vec<String> = Vec::new();
+    for id in &ids {
+        let changes = conn
+            .execute(
+                "UPDATE team_tasks SET lease_expires_at = ?1 WHERE team_id = ?2 AND id = ?3 AND assignee = ?4",
+                rusqlite::params![now + lease, team_id, id, agent_id],
+            )
+            .unwrap_or(0);
+        if changes > 0 {
+            renewed.push(id.clone());
+        }
+    }
+    renewed
+}
+
+/// Wall-clock lease renewal for a running worker (heartbeat tick).
+pub(crate) fn team_renew_lease(team_id: &str, agent_id: &str, lease_ms: i64) -> Vec<String> {
+    let Ok(conn) = open_team_db() else {
+        return Vec::new();
+    };
+    team_renew_lease_on(&conn, team_id, agent_id, lease_ms, now_ms_i64())
+}
+
+pub(crate) fn team_count_active_claims(conn: &Connection, team_id: &str) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM team_tasks WHERE team_id = ?1 AND status IN ('claimed','in_progress','blocked','review')",
+        rusqlite::params![team_id],
+        |r| r.get::<_, i64>(0),
+    )
+    .unwrap_or(0)
+}
+
+fn team_claim_failure_message(requested_task_id: &str, claim: &TeamClaimOutcome) -> String {
+    let held = match &claim.assignee {
+        Some(a) => format!(", held by {a}"),
+        None => String::new(),
+    };
+    let reason = claim
+        .reason
+        .clone()
+        .unwrap_or_else(|| "rejected".to_string());
+    format!(
+        "cannot claim task \"{requested_task_id}\" for this subagent ({reason}{held})."
+    )
+}
+
+/// TS `assignTeamWorkerTask`: claim the task the lead named, otherwise the
+/// oldest pending task that is claimable right now. Never starts a worker that
+/// has no job.
+fn team_assign_worker_task(
+    conn: &Connection,
+    team_id: &str,
+    agent_id: &str,
+    lease_ms: i64,
+    now: i64,
+    requested_task_id: Option<&str>,
+) -> Result<String, String> {
+    if let Some(requested) = requested_task_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let claim = team_claim_task(
+            conn,
+            team_id,
+            requested,
+            agent_id,
+            lease_ms,
+            now,
+            TEAM_MAX_ACTIVE_CLAIMS,
+        );
+        return if claim.ok {
+            Ok(requested.to_string())
+        } else {
+            Err(team_claim_failure_message(requested, &claim))
+        };
+    }
+    let mut pending: Vec<String> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT id FROM team_tasks WHERE team_id = ?1 AND status = 'pending' AND assignee IS NULL ORDER BY created_at ASC, id ASC",
+    ) {
+        if let Ok(mut rows) = stmt.query(rusqlite::params![team_id]) {
+            while let Ok(Some(r)) = rows.next() {
+                pending.push(r.get::<_, String>(0).unwrap_or_default());
+            }
+        }
+    }
+    if pending.is_empty() {
+        return Err(format!(
+            "team \"{team_id}\" has no pending task for {agent_id}; add one with team_task action:\"add\" before spawning a worker."
+        ));
+    }
+    let mut blocked: Vec<String> = Vec::new();
+    let mut scope_busy: Vec<String> = Vec::new();
+    let mut taken = 0usize;
+    for task_id in &pending {
+        let claim = team_claim_task(
+            conn,
+            team_id,
+            task_id,
+            agent_id,
+            lease_ms,
+            now,
+            TEAM_MAX_ACTIVE_CLAIMS,
+        );
+        if claim.ok {
+            return Ok(task_id.clone());
+        }
+        match claim.reason.as_deref() {
+            // Losing a race is not the worker's fault: try the next one.
+            Some("taken") => taken += 1,
+            // Another worker is writing those paths right now: try a disjoint task.
+            Some("scope_conflict") => scope_busy.push(format!(
+                "{} held by {}",
+                claim
+                    .conflict_path
+                    .clone()
+                    .unwrap_or_else(|| "write scope".to_string()),
+                claim
+                    .conflict_task_id
+                    .clone()
+                    .unwrap_or_else(|| "an in-progress task".to_string())
+            )),
+            _ => {
+                for dep in &claim.blocking_deps {
+                    if !blocked.iter().any(|d| d == dep) {
+                        blocked.push(dep.clone());
+                    }
+                }
+            }
+        }
+    }
+    if !scope_busy.is_empty() && blocked.is_empty() && taken == 0 {
+        return Err(format!(
+            "team \"{team_id}\" has no ready task for {agent_id}: write scope is busy ({}). Wait for that worker or give this one a disjoint fileScope.",
+            scope_busy.join("; ")
+        ));
+    }
+    if blocked.is_empty() && taken > 0 {
+        return Err(format!(
+            "team \"{team_id}\" has no ready task for {agent_id}: every pending task is already claimed by another member."
+        ));
+    }
+    let blocked_note = if blocked.is_empty() {
+        String::new()
+    } else {
+        format!(" (blocked by {})", blocked.join(", "))
+    };
+    Err(format!(
+        "team \"{team_id}\" has no ready task for {agent_id}{blocked_note}; finish a dependency or add a dependency-free task first."
+    ))
+}
+
+/// Spawn-time join + claim for a team-bound subagent. `Ok(None)` means the
+/// caller is not inside a board, so the spawn stays a plain delegation.
+pub(crate) fn team_prepare_worker_spawn(
+    req: &TurnRequest,
+    requested_team: Option<&str>,
+    requested_task: Option<&str>,
+    agent_id: &str,
+    type_name: &str,
+    role: &str,
+) -> Result<Option<TeamSpawnBinding>, String> {
+    if !team_coordination_enabled() {
+        return Ok(None);
+    }
+    let conn = open_team_db().map_err(|e| format!("team setup failed: {e}"))?;
+    let now = now_ms_i64();
+    let actor = team_actor(req);
+    let team_id = match requested_team.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(explicit) => explicit.to_string(),
+        None => match team_resolve_id(
+            &conn,
+            None,
+            &actor.workspace,
+            &actor.session_id,
+            actor.sticky.as_deref(),
+            "open",
+        ) {
+            Some(id) => id,
+            None => return Ok(None),
+        },
+    };
+    // Workspace-bound lookup: an explicit teamId from another workspace must
+    // fail here, before any join or claim touches that board.
+    let team = team_get_for_workspace(&conn, &team_id, Some(&actor.workspace), now)
+        .ok_or_else(|| format!("team \"{team_id}\" not found for this workspace."))?;
+    if team.status == "paused" {
+        return Err(format!(
+            "team \"{team_id}\" is paused. Resume it with team_resume before spawning."
+        ));
+    }
+    if team.status != "open" {
+        return Err(format!("team \"{team_id}\" is closed."));
+    }
+    let max_members = team_max_members();
+    if team_join(&conn, &team_id, agent_id, type_name, role, now, Some(max_members)).is_none() {
+        return Err(format!(
+            "team \"{team_id}\" already has {max_members} active members; finish or leave a worker before spawning another."
+        ));
+    }
+    let lease_ms = team_lease_ms();
+    let refuse = |message: String| -> Result<Option<TeamSpawnBinding>, String> {
+        // Do not leave a member row behind for a spawn that never starts.
+        let _ = team_leave(&conn, &team_id, agent_id, now_ms_i64());
+        Err(message)
+    };
+    if team_count_active_claims(&conn, &team_id) >= TEAM_MAX_ACTIVE_CLAIMS {
+        return refuse(format!(
+            "team \"{team_id}\" already has {TEAM_MAX_ACTIVE_CLAIMS} claimed tasks in flight. Wait for one to finish before spawning another worker."
+        ));
+    }
+    let task_id = match team_assign_worker_task(&conn, &team_id, agent_id, lease_ms, now, requested_task)
+    {
+        Ok(id) => id,
+        Err(message) => return refuse(message),
+    };
+    let task_scope = team_get_task(&conn, &team_id, &task_id)
+        .map(|t| t.file_scope)
+        .unwrap_or_default();
+    let snapshot = team_load_state(&conn, &team_id)
+        .map(|state| team_build_snapshot(&state, Some(agent_id), Some(&task_id)))
+        .unwrap_or_default();
+    Ok(Some(TeamSpawnBinding {
+        team_id,
+        task_id,
+        task_scope,
+        lease_ms,
+        snapshot,
+    }))
+}
+
+/// TS `recordTaskFailure`: retry under the attempt ceiling, then park the task
+/// as `blocked` for the lead instead of retrying forever.
+fn team_record_task_failure(
+    conn: &Connection,
+    team_id: &str,
+    task_id: &str,
+    agent_id: &str,
+    reason: &str,
+    add_evidence: &[String],
+    now: i64,
+) -> Result<String, String> {
+    let Some(task) = team_get_task(conn, team_id, task_id) else {
+        return Err("not_found".to_string());
+    };
+    if let Some(assignee) = &task.assignee {
+        if assignee != agent_id {
+            return Err("not_owner".to_string());
+        }
+    }
+    if task.status == "done" || task.status == "cancelled" {
+        return Err("terminal".to_string());
+    }
+    let parked = task.attempts >= task.max_attempts;
+    let clean_reason = {
+        let trimmed = reason.trim();
+        if trimmed.is_empty() {
+            "failed".to_string()
+        } else {
+            team_chars_take(trimmed, 500)
+        }
+    };
+    let mut blockers = task.blockers.clone();
+    blockers.push(format!(
+        "{}{}",
+        if parked {
+            "attempt limit reached: "
+        } else {
+            ""
+        },
+        clean_reason
+    ));
+    if blockers.len() > 20 {
+        let drop = blockers.len() - 20;
+        blockers.drain(0..drop);
+    }
+    let mut evidence = task.evidence.clone();
+    evidence.extend(add_evidence.iter().cloned());
+    if evidence.len() > 50 {
+        let drop = evidence.len() - 50;
+        evidence.drain(0..drop);
+    }
+    let next_status = if parked { "blocked" } else { "pending" };
+    let changes = conn
+        .execute(
+            "UPDATE team_tasks SET status = ?1, assignee = NULL, claimed_at = NULL, lease_expires_at = NULL, blockers = ?2, evidence = ?3, last_error = ?4, revision = revision + 1, updated_at = ?5 WHERE team_id = ?6 AND id = ?7",
+            rusqlite::params![
+                next_status,
+                serde_json::to_string(&blockers).unwrap_or_else(|_| "[]".to_string()),
+                serde_json::to_string(&evidence).unwrap_or_else(|_| "[]".to_string()),
+                clean_reason,
+                now,
+                team_id,
+                task_id,
+            ],
+        )
+        .unwrap_or(0);
+    if changes == 0 {
+        return Err("not_found".to_string());
+    }
+    team_append_event(
+        conn,
+        team_id,
+        "task.failed",
+        agent_id,
+        &serde_json::json!({
+            "taskId": task_id,
+            "reason": clean_reason,
+            "attempts": task.attempts,
+            "parked": parked,
+        }),
+        now,
+    );
+    let _ = conn.execute(
+        "UPDATE team_members SET current_task_id = NULL, status = 'idle' WHERE team_id = ?1 AND agent_id = ?2",
+        rusqlite::params![team_id, agent_id],
+    );
+    Ok(next_status.to_string())
+}
+
+/// TS `settleTeamTask`: what a finished worker's report means for its task.
+pub(crate) fn team_settle_task(
+    conn: &Connection,
+    team_id: &str,
+    task_id: &str,
+    agent_id: &str,
+    report: Option<&str>,
+    outcome: Option<&str>,
+    lease_ms: i64,
+    now: i64,
+) -> Result<String, String> {
+    let Some(task) = team_get_task(conn, team_id, task_id) else {
+        return Err("no_task".to_string());
+    };
+    if task.assignee.as_deref() != Some(agent_id) {
+        return Err("not_owner".to_string());
+    }
+    if task.status == "done" || task.status == "cancelled" {
+        return Err("terminal".to_string());
+    }
+    let excerpt = team_settlement_excerpt(report);
+    if excerpt.is_empty() {
+        return Err("no_report".to_string());
+    }
+    if outcome == Some("completed") {
+        // A task with acceptance criteria cannot be closed by the worker that
+        // wrote it: it enters `review`, and only the lead may accept it.
+        let requires_review = !task.acceptance.is_empty();
+        let next_status = if requires_review { "review" } else { "done" };
+        let patch = TeamTaskPatch {
+            status: Some(next_status.to_string()),
+            title: None,
+            description: None,
+            evidence: None,
+            blockers: None,
+            add_evidence: Some(vec![excerpt.clone()]),
+            add_blockers: None,
+            acceptance: None,
+            file_scope: None,
+            expected_revision: None,
+        };
+        let result = team_update_task(
+            conn,
+            team_id,
+            task_id,
+            &patch,
+            agent_id,
+            false,
+            lease_ms,
+            now,
+        );
+        if !result.ok {
+            return Err(result.reason.unwrap_or_else(|| "rejected".to_string()));
+        }
+        return Ok(next_status.to_string());
+    }
+    let reason = format!("{}: {}", outcome.unwrap_or("unverified"), excerpt);
+    let status = team_record_task_failure(
+        conn,
+        team_id,
+        task_id,
+        agent_id,
+        &reason,
+        std::slice::from_ref(&excerpt),
+        now,
+    )?;
+    Ok(if status == "pending" {
+        "pending".to_string()
+    } else {
+        "blocked".to_string()
+    })
+}
+
+/// Finish membership: settle the board task, post the report to the board when
+/// the caller asked for it, and release every claim this worker holds. All
+/// best-effort — cleanup must never mask the real result.
+pub(crate) fn team_finish_worker(
+    team_id: &str,
+    task_id: Option<&str>,
+    agent_id: &str,
+    report: Option<&str>,
+    outcome: &str,
+    report_to_team: bool,
+    lease_ms: i64,
+) {
+    let Ok(conn) = open_team_db() else {
+        return;
+    };
+    let now = now_ms_i64();
+    if let Some(task_id) = task_id {
+        let _ = team_settle_task(
+            &conn,
+            team_id,
+            task_id,
+            agent_id,
+            report,
+            Some(outcome),
+            lease_ms,
+            now,
+        );
+    }
+    if report_to_team {
+        let body = team_chars_take(report.unwrap_or("").trim(), TEAM_MAX_MESSAGE_CHARS);
+        if !body.is_empty() {
+            team_append_event(
+                &conn,
+                team_id,
+                "message",
+                agent_id,
+                &serde_json::json!({"to": "broadcast", "kind": "handoff", "message": body}),
+                now,
+            );
+        }
+    }
+    let _ = team_leave(&conn, team_id, agent_id, now);
+}
+
+/// TS `formatInboxNudge`: renders unread board messages as one system message.
+pub(crate) fn team_format_inbox_nudge(messages: &[TeamInboxMessage]) -> String {
+    if messages.is_empty() {
+        return String::new();
+    }
+    let mut lines: Vec<String> = vec![
+        "[TEAM_INBOX] New board messages since you last read the board:".to_string(),
+    ];
+    for message in messages {
+        let body = team_collapse_ws(&message.body);
+        if body.is_empty() {
+            continue;
+        }
+        let kind = if message.kind.trim().is_empty() {
+            "note"
+        } else {
+            message.kind.trim()
+        };
+        lines.push(format!("- {} ({}): {}", message.agent_id, kind, body));
+    }
+    if lines.len() == 1 {
+        return String::new();
+    }
+    lines.push(
+        "Act on blockers/handoffs before continuing; do not reply here — use team_message or your final report."
+            .to_string(),
+    );
+    let text = lines.join("\n");
+    if text.chars().count() > TEAM_MAX_INBOX_NUDGE_CHARS {
+        let mut head: String = text
+            .chars()
+            .take(TEAM_MAX_INBOX_NUDGE_CHARS.saturating_sub(3))
+            .collect();
+        head.push_str("...");
+        head
+    } else {
+        text
+    }
+}
+
+/// TS `listUnreadMessages` + `advanceInboxCursor`: one pump tick. Returns the
+/// nudge text worth injecting, or `None` when no unread message is addressed
+/// to this member.
+pub(crate) fn team_pump_inbox_once(team_id: &str, agent_id: &str, max: i64) -> Option<String> {
+    let conn = open_team_db().ok()?;
+    let cursor: i64 = conn
+        .query_row(
+            "SELECT last_seen_seq FROM team_members WHERE team_id = ?1 AND agent_id = ?2",
+            rusqlite::params![team_id, agent_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0);
+    let limit = max.clamp(1, 200);
+    let mut rows: Vec<(i64, String, Value)> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT seq, agent_id, payload FROM team_events WHERE team_id = ?1 AND seq > ?2 AND kind = 'message' ORDER BY seq ASC LIMIT ?3",
+    ) {
+        if let Ok(mut q) = stmt.query(rusqlite::params![team_id, cursor, limit]) {
+            while let Ok(Some(r)) = q.next() {
+                let payload = serde_json::from_str::<Value>(
+                    &r.get::<_, String>(2).unwrap_or_default(),
+                )
+                .unwrap_or_else(|_| serde_json::json!({}));
+                rows.push((
+                    r.get::<_, i64>(0).unwrap_or(0),
+                    r.get::<_, String>(1).unwrap_or_default(),
+                    payload,
+                ));
+            }
+        }
+    }
+    let mut delivered: Vec<TeamInboxMessage> = Vec::new();
+    let mut last_seq = cursor;
+    for (seq, author, payload) in rows {
+        let to = payload
+            .get("to")
+            .and_then(|v| v.as_str())
+            .unwrap_or("broadcast");
+        if to != "broadcast" && to != "all" && to != agent_id {
+            continue;
+        }
+        delivered.push(TeamInboxMessage {
+            agent_id: author,
+            kind: payload
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("note")
+                .to_string(),
+            body: payload
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+        });
+        if seq > last_seq {
+            last_seq = seq;
+        }
+    }
+    let text = team_format_inbox_nudge(&delivered);
+    if text.is_empty() {
+        return None;
+    }
+    let _ = conn.execute(
+        "UPDATE team_members SET last_seen_seq = ?1 WHERE team_id = ?2 AND agent_id = ?3 AND last_seen_seq < ?1",
+        rusqlite::params![last_seq, team_id, agent_id],
+    );
+    Some(text)
+}
+
+pub(crate) fn team_inbox_default_max_messages() -> i64 {
+    TEAM_INBOX_DEFAULT_MAX_MESSAGES
+}
+
+#[cfg(test)]
+mod team_workspace_tests {
+    use super::{team_normalize_workspace, team_ws_match};
+
+    #[test]
+    fn team_workspace_uses_native_separators_and_matches_both_forms() {
+        let raw = std::env::temp_dir().join("team-ws-space");
+        let normalized = team_normalize_workspace(&raw.to_string_lossy()).unwrap();
+        #[cfg(windows)]
+        {
+            assert!(!normalized.contains('/'), "{normalized}");
+            assert!(normalized.contains('\\'), "{normalized}");
+            assert!(team_ws_match("C:/work/project", r"C:\work\project"));
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(normalized.starts_with('/'));
+        }
+        let _ = team_ws_match("C:/work/project", r"C:\work\project");
+    }
+}
+
+#[cfg(test)]
+mod team_schema_migration_tests {
+    use super::{team_ensure_column, team_migrate_status_check};
+    use rusqlite::Connection;
+
+    const LEGACY_GOAL: &str =
+        r#"{"objective":"legacy board","acceptance":[],"nonGoals":[],"constraints":[]}"#;
+
+    fn legacy_db(with_workspace_columns: bool) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        if with_workspace_columns {
+            conn.execute_batch(
+                r#"CREATE TABLE teams (
+  id         TEXT PRIMARY KEY,
+  goal_json  TEXT NOT NULL,
+  revision   INTEGER NOT NULL DEFAULT 1,
+  status     TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','closed')),
+  created_by TEXT NOT NULL,
+  workspace  TEXT,
+  session_id TEXT,
+  last_lead_seen_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);"#,
+            )
+            .unwrap();
+        } else {
+            conn.execute_batch(
+                r#"CREATE TABLE teams (
+  id         TEXT PRIMARY KEY,
+  goal_json  TEXT NOT NULL,
+  revision   INTEGER NOT NULL DEFAULT 1,
+  status     TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','closed')),
+  created_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);"#,
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO teams (id, goal_json, revision, status, created_by, created_at, updated_at) \
+             VALUES ('team-legacy', ?1, 3, 'open', 'sess_legacy', 111, 222)",
+            rusqlite::params![LEGACY_GOAL],
+        )
+        .unwrap();
+        conn
+    }
+
+    fn table_sql(conn: &Connection) -> String {
+        conn.query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'teams'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap_or_default()
+    }
+
+    fn columns(conn: &Connection) -> Vec<String> {
+        let mut stmt = conn.prepare("PRAGMA table_info(teams)").unwrap();
+        let rows = stmt.query_map([], |r| r.get::<_, String>(1)).unwrap();
+        rows.filter_map(|r| r.ok()).collect()
+    }
+
+    #[test]
+    fn rebuilds_legacy_status_check_and_preserves_rows() {
+        let conn = legacy_db(false);
+        team_ensure_column(&conn, "teams", "workspace", "workspace TEXT");
+        team_ensure_column(&conn, "teams", "last_lead_seen_at", "last_lead_seen_at INTEGER");
+        team_ensure_column(&conn, "teams", "session_id", "session_id TEXT");
+        // Documents the pre-fix failure the migration removes: the old CHECK
+        // rejected the paused transition outright.
+        assert!(
+            conn.execute("UPDATE teams SET status='paused' WHERE id='team-legacy'", [])
+                .is_err(),
+            "legacy CHECK must reject paused before migration"
+        );
+        team_migrate_status_check(&conn).unwrap();
+
+        let sql = table_sql(&conn);
+        assert!(
+            sql.contains("'paused'"),
+            "migrated teams schema must allow paused: {sql}"
+        );
+        let cols = columns(&conn);
+        for expected in ["workspace", "session_id", "last_lead_seen_at"] {
+            assert!(
+                cols.iter().any(|c| c == expected),
+                "missing {expected}: {cols:?}"
+            );
+        }
+        let (id, goal, revision, status, created_at): (String, String, i64, String, i64) = conn
+            .query_row(
+                "SELECT id, goal_json, revision, status, created_at FROM teams",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap();
+        assert_eq!(id, "team-legacy");
+        assert_eq!(goal, LEGACY_GOAL);
+        assert_eq!(revision, 3);
+        assert_eq!(status, "open");
+        assert_eq!(created_at, 111);
+
+        // The actual U93 bug: this transition used to violate the old CHECK.
+        conn.execute("UPDATE teams SET status='paused' WHERE id='team-legacy'", [])
+            .unwrap();
+
+        // Idempotent: the second open is a no-op and leaves no scratch table.
+        team_migrate_status_check(&conn).unwrap();
+        assert_eq!(table_sql(&conn), sql);
+        let teams: i64 = conn
+            .query_row("SELECT COUNT(*) FROM teams", [], |r| r.get(0))
+            .unwrap();
+        let scratch: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'teams_new'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(teams, 1);
+        assert_eq!(scratch, 0);
+    }
+
+    #[test]
+    fn mid_era_schema_keeps_workspace_and_session_values() {
+        let conn = legacy_db(true);
+        conn.execute(
+            "UPDATE teams SET workspace = 'C:/work/legacy', session_id = 'sess_mid', last_lead_seen_at = 99",
+            [],
+        )
+        .unwrap();
+        team_migrate_status_check(&conn).unwrap();
+
+        let (workspace, session_id, last_lead_seen_at): (
+            Option<String>,
+            Option<String>,
+            Option<i64>,
+        ) = conn
+            .query_row(
+                "SELECT workspace, session_id, last_lead_seen_at FROM teams",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(workspace.as_deref(), Some("C:/work/legacy"));
+        assert_eq!(session_id.as_deref(), Some("sess_mid"));
+        assert_eq!(last_lead_seen_at, Some(99));
+        assert!(table_sql(&conn).contains("'paused'"));
+    }
 }
 
 // ─── Memory slice store (lexical; TS native engine not ported) ────────────

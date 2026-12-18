@@ -150,11 +150,28 @@ pub fn unsubscribe_events(id: u64) {
 }
 
 pub(crate) fn parse_replay_cursor(text: &str) -> Option<i64> {
+    const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Some(0);
     }
-    trimmed.parse::<i64>().ok().filter(|n| *n >= 0)
+    for (prefix, radix) in [("0x", 16u32), ("0X", 16), ("0b", 2), ("0B", 2), ("0o", 8), ("0O", 8)] {
+        if let Some(digits) = trimmed.strip_prefix(prefix) {
+            let parsed = u128::from_str_radix(digits, radix).ok()?;
+            if parsed > 9_007_199_254_740_991 {
+                return None;
+            }
+            return Some(parsed as i64);
+        }
+    }
+    let number: f64 = trimmed.parse().ok()?;
+    if !number.is_finite() || number.fract() != 0.0 {
+        return None;
+    }
+    if !(0.0..=MAX_SAFE_INTEGER).contains(&number) {
+        return None;
+    }
+    Some(number as i64)
 }
 
 /// Port of replayChatEvents: frames after cursor (limit 256) + gap flag.
@@ -306,6 +323,50 @@ pub(crate) fn process_session_turns(req: &TurnRequest) {
             "running",
         ));
         persist_user_message(req, &turn_id);
+        // Plugin slash-command router: a message whose command name is claimed
+        // by an armed plugin runs the contribution instead of reaching the
+        // model. Unknown names stay ordinary messages.
+        if let Some((name, args)) = plugin_command_from_turn(&turn_id) {
+            if let Some((output, _is_error)) =
+                crate::plugin_host::run_command(&req.workspace, &name, &args)
+            {
+                let text = if output.is_empty() {
+                    format!("/{name} completed.")
+                } else {
+                    output.clone()
+                };
+                persist_assistant_message(req, &turn_id, &text, "", "");
+                broadcast_event_json(
+                    &serde_json::json!({
+                        "type": "agent_event",
+                        "event": {"type": "text", "content": text},
+                        "sessionId": req.session_id,
+                        "workspace": req.workspace,
+                    })
+                    .to_string(),
+                );
+                broadcast_event_json(
+                    &serde_json::json!({
+                        "type": "agent_event",
+                        "event": {"type": "done"},
+                        "sessionId": req.session_id,
+                        "workspace": req.workspace,
+                    })
+                    .to_string(),
+                );
+                if let Ok(conn) = open_rw() {
+                    if change_turn_state(&conn, &turn_id, "completed", None) {
+                        broadcast_event_json(&status_event_json(
+                            &req.session_id,
+                            &req.workspace,
+                            &turn_id,
+                            "completed",
+                        ));
+                    }
+                }
+                continue;
+            }
+        }
         // Fresh turn: drop any stale abort flag from a previous turn.
         crate::host::clear_session_abort(&req.session_id);
         match run_provider_turn(req) {
@@ -368,6 +429,37 @@ pub(crate) fn process_session_turns(req: &TurnRequest) {
             }
         }
     }
+}
+
+/// `/name args` from a queued turn's stored user message, when it is a plain
+/// string. The Rune layer has already rewritten built-in `/goal` and `/loop`.
+fn plugin_command_from_turn(turn_id: &str) -> Option<(String, String)> {
+    let conn = open_rw().ok()?;
+    let raw: String = conn
+        .query_row(
+            "SELECT message_json FROM chat_turns WHERE turn_id = ?1",
+            rusqlite::params![turn_id],
+            |row| row.get(0),
+        )
+        .ok()?;
+    parse_plugin_command(&raw)
+}
+
+fn parse_plugin_command(message_json: &str) -> Option<(String, String)> {
+    let text = match serde_json::from_str::<Value>(message_json) {
+        Ok(Value::String(text)) => text,
+        _ => return None,
+    };
+    let rest = text.trim().strip_prefix('/')?;
+    let mut parts = rest.trim().splitn(2, char::is_whitespace);
+    let name = parts.next().unwrap_or("").trim();
+    if name.is_empty() {
+        return None;
+    }
+    Some((
+        name.to_string(),
+        parts.next().unwrap_or("").trim().to_string(),
+    ))
 }
 
 pub(crate) fn text_of_stored(stored: &str) -> String {
@@ -572,3 +664,34 @@ pub(crate) fn new_uuid() -> String {
     )
 }
 
+#[cfg(test)]
+mod replay_cursor_tests {
+    use super::parse_replay_cursor;
+
+    #[test]
+    fn cursor_follows_js_number_and_safe_integer_semantics() {
+        assert_eq!(parse_replay_cursor(""), Some(0));
+        assert_eq!(parse_replay_cursor("  42  "), Some(42));
+        assert_eq!(parse_replay_cursor("1e3"), Some(1000));
+        assert_eq!(parse_replay_cursor("1.0"), Some(1));
+        assert_eq!(parse_replay_cursor("0x10"), Some(16));
+        assert_eq!(parse_replay_cursor("0b10"), Some(2));
+        assert_eq!(parse_replay_cursor("0o10"), Some(8));
+        assert_eq!(parse_replay_cursor("-0"), Some(0));
+        assert_eq!(parse_replay_cursor("9007199254740991"), Some(9007199254740991));
+        assert_eq!(parse_replay_cursor("0x1fffffffffffff"), Some(9007199254740991));
+
+        for invalid in [
+            "1.5",
+            "-1",
+            "9007199254740992",
+            "0x20000000000000",
+            "1e400",
+            "Infinity",
+            "abc",
+            "-0x10",
+        ] {
+            assert_eq!(parse_replay_cursor(invalid), None, "{invalid}");
+        }
+    }
+}

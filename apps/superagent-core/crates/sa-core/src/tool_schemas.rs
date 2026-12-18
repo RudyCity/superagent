@@ -72,7 +72,9 @@ fn build_tool_schemas() -> Value {
                     "type": "object",
                     "properties": {
                         "question": {"type": "string"},
-                        "options": {"type": "array", "items": {"type": "string"}}
+                        "options": {"type": "array", "items": {"type": "string"}},
+                        "isMultiSelect": {"type": "boolean"},
+                        "type": {"type": "string", "enum": ["select", "text", "password"]}
                     },
                     "required": ["question"]
                 }
@@ -227,7 +229,8 @@ fn build_tool_schemas() -> Value {
                     "type": "object",
                     "properties": {
                         "query": {"type": "string"},
-                        "intent": {"type": "string"}
+                        "intent": {"type": "string"},
+                        "limit": {"type": "number", "minimum": 1, "maximum": 20}
                     }
                 }
             }
@@ -297,7 +300,10 @@ fn build_tool_schemas() -> Value {
                         "inheritContext": {"type": "boolean"},
                         "acceptance": {"type": "array", "items": {"type": "string"}},
                         "context": {"type": "string"},
-                        "fileScope": {"type": "array", "items": {"type": "string"}}
+                        "fileScope": {"type": "array", "items": {"type": "string"}},
+                        "teamId": {"type": "string", "description": "Optional team board id; when bound, the worker joins the team and claims a task."},
+                        "taskId": {"type": "string", "description": "Optional specific board task to claim (defaults to the oldest ready pending task)."},
+                        "reportTo": {"type": "string", "enum": ["lead", "team"], "description": "Where the final report lands; defaults to team when team-bound, otherwise lead."}
                     },
                     "required": ["typeName", "prompt"]
                 }
@@ -2864,10 +2870,292 @@ pub(crate) fn tool_description(name: &str, args: &Value) -> String {
     }
 }
 
-pub(crate) fn tool_catalog_text(query: &str) -> String {
-    let needle = query.to_lowercase();
+fn discovery_fuzzy_score(query: &str, target: &str) -> f64 {
+    let q: Vec<char> = query.trim().to_lowercase().chars().collect();
+    let t: Vec<char> = target.to_lowercase().chars().collect();
+    if q.is_empty() || t.is_empty() {
+        return 0.0;
+    }
+    let mut score = 0.0f64;
+    let mut ti = 0usize;
+    let mut prev: Option<usize> = None;
+    for ch in q.iter() {
+        let Some(found) = (ti..t.len()).find(|&p| t[p] == *ch) else {
+            return 0.0;
+        };
+        score += 10.0;
+        if found == 0 {
+            score += 8.0;
+        } else if matches!(t[found - 1], '_' | '-' | ' ' | '.') {
+            score += 6.0;
+        }
+        if let Some(p) = prev {
+            if found == p + 1 {
+                score += 4.0;
+            } else {
+                score -= ((found - p - 1).min(3)) as f64;
+            }
+        }
+        prev = Some(found);
+        ti = found + 1;
+    }
+    score += (10.0 - (t.len() as f64 - q.len() as f64) * 0.5).max(0.0);
+    ((score * 10.0).round() / 10.0).max(1.0)
+}
+
+fn discovery_fuzzy_span(query: &str, target: &str) -> i64 {
+    let q: Vec<char> = query.chars().collect();
+    let t: Vec<char> = target.chars().collect();
+    let mut cursor = 0usize;
+    let mut first: i64 = -1;
+    let mut last: i64 = -1;
+    for ch in q {
+        let Some(found) = (cursor..t.len()).find(|&p| t[p] == ch) else {
+            return -1;
+        };
+        if first == -1 {
+            first = found as i64;
+        }
+        last = found as i64;
+        cursor = found + 1;
+    }
+    last - first + 1
+}
+
+fn discovery_fuzzy_name_score(token: &str, lower_name: &str) -> f64 {
+    let token_len = token.chars().count();
+    if token_len < 3 {
+        return 0.0;
+    }
+    let span = discovery_fuzzy_span(token, lower_name);
+    if span == -1 || span > (token_len * 2) as i64 {
+        return 0.0;
+    }
+    discovery_fuzzy_score(token, lower_name).min(40.0)
+}
+
+fn discovery_name_token_score(token: &str, lower_name: &str, segments: &[&str]) -> f64 {
+    if lower_name == token {
+        100.0
+    } else if segments.contains(&token) {
+        90.0
+    } else if lower_name.starts_with(token) {
+        80.0
+    } else if lower_name.contains(token) {
+        70.0
+    } else {
+        0.0
+    }
+}
+
+fn discovery_description_token_score(token: &str, desc_words: &std::collections::HashSet<&str>) -> f64 {
+    if desc_words.contains(token) {
+        30.0
+    } else if token.len() < 4 {
+        0.0
+    } else if desc_words.iter().any(|w| w.starts_with(token)) {
+        28.0
+    } else {
+        0.0
+    }
+}
+
+fn discovery_query_tokens(query: &str) -> Vec<&str> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for token in query.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+        if !token.is_empty() && seen.insert(token) {
+            out.push(token);
+        }
+    }
+    out
+}
+
+fn discovery_score_query(name: &str, desc: &str, query: &str) -> f64 {
+    let q = query.to_lowercase().trim().to_string();
+    if q.is_empty() {
+        return 0.0;
+    }
+    let lower_name = name.to_lowercase();
+    let lower_desc = desc.to_lowercase();
+    let segments: Vec<&str> = lower_name
+        .split(|c| c == '_' || c == '-' || c == '.')
+        .filter(|s| !s.is_empty())
+        .collect();
+    let desc_words: std::collections::HashSet<&str> = lower_desc
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let raw_tokens = discovery_query_tokens(&q);
+    let owned: Vec<String> = raw_tokens
+        .iter()
+        .filter(|t| t.len() > 1)
+        .map(|s| s.to_string())
+        .collect();
+    let effective: Vec<String> = if owned.is_empty() {
+        vec![q.clone()]
+    } else {
+        owned
+    };
+    let mut score = if lower_name.contains(&q) || lower_desc.contains(&q) {
+        20.0
+    } else {
+        0.0
+    };
+    let mut best_name_hit = 0.0f64;
+    let mut matched = 0usize;
+    for token in &effective {
+        let name_hit = {
+            let tier = discovery_name_token_score(token, &lower_name, &segments);
+            if tier > 0.0 {
+                tier
+            } else {
+                discovery_fuzzy_name_score(token, &lower_name)
+            }
+        };
+        best_name_hit = best_name_hit.max(name_hit);
+        let token_score = if name_hit > 0.0 {
+            name_hit
+        } else {
+            discovery_description_token_score(token, &desc_words)
+        };
+        if token_score == 0.0 {
+            continue;
+        }
+        matched += 1;
+        score += token_score;
+    }
+    if matched == 0 {
+        return 0.0;
+    }
+    if effective.len() > 1 {
+        if best_name_hit == 0.0 || matched * 2 < effective.len() {
+            return 0.0;
+        }
+        score += (matched * 10) as f64;
+    }
+    score
+}
+
+fn intent_synonyms(token: &str) -> &'static [&'static str] {
+    match token {
+        "audit" => &["inspect", "review", "search", "test", "scan", "check"],
+        "inspect" => &["read", "view", "list", "search", "grep"],
+        "fix" => &["edit", "patch", "replace", "write", "modify"],
+        "build" => &["compile", "test", "run", "command"],
+        "test" => &["run", "command", "execute", "verify"],
+        "commit" => &["git", "stage", "repository"],
+        "browse" => &["chrome", "browser", "cdp", "web", "vision"],
+        "cdp" => &["chrome", "browser", "cdp", "vision", "web", "tab", "emulate", "cursor"],
+        "chrome" => &["cdp", "browser", "web", "tab", "profile", "vision"],
+        "browser" => &["chrome", "cdp", "web", "tab", "navigate", "vision"],
+        "vision" => &["chrome", "cdp", "som", "visual", "ui_detr"],
+        "remember" => &["memory", "history"],
+        "project" => &["workspace", "file", "repository"],
+        "deploy" => &["git", "ssh", "terminal", "process"],
+        "plan" => &["plan", "task", "tasks", "superagent", "invoke", "schedule"],
+        "orchestrate" => &["superagent", "invoke", "await", "merge", "run_task", "plan"],
+        "delegate" => &["delegate", "superagent", "invoke", "cli_bridge", "chat"],
+        "process" => &["process", "port", "services", "core", "inspect", "log"],
+        "port" => &["port", "process", "inspect", "services"],
+        "service" => &["services", "core", "process", "status"],
+        "services" => &["services", "core", "process", "status"],
+        "history" => &["history", "session", "delegate", "search", "sync"],
+        "session" => &["session", "history", "inspect", "search"],
+        "chatgpt" => &["delegate", "chat", "history", "sync"],
+        "media" => &["media", "compress", "convert", "inspect", "pdf", "office"],
+        "compress" => &["media", "compress", "transform"],
+        "convert" => &["media", "convert", "plan", "office", "pdf"],
+        "pdf" => &["pdf", "document", "media", "ocr", "verify", "sign"],
+        "skill" => &["skill", "skills", "use_skill", "get_skills"],
+        "mcp" => &["mcp", "core", "services", "manage"],
+        "perbaiki" => &["edit", "patch", "replace", "write", "fix"],
+        "ubah" => &["edit", "replace", "write", "patch"],
+        "cek" => &["inspect", "read", "search", "grep", "test"],
+        "cari" => &["search", "find", "grep", "glob"],
+        "jalankan" => &["run", "command", "execute", "process", "run_task"],
+        "uji" => &["test", "run", "verify", "command"],
+        "baca" => &["read", "view", "file", "document"],
+        "simpan" => &["write", "save", "memory"],
+        "memori" => &["memory", "history"],
+        "jelajah" => &["chrome", "browser", "cdp", "web"],
+        "web" => &["browser", "chrome", "cdp", "navigate"],
+        "rencana" => &["plan", "task", "tasks", "schedule", "superagent"],
+        "kompres" => &["media", "compress", "transform"],
+        "dokumen" => &["pdf", "document", "office", "read"],
+        "proses" => &["process", "port", "services", "core"],
+        "riwayat" => &["history", "session", "delegate", "search"],
+        "sesi" => &["session", "history", "inspect"],
+        _ => &[],
+    }
+}
+
+fn discovery_rank_intent(defs: &[(String, String)], intent: &str, limit: usize) -> Vec<(String, String)> {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for word in intent.to_lowercase().split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+        if word.len() > 2 && seen.insert(word.to_string()) && tokens.len() < 16 {
+            tokens.push(word.to_string());
+        }
+    }
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+    let mut scored: Vec<(f64, (String, String))> = Vec::new();
+    for (name, desc) in defs {
+        let name_l = name.to_lowercase().replace(['_', '-'], " ");
+        let desc_l = desc.to_lowercase();
+        let mut score = 0.0f64;
+        for token in &tokens {
+            if name_l.split_whitespace().any(|w| w == token) {
+                score += 12.0;
+            } else if name_l.contains(token.as_str()) {
+                score += 8.0;
+            } else if desc_l.contains(token.as_str()) {
+                score += 3.0;
+            }
+            for syn in intent_synonyms(token) {
+                if name_l.contains(syn) {
+                    score += 5.0;
+                } else if desc_l.contains(syn) {
+                    score += 1.0;
+                }
+            }
+        }
+        if score > 0.0 {
+            scored.push((score, (name.clone(), desc.clone())));
+        }
+    }
+    scored.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.1 .0.cmp(&b.1 .0))
+    });
+    scored
+        .into_iter()
+        .take(limit.clamp(1, 20))
+        .map(|(_, d)| d)
+        .collect()
+}
+
+fn discovery_short_description(desc: &str) -> String {
+    let first = desc.lines().next().unwrap_or("").trim();
+    if first.chars().count() > 70 {
+        let prefix: String = first.chars().take(67).collect();
+        format!("{prefix}...")
+    } else {
+        first.to_string()
+    }
+}
+
+pub(crate) fn tool_discovery_text(
+    query: &str,
+    intent: &str,
+    limit: Option<f64>,
+    include_team: bool,
+) -> String {
     let schemas = tool_schemas();
-    let mut lines: Vec<String> = Vec::new();
+    let mut defs: Vec<(String, String)> = Vec::new();
     if let Some(items) = schemas.as_array() {
         for item in items {
             let name = item
@@ -2878,42 +3166,197 @@ pub(crate) fn tool_catalog_text(query: &str) -> String {
                 .pointer("/function/description")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            if needle.is_empty()
-                || name.to_lowercase().contains(&needle)
-                || desc.to_lowercase().contains(&needle)
-            {
-                lines.push(format!("- {name}: {desc}"));
+            if !include_team && name.starts_with("team_") {
+                continue;
+            }
+            defs.push((name.to_string(), desc.to_string()));
+        }
+    }
+    let raw_query = query.trim().to_lowercase();
+    let intent_trimmed = intent.trim().chars().take(500).collect::<String>();
+    let bounded_limit: Option<usize> = limit.and_then(|n| {
+        if n.is_finite() && n > 0.0 {
+            Some((n.floor() as i64).clamp(1, 20) as usize)
+        } else {
+            None
+        }
+    });
+    let mut presented: Vec<(String, String)> = if !intent_trimmed.is_empty() {
+        discovery_rank_intent(&defs, &intent_trimmed, bounded_limit.unwrap_or(8))
+    } else if !raw_query.is_empty() {
+        let mut scored: Vec<(f64, (String, String))> = defs
+            .iter()
+            .map(|(name, desc)| (discovery_score_query(name, desc, &raw_query), (name.clone(), desc.clone())))
+            .filter(|(score, _)| *score > 0.0)
+            .collect();
+        scored.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.1 .0.cmp(&b.1 .0))
+        });
+        if let Some(n) = bounded_limit {
+            scored.truncate(n);
+        }
+        scored.into_iter().map(|(_, d)| d).collect()
+    } else {
+        if let Some(n) = bounded_limit {
+            defs.truncate(n);
+        }
+        defs
+    };
+    if presented.is_empty() {
+        if intent_trimmed.is_empty() {
+            return format!("No tools match query \"{query}\".");
+        }
+        return format!("No tools match intent \"{intent_trimmed}\".");
+    }
+    let lines: Vec<String> = presented
+        .drain(..)
+        .map(|(name, desc)| format!("- {name}: {}", discovery_short_description(&desc)))
+        .collect();
+    lines.join("\n")
+}
+
+pub(crate) fn tool_catalog_text(query: &str, include_team: bool) -> String {
+    tool_discovery_text(query, "", None, include_team)
+}
+
+fn discovery_alias_target(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "get_remote_service_status" => "get_remote_service_status",
+        "get_remote_status" | "remote_status" | "remote_service_status"
+        | "check_remote_services" | "get_tunnel_status" | "tunnel_status"
+        | "mcp_status" | "telegram_status" => "get_remote_service_status",
+        "background_process" | "run_background" | "background" | "bg_process"
+        | "run_bg_process" => "run_background_process",
+        "manage_background" | "kill_background" => "manage_background_process",
+        "inspect_background_log" => "inspect_background_log",
+        "grep_background_log" | "tail_background_log" | "search_background_log"
+        | "read_background_log" | "view_background_log" => "inspect_background_log",
+        "cmd" | "exec" | "shell" | "terminal" => "run_command",
+        "read_file" => "read",
+        "write_file" => "write_to_file",
+        "edit_file" => "edit",
+        "check_port" | "port_inspect" | "port_status" | "check_port_status" => "inspect_port",
+        "kill_port" | "release_port" | "clear_port" => "free_port",
+        "search_process" | "find_processes" | "search_processes" | "ps_search" => "find_process",
+        "terminate_process" | "stop_process" => "kill_process",
+        "get_tools" | "tools_list" => "list_tools",
+        "get_tool" | "describe_tools" | "tools_describe" => "describe_tool",
+        "cdp" | "chrome_cdp" | "emulate_device" | "set_device" | "set_viewport"
+        | "drag_and_drop" | "select_option" | "select_dropdown" | "check_form"
+        | "check_form_readiness" | "mock_display_media" | "mock_screen_share"
+        | "bypass_screen_share" | "handle_screen_share" | "accept_screen_share"
+        | "dismiss_screen_share" => "control_chrome_cdp",
+        "chrome_vision" | "vision_cdp" | "cdp_vision" => "control_chrome_vision",
+        "isolated_cdp" | "cdp_isolated" => "control_isolated_cdp",
+        "browser_gateway" | "cdp_gateway" | "chrome_gateway" => "superagent_browser_gateway",
+        _ => return None,
+    })
+}
+
+fn discovery_clean_name(name: &str) -> String {
+    name.trim()
+        .trim_matches(|c| c == '\'' || c == '"' || c == '`')
+        .to_string()
+}
+
+pub(crate) fn describe_tools_text(names: &[String], include_team: bool) -> String {
+    let schemas = tool_schemas();
+    let mut defs: Vec<(String, String, Value)> = Vec::new();
+    if let Some(items) = schemas.as_array() {
+        for item in items {
+            let name = item
+                .pointer("/function/name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let desc = item
+                .pointer("/function/description")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if !include_team && name.starts_with("team_") {
+                continue;
+            }
+            let params = item
+                .pointer("/function/parameters")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
+            defs.push((name.to_string(), desc.to_string(), params));
+        }
+    }
+    let find_tool = |raw: &str| -> Option<&(String, String, Value)> {
+        let clean = discovery_clean_name(raw);
+        if clean.is_empty() {
+            return None;
+        }
+        if let Some(found) = defs.iter().find(|d| d.0 == clean) {
+            return Some(found);
+        }
+        let lower = clean.to_lowercase();
+        if let Some(found) = defs.iter().find(|d| d.0.to_lowercase() == lower) {
+            return Some(found);
+        }
+        let norm = lower.replace('-', "_");
+        if let Some(found) = defs
+            .iter()
+            .find(|d| d.0.to_lowercase().replace('-', "_") == norm)
+        {
+            return Some(found);
+        }
+        let alias = discovery_alias_target(&norm).or_else(|| discovery_alias_target(&lower))?;
+        defs.iter().find(|d| d.0 == alias)
+    };
+    let mut out: Vec<Value> = Vec::new();
+    for name in names {
+        match find_tool(name) {
+            Some((canonical, desc, params)) => out.push(serde_json::json!({
+                "name": canonical,
+                "description": desc,
+                "parameters": params,
+            })),
+            None => {
+                let lower_name = name.to_lowercase();
+                let tokens: Vec<&str> = lower_name
+                    .split(|c| c == '-' || c == '_' || c == ' ' || c == '\t')
+                    .filter(|t| t.len() > 2)
+                    .collect();
+                let mut scored: Vec<(f64, String)> = defs
+                    .iter()
+                    .map(|(tool_name, _, _)| {
+                        let t_name = tool_name.to_lowercase();
+                        let f_score = discovery_fuzzy_score(name, tool_name);
+                        let mut token_score = 0.0f64;
+                        if t_name.contains(&lower_name) || lower_name.contains(&t_name) {
+                            token_score += 50.0;
+                        }
+                        for token in &tokens {
+                            if t_name.contains(token) {
+                                token_score += 25.0;
+                            }
+                        }
+                        (f_score.max(token_score), tool_name.clone())
+                    })
+                    .filter(|(score, _)| *score >= 16.0)
+                    .collect();
+                scored.sort_by(|a, b| {
+                    b.0.partial_cmp(&a.0)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+                let suggestions: Vec<String> =
+                    scored.into_iter().take(3).map(|(_, name)| name).collect();
+                let error = if suggestions.is_empty() {
+                    format!("Unknown tool \"{name}\". Use list_tools to see all available tools.")
+                } else {
+                    format!(
+                        "Unknown tool \"{name}\". Did you mean: {}?",
+                        suggestions.join(", ")
+                    )
+                };
+                out.push(serde_json::json!({"name": name, "error": error}));
             }
         }
     }
-    if lines.is_empty() {
-        "No tools matched.".to_string()
-    } else {
-        lines.join("\n")
-    }
-}
-
-pub(crate) fn describe_tools_text(names: &[String]) -> String {
-    let schemas = tool_schemas();
-    let mut out: Vec<Value> = Vec::new();
-    for name in names {
-        let found = schemas
-            .as_array()
-            .and_then(|items| {
-                items.iter().find(|item| {
-                    item.pointer("/function/name")
-                        .and_then(|v| v.as_str())
-                        .map(|n| n == name.as_str())
-                        .unwrap_or(false)
-                })
-            })
-            .cloned();
-        match found {
-            Some(schema) => out.push(schema),
-            None => out.push(serde_json::json!({"name": name, "error": "unknown tool"})),
-        }
-    }
-    Value::Array(out).to_string()
+    serde_json::to_string_pretty(&Value::Array(out)).unwrap_or_else(|_| "[]".to_string())
 }
 
 pub(crate) fn normalize_sub_role(raw: &str) -> String {
@@ -3209,5 +3652,71 @@ pub(crate) fn role_allowed_tools(role: &str) -> Vec<String> {
         .iter()
         .map(|s| s.to_string())
         .collect(),
+    }
+}
+
+#[cfg(test)]
+mod team_gating_tests {
+    use super::{describe_tools_text, tool_catalog_text};
+
+    #[test]
+    fn team_tools_are_hidden_from_discovery_when_disabled() {
+        let disabled = tool_catalog_text("team", false);
+        assert!(!disabled.contains("- team_"), "{disabled}");
+        let enabled = tool_catalog_text("team", true);
+        assert!(enabled.contains("- team_create:"), "{enabled}");
+
+        let names = vec!["team_create".to_string()];
+        let described = describe_tools_text(&names, false);
+        let parsed: serde_json::Value = serde_json::from_str(&described).unwrap();
+        assert!(
+            parsed[0]["error"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("Unknown tool \"team_create\"."),
+            "{described}"
+        );
+        assert!(!described.contains("\"parameters\""), "{described}");
+        let described_enabled = describe_tools_text(&names, true);
+        assert!(described_enabled.contains("\"parameters\""), "{described_enabled}");
+    }
+}
+
+#[cfg(test)]
+mod discovery_ranking_tests {
+    use super::{describe_tools_text, tool_discovery_text};
+
+    #[test]
+    fn query_ranking_prefers_name_matches_and_respects_limit() {
+        let git = tool_discovery_text("git", "", None, false);
+        let first = git.lines().next().unwrap_or("");
+        assert!(first.starts_with("- git_action:"), "{git}");
+        let limited = tool_discovery_text("", "", Some(3.0), false);
+        assert_eq!(limited.lines().count(), 3, "{limited}");
+        let no = tool_discovery_text("zzzzzz", "", None, false);
+        assert_eq!(no, "No tools match query \"zzzzzz\".");
+    }
+
+    #[test]
+    fn intent_ranking_uses_synonyms_and_default_limit() {
+        let commit = tool_discovery_text("", "commit changes", None, false);
+        assert!(commit.contains("- git_action:"), "{commit}");
+        assert!(commit.lines().count() <= 8, "{commit}");
+        let no = tool_discovery_text("", "qzxqzx", None, false);
+        assert!(no.starts_with("No tools match intent"), "{no}");
+    }
+
+    #[test]
+    fn describe_tool_resolves_aliases_and_suggests_unknown_names() {
+        let names = vec!["get_tools".to_string(), "Git_Action".to_string()];
+        let described = describe_tools_text(&names, false);
+        let parsed: serde_json::Value = serde_json::from_str(&described).unwrap();
+        assert_eq!(parsed[0]["name"], "list_tools", "{described}");
+        assert_eq!(parsed[1]["name"], "git_action", "{described}");
+        assert!(parsed[0].get("parameters").is_some(), "{described}");
+        let unknown = describe_tools_text(&["git_acton".to_string()], false);
+        let parsed: serde_json::Value = serde_json::from_str(&unknown).unwrap();
+        let error = parsed[0]["error"].as_str().unwrap_or("");
+        assert!(error.contains("Did you mean:") && error.contains("git_action"), "{unknown}");
     }
 }

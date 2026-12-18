@@ -796,7 +796,9 @@ pub(crate) fn execute_call_mcp_tool(req: &TurnRequest, tc: &ToolCallAccum, args:
             true,
         );
     };
-    if !session_granted(&req.session_id) && yolo_mode() == "off" {
+    // MCP permission isolation: Chat YOLO mode must never authorize an MCP
+    // call. Require an explicit session grant/approval regardless of YOLO.
+    if !session_granted(&req.session_id) {
         if !ask_permission(req, tc, args, description, false) {
             return ("Permission denied by user".to_string(), true);
         }

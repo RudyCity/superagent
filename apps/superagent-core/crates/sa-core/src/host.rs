@@ -568,6 +568,11 @@ CREATE TABLE IF NOT EXISTS compaction_events (
 /// Create the chat runtime ledger tables if absent (chatRuntimeLedger.db()).
 pub fn ensure_runtime_tables() {
     if let Ok(conn) = open_rw() {
+        let _ = conn.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; \
+             PRAGMA foreign_keys=ON; PRAGMA auto_vacuum=INCREMENTAL; \
+             PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000;",
+        );
         let _ = conn.execute_batch(LEDGER_SCHEMA);
         let _ = conn.execute_batch(HISTORY_SCHEMA);
         let _ = conn.execute_batch(MEMORY_SCHEMA);
@@ -607,6 +612,10 @@ CREATE INDEX IF NOT EXISTS idx_memory_kind_seq ON memory_records(kind, seq);
 CREATE INDEX IF NOT EXISTS idx_memory_kind_ts ON memory_records(kind, entry_timestamp DESC);
 ";
 
+// `idx_teams_workspace` is created by `team_tools::open_team_db` after the
+// legacy column/status migrations: a teams table created before boards carried
+// a workspace has no `workspace` column until those migrations run, and SQLite
+// rejects an index over a missing column (same split as the TS schema comment).
 pub(crate) const TEAM_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS teams (
   id         TEXT PRIMARY KEY,
@@ -667,7 +676,6 @@ CREATE TABLE IF NOT EXISTS team_events (
 CREATE INDEX IF NOT EXISTS idx_team_tasks_board  ON team_tasks(team_id, status);
 CREATE INDEX IF NOT EXISTS idx_team_events_team  ON team_events(team_id, seq);
 CREATE INDEX IF NOT EXISTS idx_team_members_live ON team_members(team_id, status);
-CREATE INDEX IF NOT EXISTS idx_teams_workspace ON teams(workspace COLLATE NOCASE);
 ";
 
 pub(crate) const LOCK_SCHEMA: &str = "

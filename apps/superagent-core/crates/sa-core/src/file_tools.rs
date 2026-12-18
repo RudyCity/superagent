@@ -13,7 +13,7 @@ use crate::host::{
     scope_denied, shell_policy, sub_scope_allows, Policy, ToolCallAccum,
     TurnRequest,
 };
-use crate::exec_helpers::search_workspace_page;
+use crate::exec_helpers::search_workspace_page_from;
 
 #[derive(Clone)]
 struct TextEdit {
@@ -58,6 +58,16 @@ fn apply_edit_to_content(content: &str, edit: &TextEdit) -> Result<String, Strin
             return Err(format!(
                 "line range {start}-{end} out of bounds (file has {total} lines)"
             ));
+        }
+        if !edit.target.is_empty() {
+            let slice = lines[(start - 1) as usize..end as usize].join("\n");
+            let slice_norm = slice.replace("\r\n", "\n");
+            let target_norm = edit.target.replace("\r\n", "\n");
+            if !slice_norm.contains(&target_norm) {
+                return Err(format!(
+                    "target content not found in line range {start}-{end}"
+                ));
+            }
         }
         let replacement_lines: Vec<String> =
             edit.replacement.split('\n').map(|s| s.to_string()).collect();
@@ -842,11 +852,11 @@ fn execute_write_file_ssh(
     args: &Value,
     description: &str,
     proxy: &crate::ssh_proxy::SshProxy,
-    items: &[(String, String)],
+    items: &[(String, String, bool)],
 ) -> (String, bool) {
     let remote_paths: Vec<String> = items
         .iter()
-        .map(|(p, _)| proxy.normalize_posix_path(p).unwrap_or_else(|_| p.clone()))
+        .map(|(p, _, _)| proxy.normalize_posix_path(p).unwrap_or_else(|_| p.clone()))
         .collect();
     if file_policy(req, &remote_paths, true) == Policy::Prompt
         && !ask_permission(
@@ -861,10 +871,18 @@ fn execute_write_file_ssh(
     }
     let mut lines: Vec<String> = Vec::new();
     let mut any_error = false;
-    for (path, content) in items {
+    for (path, content, overwrite) in items {
         if let Err(msg) = acquire_write_lock(req, path) {
             any_error = true;
             lines.push(msg);
+            continue;
+        }
+        if !*overwrite && proxy.stat(path).is_ok() {
+            any_error = true;
+            lines.push(format!(
+                "Error: File already exists and overwrite was set to false for {path}"
+            ));
+            release_write_lock(req, path);
             continue;
         }
         match proxy.write_bytes(path, content.as_bytes()) {
@@ -895,7 +913,7 @@ pub(crate) fn execute_write_file(req: &TurnRequest, tc: &ToolCallAccum, args: &V
     }
     let resolved_paths: Vec<String> = items
         .iter()
-        .map(|(p, _)| resolve_against_workspace(&req.workspace, p))
+        .map(|(p, _, _)| resolve_against_workspace(&req.workspace, p))
         .collect();
     if !sub_scope_allows(req, &resolved_paths) {
         return scope_denied();
@@ -913,10 +931,18 @@ pub(crate) fn execute_write_file(req: &TurnRequest, tc: &ToolCallAccum, args: &V
     }
     let mut lines: Vec<String> = Vec::new();
     let mut any_error = false;
-    for ((path, content), resolved) in items.iter().zip(resolved_paths.iter()) {
+    for ((path, content, overwrite), resolved) in items.iter().zip(resolved_paths.iter()) {
         if let Err(msg) = acquire_write_lock(req, path) {
             any_error = true;
             lines.push(msg);
+            continue;
+        }
+        if !*overwrite && Path::new(resolved).exists() {
+            any_error = true;
+            lines.push(format!(
+                "Error: File already exists and overwrite was set to false for {path}"
+            ));
+            release_write_lock(req, path);
             continue;
         }
         if let Some(parent) = Path::new(resolved).parent() {
@@ -1006,7 +1032,7 @@ pub(crate) fn execute_ripgrep_search(req: &TurnRequest, tc: &ToolCallAccum, args
     }
     let (offset, limit) = rg_pagination(args);
     (
-        search_workspace_page(&resolved_root, &pattern, offset, limit),
+        search_workspace_page_from(&req.workspace, &resolved_root, &pattern, offset, limit),
         false,
     )
 }
@@ -1563,4 +1589,144 @@ pub(crate) fn execute_glob(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, 
         };
     }
     (glob_workspace(&resolved_root, &pattern), false)
+}
+
+#[cfg(test)]
+mod write_overwrite_tests {
+    use super::execute_write_file;
+    use crate::host::TurnRequest;
+    use crate::provider::ToolCallAccum;
+    use serde_json::json;
+
+    fn request(workspace: &str) -> TurnRequest {
+        TurnRequest {
+            session_id: "sess_write_overwrite_test".to_string(),
+            workspace: workspace.to_string(),
+            client_mode: "tline".to_string(),
+            agent_profile: "single".to_string(),
+            provider_base_url: "http://127.0.0.1:1/v1".to_string(),
+            provider_api_key: String::new(),
+            provider_model: "stub-model".to_string(),
+            provider_type: "openai".to_string(),
+            provider_error: String::new(),
+            provider_headers: Vec::new(),
+            system_prompt: String::new(),
+            model_limit: 0,
+            working_limit: 0,
+            subagent: None,
+        }
+    }
+
+    #[test]
+    fn overwrite_false_refuses_existing_file_and_true_overrides_top_level_false() {
+        let root = std::env::temp_dir().join(format!(
+            "sa-write-overwrite-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("existing.txt"), "old").unwrap();
+
+        let req = request(&root.to_string_lossy());
+        crate::rune_natives::grant_session(&req.session_id);
+        let tc = ToolCallAccum {
+            id: "call_write_overwrite".to_string(),
+            name: "write_to_file".to_string(),
+            args_text: String::new(),
+        };
+        let (out, is_error) = execute_write_file(
+            &req,
+            &tc,
+            &json!({"files": [{
+                "filePath": "existing.txt",
+                "content": "new",
+                "overwrite": false
+            }]}),
+            "write",
+        );
+        assert!(is_error, "overwrite=false must be an error: {out}");
+        assert!(out.contains("overwrite was set to false"));
+        assert_eq!(
+            std::fs::read_to_string(root.join("existing.txt")).unwrap(),
+            "old"
+        );
+
+        let (out, is_error) = execute_write_file(
+            &req,
+            &tc,
+            &json!({"files": [{"filePath": "existing.txt", "content": "new"}]}),
+            "write",
+        );
+        assert!(!is_error, "the default must keep writing: {out}");
+        assert_eq!(
+            std::fs::read_to_string(root.join("existing.txt")).unwrap(),
+            "new"
+        );
+
+        let (out, is_error) = execute_write_file(
+            &req,
+            &tc,
+            &json!({"overwrite": false, "files": [{
+                "filePath": "existing.txt",
+                "content": "top-level false",
+                "overwrite": true
+            }]}),
+            "write",
+        );
+        assert!(!is_error, "per-file overwrite=true must win: {out}");
+        assert_eq!(
+            std::fs::read_to_string(root.join("existing.txt")).unwrap(),
+            "top-level false"
+        );
+
+        let (out, is_error) = execute_write_file(
+            &req,
+            &tc,
+            &json!({"files": [{
+                "filePath": "created.txt",
+                "content": "fresh",
+                "overwrite": false
+            }]}),
+            "write",
+        );
+        assert!(!is_error, "overwrite=false must allow a new file: {out}");
+        assert_eq!(
+            std::fs::read_to_string(root.join("created.txt")).unwrap(),
+            "fresh"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod line_range_target_tests {
+    use super::{apply_edit_to_content, TextEdit};
+
+    fn edit(target: &str, start: i64, end: i64) -> TextEdit {
+        TextEdit {
+            file_path: "x.txt".to_string(),
+            target: target.to_string(),
+            replacement: "REPLACED".to_string(),
+            start_line: Some(start),
+            end_line: Some(end),
+            allow_multiple: false,
+        }
+    }
+
+    #[test]
+    fn line_range_mode_verifies_target_content() {
+        let content = "one\ntwo\nthree\n";
+        let err = apply_edit_to_content(content, &edit("wrong", 2, 2)).unwrap_err();
+        assert!(err.contains("target content not found in line range 2-2"), "{err}");
+        assert_eq!(
+            apply_edit_to_content(content, &edit("two", 2, 2)).unwrap(),
+            "one\nREPLACED\nthree\n"
+        );
+        assert_eq!(
+            apply_edit_to_content(content, &edit("two\nthree", 2, 3)).unwrap(),
+            "one\nREPLACED\n"
+        );
+        assert!(apply_edit_to_content("one\r\ntwo\r\nthree\r\n", &edit("two\nthree", 2, 3)).is_ok());
+    }
 }

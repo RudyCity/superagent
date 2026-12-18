@@ -3027,15 +3027,24 @@ fn cdp_resolve_drag_location(
         return Ok((center, format!("selector '{sel}'"), Some(sel)));
     }
     if role == "source" {
-        return Ok((
-            (0.0, 0.0),
-            "current cursor position (0, 0)".to_string(),
-            None,
-        ));
+        return Ok(cdp_drag_source_fallback(tid));
     }
     Err(
         "control_chrome_cdp failed: drag_and_drop requires a target (targetSelector, targetIndex, target {x,y}, or dx/dy offsets)."
             .to_string(),
+    )
+}
+
+fn cdp_drag_source_fallback(tid: &str) -> ((f64, f64), String, Option<String>) {
+    let (x, y) = cdp_cursor_get(tid);
+    (
+        (x, y),
+        format!(
+            "current cursor position ({}, {})",
+            cdp_num_fmt(x),
+            cdp_num_fmt(y)
+        ),
+        None,
     )
 }
 
@@ -9808,6 +9817,22 @@ pub(crate) fn execute_return_to_agent(args: &Value) -> (String, bool) {
     )
 }
 
+#[cfg(test)]
+mod drag_cursor_tests {
+    use super::{cdp_cursor_set, cdp_drag_source_fallback};
+
+    #[test]
+    fn drag_source_uses_stored_cursor_position() {
+        let tid = format!("drag-cursor-test-{}", std::process::id());
+        cdp_cursor_set(&tid, (123.4, 56.7));
+        let ((x, y), description, selector) = cdp_drag_source_fallback(&tid);
+        assert_eq!((x, y), (123.4, 56.7));
+        assert!(description.contains("123.4"), "{description}");
+        assert!(description.contains("56.7"), "{description}");
+        assert!(selector.is_none());
+    }
+}
+
 fn ws_detect_app(url: &str) -> &'static str {
     fn host_of(u: &str) -> (String, String) {
         // crude parse: scheme://host/path?query#hash
@@ -15646,6 +15671,50 @@ pub(crate) fn execute_launch_chrome_profile(
     }
 }
 
+fn execa_playwright_failure(cmd_args: &[String], code: Option<i32>, raw: &str) -> String {
+    match code {
+        Some(code) => {
+            let mut out = format!(
+                "Command failed with exit code {code}: bun {}",
+                cmd_args.join(" ")
+            );
+            let raw = raw.trim_end();
+            if !raw.is_empty() {
+                out.push('\n');
+                out.push_str(raw);
+            }
+            out
+        }
+        None => raw.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod playwright_failure_tests {
+    use super::execa_playwright_failure;
+
+    #[test]
+    fn wraps_exit_failures_like_execa() {
+        let args = vec![
+            "x".to_string(),
+            "playwright".to_string(),
+            "screenshot".to_string(),
+        ];
+        assert_eq!(
+            execa_playwright_failure(&args, Some(1), "boom\n"),
+            "Command failed with exit code 1: bun x playwright screenshot\nboom"
+        );
+        assert_eq!(
+            execa_playwright_failure(&args, Some(2), ""),
+            "Command failed with exit code 2: bun x playwright screenshot"
+        );
+        assert_eq!(
+            execa_playwright_failure(&args, None, "playwright screenshot timed out"),
+            "playwright screenshot timed out"
+        );
+    }
+}
+
 pub(crate) fn execute_playwright_screenshot(
     req: &TurnRequest,
     tc: &ToolCallAccum,
@@ -15753,7 +15822,7 @@ pub(crate) fn execute_playwright_screenshot(
     if let Some(parent) = Path::new(&target_output).parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let run_pw = |cmd_args: &[String]| -> Option<(bool, String)> {
+    let run_pw = |cmd_args: &[String]| -> Option<(bool, String, Option<i32>)> {
         let mut cmd = hidden_command("bun");
         cmd.args(cmd_args)
             .current_dir(&req.workspace)
@@ -15774,28 +15843,36 @@ pub(crate) fn execute_playwright_screenshot(
                                 }
                                 text.push_str(&err_text);
                             }
-                            return Some((status.success(), text.trim().to_string()));
+                            return Some((
+                                status.success(),
+                                text.trim().to_string(),
+                                status.code(),
+                            ));
                         }
                         Ok(None) => {
                             if std::time::Instant::now() >= deadline {
                                 let _ = child.kill();
                                 let _ = child.wait();
-                                return Some((false, "playwright screenshot timed out".to_string()));
+                                return Some((
+                                    false,
+                                    "playwright screenshot timed out".to_string(),
+                                    None,
+                                ));
                             }
                             std::thread::sleep(std::time::Duration::from_millis(25));
                         }
-                        Err(e) => return Some((false, e.to_string())),
+                        Err(e) => return Some((false, e.to_string(), None)),
                     }
                 }
             }
-            Err(e) => Some((false, e.to_string())),
+            Err(e) => Some((false, e.to_string(), None)),
         }
     };
     let success_text =
         format!("Playwright screenshot successfully captured and saved to: {target_output}");
     match run_pw(&cmd_args) {
-        Some((true, _)) => (success_text, false),
-        Some((false, message)) => {
+        Some((true, _, _)) => (success_text, false),
+        Some((false, message, code)) => {
             let needs_install = message.contains("playwright install")
                 || message.contains("Executable doesn't exist")
                 || message.contains("Looks like Playwright was just installed")
@@ -15813,12 +15890,12 @@ pub(crate) fn execute_playwright_screenshot(
                     browser_type,
                 ];
                 match run_pw(&install_args) {
-                    Some((true, _)) => match run_pw(&cmd_args) {
-                        Some((true, _)) => (success_text, false),
-                        Some((false, retry_msg)) => (
+                    Some((true, _, _)) => match run_pw(&cmd_args) {
+                        Some((true, _, _)) => (success_text, false),
+                        Some((false, retry_msg, retry_code)) => (
                             format!(
                                 "Failed to capture Playwright screenshot (auto-install failed): {}",
-                                retry_msg
+                                execa_playwright_failure(&cmd_args, retry_code, &retry_msg)
                             ),
                             true,
                         ),
@@ -15828,10 +15905,10 @@ pub(crate) fn execute_playwright_screenshot(
                             true,
                         ),
                     },
-                    Some((false, install_msg)) => (
+                    Some((false, install_msg, install_code)) => (
                         format!(
                             "Failed to capture Playwright screenshot (auto-install failed): {}",
-                            install_msg
+                            execa_playwright_failure(&install_args, install_code, &install_msg)
                         ),
                         true,
                     ),
@@ -15843,7 +15920,10 @@ pub(crate) fn execute_playwright_screenshot(
                 }
             } else {
                 (
-                    format!("Failed to capture Playwright screenshot: {message}"),
+                    format!(
+                        "Failed to capture Playwright screenshot: {}",
+                        execa_playwright_failure(&cmd_args, code, &message)
+                    ),
                     true,
                 )
             }
@@ -18051,4 +18131,3 @@ pub(crate) fn execute_stop_browser_runtime(
         false,
     )
 }
-

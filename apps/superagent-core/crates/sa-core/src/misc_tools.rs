@@ -34,7 +34,7 @@ pub(crate) fn path_last_segment(path: &str) -> String {
 
 /// Port of getNormalizedProjectPath (helpers.ts): resolve git worktree paths
 /// back to the main repository root; output is "/" separated.
-pub(crate) fn normalized_project_path(cwd: &str) -> String {
+fn normalized_project_path_slashed(cwd: &str) -> String {
     let target = resolve_path(cwd);
     let target = target.trim_end_matches('/').to_string();
     let target = if target.is_empty() { "/".to_string() } else { target };
@@ -82,6 +82,21 @@ pub(crate) fn normalized_project_path(cwd: &str) -> String {
             Some(parent) if parent != current => current = parent,
             _ => return target,
         }
+    }
+}
+
+/// TS `getNormalizedProjectPath` returns `path.resolve` output: OS-native
+/// separators on Windows. Internal traversal stays slash-based; only the
+/// public result is converted to match persisted TS project paths.
+pub(crate) fn normalized_project_path(cwd: &str) -> String {
+    let path = normalized_project_path_slashed(cwd);
+    #[cfg(windows)]
+    {
+        path.replace('/', "\\")
+    }
+    #[cfg(not(windows))]
+    {
+        path
     }
 }
 
@@ -373,4 +388,3 @@ pub(crate) fn execute_no_browser_control() -> (String, bool) {
         false,
     )
 }
-

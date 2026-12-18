@@ -1,8 +1,6 @@
 // Provider transport: OpenAI/Anthropic/Gemini HTTP + SSE streaming,
 // request translation, usage parsing and the per-turn provider loop.
 use std::io::{self, BufRead as _, BufReader, Read, Write};
-use std::sync::Arc;
-use std::net::TcpStream;
 
 use serde_json::Value;
 
@@ -93,6 +91,33 @@ pub(crate) fn run_provider_turn_inner(
         }
         system_prompt.push_str(memory);
     }
+    // Plugin prompt slots are rendered per turn from the active workspace, so a
+    // plugin-free run keeps the base prompt byte-identical.
+    let plugin_guidance = crate::plugin_host::prompt_block(
+        &req.workspace,
+        &crate::compaction::ctx_active_user_request(&messages),
+    );
+    if !plugin_guidance.is_empty() {
+        if !system_prompt.is_empty() {
+            system_prompt.push_str("\n\n");
+        }
+        system_prompt.push_str(&plugin_guidance);
+    }
+    // Conversation fast path: the TS agent exposes only `switch_mode` for an
+    // unambiguous greeting/acknowledgement (category `conversation`). The Core
+    // used to send the whole static catalog on every turn, which put ~43k
+    // tokens of tool schemas in front of a bare "hai". Keep the same
+    // conservative rule; mixed or actionable text keeps the full toolset.
+    let conversation = req.subagent.is_none()
+        && crate::policy::is_simple_conversation(&crate::compaction::ctx_active_user_request(&messages));
+    if conversation {
+        if !system_prompt.is_empty() {
+            system_prompt.push_str("\n\n");
+        }
+        system_prompt.push_str(
+            "CLASSIFICATION: conversation\nNo tools are needed for this turn. Answer directly; only switch_mode is available.",
+        );
+    }
     if compact {
         maybe_compact(req, &mut messages, &mut seqs);
     }
@@ -110,6 +135,13 @@ pub(crate) fn run_provider_turn_inner(
             let sp = session_file_path(req);
             strip_old_tool_results(sp.as_deref(), &mut messages);
         }
+        // U58: send_message appends to a nested subagent's inbox; deliver it
+        // before the next provider round instead of leaving it queued forever.
+        if let Some(sub) = &req.subagent {
+            for text in crate::subagent_tools::take_subagent_inbox(&sub.instance_id) {
+                messages.push(serde_json::json!({"role": "user", "content": text}));
+            }
+        }
         let mut req_messages: Vec<Value> = Vec::new();
         if !system_prompt.is_empty() {
             req_messages.push(serde_json::json!({
@@ -123,7 +155,7 @@ pub(crate) fn run_provider_turn_inner(
             "stream": true,
             "stream_options": {"include_usage": true},
             "messages": req_messages,
-            "tools": tool_schemas_filtered(req),
+            "tools": tool_schemas_filtered(req, conversation),
         })
         .to_string();
         let round_start = std::time::Instant::now();
@@ -149,6 +181,21 @@ pub(crate) fn run_provider_turn_inner(
         }
         final_text.push_str(&outcome.text);
         if outcome.tool_calls.is_empty() {
+            if let Some(sub) = &req.subagent {
+                let queued = crate::subagent_tools::take_subagent_inbox(&sub.instance_id);
+                if !queued.is_empty() {
+                    if !outcome.text.is_empty() {
+                        messages.push(serde_json::json!({
+                            "role": "assistant",
+                            "content": outcome.text,
+                        }));
+                    }
+                    for text in queued {
+                        messages.push(serde_json::json!({"role": "user", "content": text}));
+                    }
+                    continue;
+                }
+            }
             break;
         }
         if round == 24 {
@@ -308,33 +355,87 @@ impl<R: Read> Read for ChunkedReaderG<R> {
     }
 }
 
-pub(crate) enum ProviderIo {
-    Plain(TcpStream),
-    Tls(rustls::StreamOwned<rustls::ClientConnection, TcpStream>),
+pub(crate) use crate::provider_pool::ProviderIo;
+
+/// Response body framing for one provider round.
+///
+/// `Chunked` and `Length` can hand their socket back to the pool once the body
+/// was consumed exactly; `Eof` cannot, because such a body ends only when the
+/// peer closes the connection.
+pub(crate) enum Framed {
+    Chunked(ChunkedReaderG<BufReader<ProviderIo>>),
+    Length(io::Take<BufReader<ProviderIo>>),
+    Eof(BufReader<ProviderIo>),
 }
 
-impl Read for ProviderIo {
+impl Framed {
+    /// True when the whole framed body was already consumed.
+    fn is_complete(&self) -> bool {
+        match self {
+            Framed::Chunked(body) => body.is_done(),
+            Framed::Length(body) => body.limit() == 0,
+            Framed::Eof(_) => false,
+        }
+    }
+
+    fn set_read_timeout(&self, timeout: Option<std::time::Duration>) {
+        match self {
+            Framed::Chunked(body) => body.inner_ref().get_ref().get_ref().set_read_timeout(timeout),
+            Framed::Length(body) => body.get_ref().get_ref().set_read_timeout(timeout),
+            Framed::Eof(body) => body.get_ref().set_read_timeout(timeout),
+        }
+    }
+
+    /// Return the socket only when the framing finished and no stray bytes are
+    /// buffered, so the next request starts on a clean stream.
+    fn into_clean_io(self) -> Option<ProviderIo> {
+        match self {
+            Framed::Chunked(body) => {
+                if !body.is_done() {
+                    return None;
+                }
+                let outer = body.into_inner();
+                if !outer.buffer().is_empty() {
+                    return None;
+                }
+                let reader = outer.into_inner();
+                if !reader.buffer().is_empty() {
+                    return None;
+                }
+                Some(reader.into_inner())
+            }
+            Framed::Length(body) => {
+                if body.limit() != 0 || !body.get_ref().buffer().is_empty() {
+                    return None;
+                }
+                Some(body.into_inner().into_inner())
+            }
+            Framed::Eof(_) => None,
+        }
+    }
+}
+
+impl Read for Framed {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
-            ProviderIo::Plain(s) => s.read(buf),
-            ProviderIo::Tls(s) => s.read(buf),
+            Framed::Chunked(body) => body.read(buf),
+            Framed::Length(body) => body.read(buf),
+            Framed::Eof(body) => body.read(buf),
         }
     }
 }
 
-impl Write for ProviderIo {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self {
-            ProviderIo::Plain(s) => s.write(buf),
-            ProviderIo::Tls(s) => s.write(buf),
-        }
+impl<R: Read> ChunkedReaderG<R> {
+    fn is_done(&self) -> bool {
+        self.done
     }
 
-    fn flush(&mut self) -> io::Result<()> {
-        match self {
-            ProviderIo::Plain(s) => s.flush(),
-            ProviderIo::Tls(s) => s.flush(),
-        }
+    fn inner_ref(&self) -> &BufReader<R> {
+        &self.inner
+    }
+
+    fn into_inner(self) -> BufReader<R> {
+        self.inner
     }
 }
 
@@ -388,27 +489,63 @@ pub(crate) struct RoundOutcome {
 }
 
 pub(crate) fn connect_provider_io(https: bool, host: &str, port: u16) -> Result<ProviderIo, String> {
-    let tcp = TcpStream::connect((host, port))
-        .map_err(|e| format!("Could not connect to {host}:{port}: {e}"))?;
-    let _ = tcp.set_read_timeout(Some(std::time::Duration::from_secs(120)));
-    let _ = tcp.set_write_timeout(Some(std::time::Duration::from_secs(15)));
-    if https {
-        let crypto_provider = Arc::new(rustls::crypto::ring::default_provider());
-        let mut root_store = rustls::RootCertStore::empty();
-        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let config = rustls::ClientConfig::builder_with_provider(crypto_provider)
-            .with_safe_default_protocol_versions()
-            .map_err(|e| e.to_string())?
-            .with_root_certificates(root_store)
-            .with_no_client_auth();
-        let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
-            .map_err(|e| e.to_string())?;
-        let conn = rustls::ClientConnection::new(Arc::new(config), server_name)
-            .map_err(|e| e.to_string())?;
-        Ok(ProviderIo::Tls(rustls::StreamOwned::new(conn, tcp)))
-    } else {
-        Ok(ProviderIo::Plain(tcp))
+    crate::provider_pool::connect(&crate::provider_pool::PoolKey::new(https, host, port))
+}
+
+/// One provider round over a pooled connection.
+///
+/// A pooled socket can be closed by the peer while it sits idle, so a failed
+/// write or a status line that never arrives retries exactly once on a fresh
+/// connection. Without that retry keep-alive would turn a harmless idle close
+/// into a failed turn.
+fn open_round(
+    key: &crate::provider_pool::PoolKey,
+    head: &str,
+    body: &str,
+) -> Result<(BufReader<ProviderIo>, String), String> {
+    let mut last_error = String::new();
+    for attempt in 0..2 {
+        let pooled = if attempt == 0 {
+            crate::provider_pool::take(key)
+        } else {
+            None
+        };
+        let mut io = match pooled {
+            Some(io) => io,
+            None => crate::provider_pool::connect(key)?,
+        };
+        let written = io
+            .write_all(head.as_bytes())
+            .and_then(|_| io.write_all(body.as_bytes()))
+            .and_then(|_| io.flush());
+        if let Err(error) = written {
+            last_error = error.to_string();
+            if attempt == 0 {
+                continue;
+            }
+            return Err(last_error);
+        }
+        let mut reader = BufReader::with_capacity(8192, io);
+        let mut status_line = String::new();
+        match reader.read_line(&mut status_line) {
+            Ok(0) => {
+                last_error = "Empty provider response".to_string();
+                if attempt == 0 {
+                    continue;
+                }
+                return Err(last_error);
+            }
+            Ok(_) => return Ok((reader, status_line)),
+            Err(error) => {
+                last_error = error.to_string();
+                if attempt == 0 {
+                    continue;
+                }
+                return Err(last_error);
+            }
+        }
     }
+    Err(last_error)
 }
 
 fn parse_usage(value: &Value) -> Option<(i64, i64, Option<i64>)> {
@@ -791,8 +928,6 @@ pub(crate) fn provider_http(
     } else {
         format!("{host}:{port}")
     };
-    let mut io = connect_provider_io(https, &host, port)?;
-
     let mut head = format!("POST {path} HTTP/1.1\r\nHost: {host_header}\r\n");
     if !req.provider_api_key.is_empty() {
         let safe_key: String = req
@@ -809,20 +944,20 @@ pub(crate) fn provider_http(
             head.push_str(&format!("Authorization: Bearer {safe_key}\r\n"));
         }
     }
-    head.push_str("Content-Type: application/json\r\nAccept: text/event-stream\r\nConnection: close\r\n");
-    head.push_str(&format!("Content-Length: {}\r\n\r\n", body_ref.len()));
-    io.write_all(head.as_bytes()).map_err(|e| e.to_string())?;
-    io.write_all(body_ref.as_bytes()).map_err(|e| e.to_string())?;
-    io.flush().map_err(|e| e.to_string())?;
-
-    let mut reader = BufReader::with_capacity(8192, io);
-    let mut status_line = String::new();
-    let n = reader
-        .read_line(&mut status_line)
-        .map_err(|e| e.to_string())?;
-    if n == 0 {
-        return Err("Empty provider response".to_string());
+    // Static headers contributed by a plugin provider recipe. Names/values are
+    // stripped of CR/LF so a manifest can never inject extra header lines, and
+    // the credential-bearing names above are never overwritten.
+    for header_line in req.provider_headers.iter() {
+        head.push_str(header_line);
+        head.push_str("\r\n");
     }
+    head.push_str(
+        "Content-Type: application/json\r\nAccept: text/event-stream\r\nConnection: keep-alive\r\n",
+    );
+    head.push_str(&format!("Content-Length: {}\r\n\r\n", body_ref.len()));
+
+    let key = crate::provider_pool::PoolKey::new(https, &host, port);
+    let (mut reader, status_line) = open_round(&key, &head, body_ref)?;
     let status: u32 = status_line
         .split_whitespace()
         .nth(1)
@@ -830,6 +965,7 @@ pub(crate) fn provider_http(
         .unwrap_or(0);
     let mut chunked = false;
     let mut content_length: Option<u64> = None;
+    let mut connection_close = false;
     loop {
         let mut line = String::new();
         let n = reader.read_line(&mut line).map_err(|e| e.to_string())?;
@@ -846,24 +982,32 @@ pub(crate) fn provider_http(
             if name == "content-length" {
                 content_length = value.parse().ok();
             }
+            if name == "connection" && value.to_ascii_lowercase().contains("close") {
+                connection_close = true;
+            }
         }
     }
 
-    let mut body_reader: Box<dyn Read + Send> = if chunked {
-        Box::new(ChunkedReaderG::new(reader))
+    // Only a fully framed response on a keep-alive connection may go back to
+    // the pool; a close-delimited body leaves the socket unreadable.
+    let allow_pool = !connection_close && (chunked || content_length.is_some());
+    let mut body = if chunked {
+        Framed::Chunked(ChunkedReaderG::new(reader))
+    } else if let Some(length) = content_length {
+        Framed::Length(reader.take(length))
     } else {
-        Box::new(reader)
+        Framed::Eof(reader)
     };
 
     if status != 200 {
         let mut text = String::new();
-        let _ = body_reader.by_ref().take(65536).read_to_string(&mut text);
+        let _ = body.by_ref().take(65536).read_to_string(&mut text);
         let snippet: String = text.chars().take(300).collect();
         return Err(format!("Provider HTTP {status}: {snippet}"));
     }
     if !stream {
         let mut full = String::new();
-        let _ = body_reader.by_ref().take(1_000_000).read_to_string(&mut full);
+        let _ = body.by_ref().take(1_000_000).read_to_string(&mut full);
         let value: Value = serde_json::from_str(&full)
             .map_err(|e| format!("Provider returned invalid JSON: {e}"))?;
         if gemini {
@@ -996,9 +1140,17 @@ pub(crate) fn provider_http(
     let mut anthropic_cached: Option<i64> = None;
     let mut anthropic_seen_usage = false;
     let mut usage_captured: Option<(i64, i64, Option<i64>)> = None;
-    let mut br = BufReader::with_capacity(8192, body_reader);
+    let mut br = BufReader::with_capacity(8192, body);
     let mut acc = String::new();
+    let mut stream_done = false;
     loop {
+        // Cooperative abort (slice 162) must also land mid-answer. `/api/abort`
+        // (Esc/Ctrl+C, TUI "Insert", `/steer`) only sets the session flag; without
+        // this check the read loop keeps draining the model's whole stream when the
+        // answer has no tool calls, so "Insert" degrades into "Queue".
+        if crate::host::session_abort_requested(&req.session_id) {
+            return Err("__ABORTED__".to_string());
+        }
         let mut line = String::new();
         let n = br.read_line(&mut line).map_err(|e| e.to_string())?;
         if n == 0 {
@@ -1010,6 +1162,7 @@ pub(crate) fn provider_http(
         };
         let payload = rest.strip_prefix(' ').unwrap_or(rest);
         if payload == "[DONE]" {
+            stream_done = true;
             break;
         }
         let Ok(value) = serde_json::from_str::<Value>(payload) else {
@@ -1219,18 +1372,27 @@ pub(crate) fn provider_http(
                 }
             }
         }
+        if value
+            .pointer("/choices/0/finish_reason")
+            .map(|v| !v.is_null())
+            .unwrap_or(false)
+        {
+            stream_done = true;
+        }
     }
-    if gemini {
-        return Ok(RoundOutcome {
+    if !gemini && !anthropic && !stream_done {
+        return Err("Provider stream ended before completion ([DONE] or finish_reason)".to_string());
+    }
+    let outcome = if gemini {
+        RoundOutcome {
             text: acc,
             tool_calls: gemini_calls
                 .into_iter()
                 .filter(|tc| !tc.name.is_empty() || !tc.id.is_empty())
                 .collect(),
             usage: gemini_usage,
-        });
-    }
-    if anthropic {
+        }
+    } else if anthropic {
         let mut indices: Vec<usize> = anthropic_tools.keys().copied().collect();
         indices.sort_unstable();
         let mut ordered: Vec<ToolCallAccum> = Vec::new();
@@ -1241,7 +1403,7 @@ pub(crate) fn provider_http(
                 }
             }
         }
-        return Ok(RoundOutcome {
+        RoundOutcome {
             text: acc,
             tool_calls: ordered,
             usage: if anthropic_seen_usage {
@@ -1249,14 +1411,318 @@ pub(crate) fn provider_http(
             } else {
                 None
             },
-        });
+        }
+    } else {
+        RoundOutcome {
+            text: acc,
+            tool_calls: tool_acc
+                .into_iter()
+                .filter(|tc| !tc.name.is_empty() || !tc.id.is_empty())
+                .collect(),
+            usage: usage_captured,
+        }
+    };
+    finish_round(br, key, allow_pool);
+    Ok(outcome)
+}
+
+/// Drain the framing tail a stream loop leaves behind (`data: [DONE]` arrives
+/// before the final chunk terminator) and hand the socket back to the pool
+/// only when it is clean. The 1.5 s budget bounds a peer that never finishes
+/// the chunk, so a broken server costs one short wait instead of a turn.
+fn finish_round(mut br: BufReader<Framed>, key: crate::provider_pool::PoolKey, allow_pool: bool) {
+    if !allow_pool {
+        return;
     }
-    Ok(RoundOutcome {
-        text: acc,
-        tool_calls: tool_acc
-            .into_iter()
-            .filter(|tc| !tc.name.is_empty() || !tc.id.is_empty())
-            .collect(),
-        usage: usage_captured,
-    })
+    // A well behaved server sends the chunk terminator right after the last
+    // frame, so it is usually already buffered; do not touch the socket then.
+    if br.get_ref().is_complete() {
+        if let Some(io) = br.into_inner().into_clean_io() {
+            crate::provider_pool::put(key, io);
+        }
+        return;
+    }
+    // Short budget: a server that never finishes the chunk must cost a few
+    // hundred milliseconds, not a full read timeout.
+    br.get_ref()
+        .set_read_timeout(Some(std::time::Duration::from_millis(400)));
+    let mut sink = [0u8; 8192];
+    for _ in 0..256 {
+        match br.read(&mut sink) {
+            Ok(0) => break,
+            Ok(_) => continue,
+            Err(_) => break,
+        }
+    }
+    if let Some(io) = br.into_inner().into_clean_io() {
+        crate::provider_pool::put(key, io);
+    }
+}
+
+#[cfg(test)]
+mod keep_alive_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    /// Mock OpenAI-compatible SSE endpoint: answers every request on a kept
+    /// alive chunked connection and counts how many sockets it accepted.
+    fn mock_provider(connections: Arc<AtomicUsize>, requests: Arc<AtomicUsize>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock provider");
+        let addr = listener.local_addr().expect("mock addr");
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { return };
+                connections.fetch_add(1, Ordering::SeqCst);
+                let requests = requests.clone();
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream);
+                    loop {
+                        let mut request_line = String::new();
+                        if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let mut length = 0usize;
+                        loop {
+                            let mut header = String::new();
+                            if reader.read_line(&mut header).unwrap_or(0) == 0 {
+                                return;
+                            }
+                            if header == "\r\n" || header == "\n" {
+                                break;
+                            }
+                            if let Some((name, value)) = header.split_once(':') {
+                                if name.trim().eq_ignore_ascii_case("content-length") {
+                                    length = value.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                        let mut body = vec![0u8; length];
+                        if length > 0 && reader.read_exact(&mut body).is_err() {
+                            return;
+                        }
+                        requests.fetch_add(1, Ordering::SeqCst);
+                        let payload = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n\
+                                       data: [DONE]\n\n";
+                        let mut response = String::new();
+                        response.push_str(
+                            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                             transfer-encoding: chunked\r\nconnection: keep-alive\r\n\r\n",
+                        );
+                        response.push_str(&format!("{:x}\r\n{payload}\r\n", payload.len()));
+                        response.push_str("0\r\n\r\n");
+                        let mut sock = reader.get_ref();
+                        if sock.write_all(response.as_bytes()).is_err() || sock.flush().is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[test]
+    fn provider_rounds_reuse_one_connection() {
+        let connections = Arc::new(AtomicUsize::new(0));
+        let requests = Arc::new(AtomicUsize::new(0));
+        let base_url = mock_provider(connections.clone(), requests.clone());
+        let req = crate::host::TurnRequest {
+            session_id: "sess_keepalive".to_string(),
+            workspace: String::new(),
+            client_mode: "tline".to_string(),
+            agent_profile: String::new(),
+            provider_base_url: base_url,
+            provider_api_key: "test-key".to_string(),
+            provider_model: "test-model".to_string(),
+            provider_type: "custom".to_string(),
+            provider_error: String::new(),
+            provider_headers: Vec::new(),
+            system_prompt: String::new(),
+            model_limit: 0,
+            working_limit: 0,
+            subagent: None,
+        };
+        let mut on_event = |_kind: &str, _chunk: &str| {};
+        for round in 0..3 {
+            let outcome = provider_http(&req, "{}", true, &mut on_event)
+                .unwrap_or_else(|e| panic!("round {round} failed: {e}"));
+            assert_eq!(outcome.text, "hi");
+        }
+        assert_eq!(requests.load(Ordering::SeqCst), 3, "three rounds served");
+        assert_eq!(
+            connections.load(Ordering::SeqCst),
+            1,
+            "each round opened a new connection instead of reusing the pooled one"
+        );
+    }
+
+    #[test]
+    fn eof_without_done_or_finish_reason_is_an_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut length = 0usize;
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).unwrap_or(0) == 0
+                        || header == "\r\n"
+                        || header == "\n"
+                    {
+                        break;
+                    }
+                    if let Some((name, value)) = header.split_once(':') {
+                        if name.trim().eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                let mut body = vec![0u8; length];
+                if length > 0 && reader.read_exact(&mut body).is_err() {
+                    return;
+                }
+                let payload =
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n";
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        let req = crate::host::TurnRequest {
+            session_id: "sess_eof_test".to_string(),
+            workspace: String::new(),
+            client_mode: "tline".to_string(),
+            agent_profile: String::new(),
+            provider_base_url: format!("http://{addr}"),
+            provider_api_key: "test-key".to_string(),
+            provider_model: "test-model".to_string(),
+            provider_type: "custom".to_string(),
+            provider_error: String::new(),
+            provider_headers: Vec::new(),
+            system_prompt: String::new(),
+            model_limit: 0,
+            working_limit: 0,
+            subagent: None,
+        };
+        let mut on_event = |_kind: &str, _chunk: &str| {};
+        let err = match provider_http(&req, "{}", true, &mut on_event) {
+            Ok(_) => panic!("EOF without a completion marker must fail"),
+            Err(err) => err,
+        };
+        assert!(err.contains("completion"), "{err}");
+    }
+
+    #[test]
+    fn nested_subagent_inbox_is_delivered_between_rounds() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let instance_id = format!("sub_inbox_test_{}", std::process::id());
+        {
+            let mut guard = crate::host::state().lock().unwrap();
+            guard.sub_records.push(crate::host::SubRecord {
+                id: instance_id.clone(),
+                parent_session: "sess_inbox_parent".to_string(),
+                type_name: "coder".to_string(),
+                role: "coder".to_string(),
+                status: "running".to_string(),
+                result: None,
+                inbox: Vec::new(),
+                file_scope: Vec::new(),
+            });
+        }
+        let server_instance = instance_id.clone();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let server_requests = requests.clone();
+        let server = std::thread::spawn(move || {
+            for (index, stream) in listener.incoming().take(2).enumerate() {
+                let Ok(mut stream) = stream else { return };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut length = 0usize;
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).unwrap_or(0) == 0
+                        || header == "\r\n"
+                        || header == "\n"
+                    {
+                        break;
+                    }
+                    if let Some((name, value)) = header.split_once(':') {
+                        if name.trim().eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                let mut body = vec![0u8; length];
+                let _ = reader.read_exact(&mut body);
+                server_requests.fetch_add(1, Ordering::SeqCst);
+                if index == 0 {
+                    let mut guard = crate::host::state().lock().unwrap();
+                    if let Some(record) =
+                        guard.sub_records.iter_mut().find(|r| r.id == server_instance)
+                    {
+                        record.inbox.push("follow-up".to_string());
+                    }
+                }
+                let text = if index == 0 { "first" } else { "second" };
+                let payload = format!(
+                    "data: {}\n\ndata: [DONE]\n\n",
+                    serde_json::json!({"choices": [{"delta": {"content": text}}]})
+                );
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        let req = crate::host::TurnRequest {
+            session_id: "sess_inbox_parent".to_string(),
+            workspace: String::new(),
+            client_mode: "tline".to_string(),
+            agent_profile: String::new(),
+            provider_base_url: format!("http://{addr}"),
+            provider_api_key: "test-key".to_string(),
+            provider_model: "test-model".to_string(),
+            provider_type: "custom".to_string(),
+            provider_error: String::new(),
+            provider_headers: Vec::new(),
+            system_prompt: String::new(),
+            model_limit: 0,
+            working_limit: 0,
+            subagent: Some(crate::host::SubContext {
+                name: "coder".to_string(),
+                role: "coder".to_string(),
+                allowed_tools: Vec::new(),
+                file_scope: Vec::new(),
+                instance_id: instance_id.clone(),
+                team_id: None,
+            }),
+        };
+        let mut on_event = |_kind: &str, _chunk: &str| {};
+        let (text, _, _) = run_provider_turn_inner(
+            &req,
+            vec![serde_json::json!({"role": "user", "content": "start"})],
+            Vec::new(),
+            false,
+            &mut on_event,
+        )
+        .expect("nested turn should continue after follow-up");
+        assert_eq!(text, "firstsecond");
+        let _ = server.join();
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+        crate::host::state()
+            .lock()
+            .unwrap()
+            .sub_records
+            .retain(|r| r.id != instance_id);
+    }
 }

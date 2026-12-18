@@ -159,7 +159,7 @@ pub(crate) fn schedule_num_fmt(f: f64) -> String {
     }
 }
 
-pub(crate) fn execute_schedule(args: &Value) -> (String, bool) {
+pub(crate) fn execute_schedule(req: &crate::host::TurnRequest, args: &Value) -> (String, bool) {
     let prompt = match args.get("prompt") {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Null) | None => "undefined".to_string(),
@@ -197,7 +197,32 @@ pub(crate) fn execute_schedule(args: &Value) -> (String, bool) {
                 );
             }
             if duration_seconds > 0.0 {
-                std::thread::sleep(std::time::Duration::from_secs_f64(duration_seconds));
+                let deadline = std::time::Instant::now()
+                    + std::time::Duration::from_secs_f64(duration_seconds);
+                let mut last_second: Option<i64> = None;
+                loop {
+                    if crate::host::session_abort_requested(&req.session_id) {
+                        println!();
+                        return ("Schedule wait aborted.".to_string(), true);
+                    }
+                    let remaining = deadline
+                        .saturating_duration_since(std::time::Instant::now())
+                        .as_secs_f64();
+                    if remaining <= 0.0 {
+                        break;
+                    }
+                    let display = remaining.ceil() as i64;
+                    if last_second != Some(display) {
+                        print!("\r⏳ Active waiting: {display}s remaining... ");
+                        use std::io::Write as _;
+                        let _ = std::io::stdout().flush();
+                        last_second = Some(display);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(
+                        (remaining * 1000.0).min(100.0) as u64,
+                    ));
+                }
+                println!("\r⏳ Active waiting: done!          ");
             }
             eprintln!("\n[Schedule Triggered (ID: {job_id})]: {prompt}");
             return (
@@ -261,3 +286,48 @@ pub(crate) fn execute_schedule(args: &Value) -> (String, bool) {
     )
 }
 
+#[cfg(test)]
+mod schedule_wait_tests {
+    use super::execute_schedule;
+    use crate::host::TurnRequest;
+    use serde_json::json;
+
+    #[test]
+    fn wait_mode_honors_cooperative_abort() {
+        let session_id = format!("sess_schedule_abort_{}", std::process::id());
+        let req = TurnRequest {
+            session_id: session_id.clone(),
+            workspace: ".".to_string(),
+            client_mode: "tline".to_string(),
+            agent_profile: "single".to_string(),
+            provider_base_url: "http://127.0.0.1:1/v1".to_string(),
+            provider_api_key: String::new(),
+            provider_model: "stub-model".to_string(),
+            provider_type: "openai".to_string(),
+            provider_error: String::new(),
+            provider_headers: Vec::new(),
+            system_prompt: String::new(),
+            model_limit: 0,
+            working_limit: 0,
+            subagent: None,
+        };
+        let abort_session = session_id.clone();
+        let aborter = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            crate::host::request_session_abort(&abort_session);
+        });
+        let started = std::time::Instant::now();
+        let (out, is_error) = execute_schedule(
+            &req,
+            &json!({"prompt": "should not fire", "durationSeconds": 10, "wait": true}),
+        );
+        let _ = aborter.join();
+        crate::host::clear_session_abort(&session_id);
+        assert!(is_error, "{out}");
+        assert!(out.contains("aborted"), "{out}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(3),
+            "wait loop did not stop promptly after abort"
+        );
+    }
+}

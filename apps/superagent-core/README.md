@@ -1,8 +1,14 @@
-# superagent-core (Rune + Rust host) — rewrite in progress
+# superagent-core (Rune + Rust host) — production Core
 
-Slices 1–4 of the Core rewrite tracked in
-[`docs/plans/2026-12-12-core-rune-rust-rewrite.md`](../../docs/plans/2026-12-12-core-rune-rust-rewrite.md)
-(branch `rewrite/core-rust-rune`).
+> **Status: SHIPPED (v1.30.0).** This is the only supported SuperAgent Core.
+> It serves the REST+SSE contract, the SQLite history schema, and the
+> `model-config.json` / `server-info-<port>.json` formats natively; the
+> TypeScript serving path (`src/server.ts`, `src/serverRoutes.ts`) is deleted.
+> The Ink TUI frontend stays TypeScript by design and talks to this Core
+> through `src/core/remoteCoreAgent.ts`. The in-process TypeScript agent
+> remains only as a deprecated fallback (`SUPERAGENT_TUI_BACKEND=ts` or an
+> unreachable Core) and is scheduled for removal; see the status section of
+> [`docs/plans/2026-12-12-core-rune-rust-rewrite.md`](../../docs/plans/2026-12-12-core-rune-rust-rewrite.md).
 
 - Application logic lives in Rune (`src/core.rn`): routing, auth decisions,
   and response shaping.
@@ -807,7 +813,7 @@ cycle via run_provider_turn_inner/execute_tool, heavy host-kernel
 coupling) makes per-family crates infeasible without dependency
 inversion, so the single sa-core lib crate with module-per-family
 boundaries is retained. Full --release (LTO) build: 24.34 MB
-(<= 25 MB target); release binary smoke (plain + tool turns over
+(<= 50 MB gate); release binary smoke (plain + tool turns over
 HTTP) passes.
 
 Slice 130 (extended soak on the full-release binary) evidence:
@@ -989,8 +995,12 @@ wizard and SSH launches remain Ink-only.
 Slice 165 (final verification) evidence: full native suite
 78/78 (desk_flow skipped), attach tests 6/6, bundle tests 5/5,
 tray check clean, TS build green. All inventoried surfaces have
-native Rune+Rust paths with live proof; residuals are Ink
-setup/SSH fallbacks and credential-gated OpenAI registration.
+native Rune+Rust paths with live proof; residuals at that point
+were Ink setup/SSH fallbacks and credential-gated OpenAI
+registration. Superseded in part by slices 171/174/176-177:
+setup wizard, skill replay, and SSH workspace launches now
+have native Rune+Rust paths; TS remains only as fallback/
+opt-out (plus the wizard OAuth browser flow).
 
 Slice 166 (daemon skill metrics) evidence: pinned executions
 persist TS-identical skill-stats.json (versioned counters,
@@ -1079,5 +1089,5 @@ release 3m18s core 21.99 MB, manifest regenerated, bundle tests
 Slice 178 (build speed) evidence: release profile now
 lto=false + codegen-units=16 (core + attach); clean
 core release 600s -> 308s, touch rebuild 165s, binaries
-under 25 MB gate (core 21.96 MB); manifest regenerated,
+under 50 MB gate (core 21.96 MB); manifest regenerated,
 bundle 5/5, staging installed, lib tests 79/79.
