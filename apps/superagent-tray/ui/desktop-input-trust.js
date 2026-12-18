@@ -191,7 +191,8 @@ if (typeof document !== "undefined" && document.head?.appendChild) {
       }
     });
     window.__superagentLoadTrustPolicy = loadPolicy;
-    void loadPolicy();
+    if (window.__trayOnPageReady) window.__trayOnPageReady(["security", "settings"], loadPolicy);
+    else void loadPolicy();
   }
   install();
 })();

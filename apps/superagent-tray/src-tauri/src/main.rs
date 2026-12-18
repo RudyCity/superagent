@@ -235,17 +235,41 @@ fn record_operational_incident(
     app: &tauri::AppHandle, source: &str, severity: &str,
     id: &str, title: &str, body: &str,
 ) -> Result<bool, String> {
+    let drafts = [tray_notification_center::IncidentDraft {
+        source: source.into(), severity: severity.into(), id: id.into(),
+        title: title.into(), body: body.into(),
+    }];
+    Ok(record_operational_incidents(app, &drafts)? > 0)
+}
+
+/// Persists a batch of incidents with one durable ledger write, then emits and
+/// raises OS alerts only for the incidents this tick actually created.
+fn record_operational_incidents(
+    app: &tauri::AppHandle, drafts: &[tray_notification_center::IncidentDraft],
+) -> Result<usize, String> {
+    if drafts.is_empty() {
+        return Ok(0);
+    }
     let dir = config_dir()?;
-    let created = tray_notification_center::publish(&dir, source, severity, id, title, body)?;
-    if created {
-        let _ = app.emit("tray-notifications-changed", ());
-        if tray_notification_center::should_notify_os(&dir, source, severity)? &&
+    let created = tray_notification_center::publish_many(&dir, drafts)?;
+    let mut created_count = 0;
+    let mut emitted = false;
+    for (draft, was_created) in drafts.iter().zip(created) {
+        if !was_created {
+            continue;
+        }
+        created_count += 1;
+        if !emitted {
+            let _ = app.emit("tray-notifications-changed", ());
+            emitted = true;
+        }
+        if tray_notification_center::should_notify_os(&dir, &draft.source, &draft.severity)? &&
             os_alert_budget_available() {
-            let ticket = tray_os_action::issue(&dir, id).ok();
+            let ticket = tray_os_action::issue(&dir, &draft.id).ok();
             // Keep non-security OS banners privacy-safe, but route every
             // incident through the same native dispatcher and fallback path.
-            let (os_title, os_body) = if source == "security" {
-                (title, body)
+            let (os_title, os_body) = if draft.source == "security" {
+                (draft.title.as_str(), draft.body.as_str())
             } else {
                 ("SuperAgent needs attention",
                     "A system event requires review. Open the Tray Notification Center.")
@@ -261,7 +285,7 @@ fn record_operational_incident(
             }
         }
     }
-    Ok(created)
+    Ok(created_count)
 }
 
 /// A paired-device observation may label an incident with only an ID supplied
@@ -3060,11 +3084,15 @@ async fn get_core_version() -> Result<Value, String> {
 }
 
 #[tauri::command]
-fn get_connection_logs(
+async fn get_connection_logs(
     query: connection_logs::ConnectionLogsQuery,
 ) -> Result<connection_logs::ConnectionLogsResponse, String> {
     let dir = config_dir()?;
-    Ok(connection_logs::query_connection_logs(&dir, query))
+    // Parsing and filtering the tails is disk/CPU work; keep it off the Tauri
+    // event loop so an open Logs page never freezes window controls.
+    tauri::async_runtime::spawn_blocking(move || Ok(connection_logs::query_connection_logs(&dir, query)))
+        .await
+        .map_err(|_| "Connection log query failed".to_string())?
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -3382,14 +3410,11 @@ async fn core_request(method: Method, path: &str, body: Option<Value>) -> Result
     } else {
         Duration::from_secs(4)
     };
-    let client = reqwest::Client::builder()
+    let client = core_http_client()?;
+    let mut request = client
+        .request(method, url)
         .timeout(request_timeout)
-        // Never route the local Core bearer credential through system proxies.
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| "HTTP client could not initialize".to_string())?;
-    let mut request = client.request(method, url).bearer_auth(info.auth_token);
+        .bearer_auth(info.auth_token);
     if let Some(payload) = body {
         request = request.json(&payload);
     }
@@ -3426,6 +3451,24 @@ async fn core_request(method: Method, path: &str, body: Option<Value>) -> Result
         ));
     }
     Ok(value)
+}
+
+/// Shared loopback HTTP client. Every Core request used to build a fresh
+/// client (connection pool, TLS config) which is pure overhead for the
+/// per-tick notification and health projections. Timeouts stay per request.
+fn core_http_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                // Never route the local Core bearer credential through system proxies.
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .ok()
+        })
+        .as_ref()
+        .ok_or_else(|| "HTTP client could not initialize".to_string())
 }
 
 fn limited_body(action: &str, payload: Option<Value>) -> Result<Value, String> {
@@ -4095,6 +4138,9 @@ async fn poll_reminders(
     if let Some(entries) = runs.get("runs").and_then(Value::as_array) {
         let now = SystemTime::now().duration_since(UNIX_EPOCH)
             .map_or(0, |t| t.as_millis() as u64);
+        // Collect the whole failure projection first: one durable ledger write
+        // per tick instead of one per failed run.
+        let mut failed_run_incidents = Vec::new();
         for run in entries.iter().take(100) {
             let Some(id) = run.get("runId").and_then(Value::as_str) else { continue };
             let completed = run.get("completedAt").and_then(Value::as_u64).unwrap_or(0);
@@ -4113,11 +4159,15 @@ async fn poll_reminders(
                 ("warning", "Scheduled notification delivery failed",
                     "A scheduled run could not deliver its notification. Review Execution History.")
             };
-            record_operational_incident(
-                app, "jobs", severity, &format!("daemon-run:{id}:{title}"),
-                title, body,
-            )?;
+            failed_run_incidents.push(tray_notification_center::IncidentDraft {
+                source: "jobs".into(),
+                severity: severity.into(),
+                id: format!("daemon-run:{id}:{title}"),
+                title: title.into(),
+                body: body.into(),
+            });
         }
+        record_operational_incidents(app, &failed_run_incidents)?;
     }
     let reminder_jobs: HashMap<String, (String, String)> = jobs["jobs"]
         .as_array()
@@ -4618,7 +4668,11 @@ fn main() {
         .manage(muse_file_transfer::MuseFileSelection::default())
         .setup(|app| {
             tray_lifecycle::install(app.handle().clone(), &config_dir()?)?;
-            notifications::ensure_windows_aumid_registered(app.handle());
+            // AUMID registration shells out to reg.exe several times. It is
+            // only needed before the first toast, so it must not block the
+            // first window paint on every launch.
+            let aumid_app = app.handle().clone();
+            std::thread::spawn(move || notifications::ensure_windows_aumid_registered(&aumid_app));
             // OS toast click is a native event, not a caller-supplied URL or
             // HTML title. An ID maps to one published, unexpired incident.
             // An Action Center click outside the OS provider's delivery window
@@ -4860,6 +4914,7 @@ fn main() {
                 let mut lan_previous = HashMap::<String, bool>::new();
                 let mut daemon_autostart_attempted = false;
                 loop {
+                    let tick_started = Instant::now();
                     // Auto-start scheduler when stopped so scheduled reminders fire automatically.
                     if !daemon_autostart_attempted {
                         if let Ok(status) = core_request(Method::GET, "/api/daemon/status", None).await {
@@ -4917,8 +4972,11 @@ fn main() {
                             }
                         }
                     }
-                    tokio::time::sleep(Duration::from_secs(preferences.notification_poll_seconds))
-                        .await;
+                    // Sleep for the remainder of the interval, measured from the
+                    // tick start. Sleeping the full interval after a slow tick
+                    // turns a 15s projection into a nearly continuous duty cycle.
+                    let interval = Duration::from_secs(preferences.notification_poll_seconds.max(5));
+                    tokio::time::sleep(interval.saturating_sub(tick_started.elapsed())).await;
                 }
             });
             Ok(())

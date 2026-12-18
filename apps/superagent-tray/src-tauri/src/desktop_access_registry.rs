@@ -5,7 +5,7 @@
 //! This does not override OS/UAC, native input safety, or short-lived sessions.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, fs::{self, File, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}};
+use std::{collections::HashSet, fs::{self, File, OpenOptions}, io::{Read, Seek, SeekFrom, Write}, path::{Path, PathBuf}};
 use sysinfo::{Pid, System};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use reqwest::Method;
@@ -909,16 +909,42 @@ pub(crate) fn record_audit_entry(dir: &Path, entry: &AccessAuditEntry) -> Result
 }
 
 #[tauri::command]
-pub(crate) fn get_permanent_access_audit_log(
+pub(crate) async fn get_permanent_access_audit_log(
     window: tauri::WebviewWindow, limit: Option<usize>,
 ) -> Result<Vec<AccessAuditEntry>, String> {
     focused(&window, false)?;
     let dir = super::config_dir()?;
+    // The audit ledger is append-only and read on every manager refresh; keep
+    // the read off the Tauri event loop and never load more than the newest
+    // window that can satisfy the requested entry count.
+    tauri::async_runtime::spawn_blocking(move || read_recent_audit_entries(&dir, limit))
+        .await
+        .map_err(|_| "Audit log read failed".to_string())?
+}
+
+/// Newest-first audit entries. Only the trailing window is parsed, so a large
+/// ledger cannot stall the caller that displays at most 200 entries.
+fn read_recent_audit_entries(
+    dir: &Path, limit: Option<usize>,
+) -> Result<Vec<AccessAuditEntry>, String> {
     let file_path = dir.join("desktop-access-audit.jsonl");
-    if !file_path.exists() {
+    let Ok(mut file) = File::open(&file_path) else {
         return Ok(Vec::new());
+    };
+    const TAIL_WINDOW_BYTES: u64 = 512 * 1024;
+    let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+    let seek_from = len.saturating_sub(TAIL_WINDOW_BYTES);
+    if seek_from > 0 {
+        file.seek(SeekFrom::Start(seek_from)).map_err(|e| e.to_string())?;
     }
-    let content = fs::read_to_string(file_path).map_err(|e| e.to_string())?;
+    let mut content = String::new();
+    file.read_to_string(&mut content).map_err(|e| e.to_string())?;
+    if seek_from > 0 {
+        // The seek can land inside a line; that fragment is not a valid entry.
+        if let Some(newline) = content.find('\n') {
+            content.drain(..=newline);
+        }
+    }
     let max = limit.unwrap_or(50).min(200);
     let mut entries = Vec::new();
     for line in content.lines().rev() {

@@ -3397,10 +3397,20 @@
       const pendingNotificationTab = window.__superagentPendingAccessNotificationTab;
       if (typeof pendingNotificationId === "string")
         void window.__superagentAccessManagerFocusRequest(pendingNotificationId, pendingNotificationTab);
-      void refreshAuditLog();
-      showInitialSetupReminder();
-      await refreshWindows();
-      void refreshInstalledApps();
+      const hydrateNativePanels = () => {
+        void refreshAuditLog();
+        showInitialSetupReminder();
+        void refreshWindows().catch(() => {});
+        void refreshInstalledApps();
+      };
+      // Native window enumeration and installed-app discovery are the most
+      // expensive reads in the Tray. They are only needed once the Security
+      // page is opened, never during the startup paint.
+      if (window.__trayOnPageReady) {
+        window.__trayOnPageReady(["security", "settings"], hydrateNativePanels);
+      } else {
+        hydrateNativePanels();
+      }
       window.addEventListener("hashchange", () => {
         if (location.hash === "#security" || location.hash.startsWith("#security:") ||
             location.hash === "#settings" || location.hash.startsWith("#settings:")) {

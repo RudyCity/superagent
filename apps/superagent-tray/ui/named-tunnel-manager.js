@@ -331,7 +331,9 @@
     window.addEventListener?.("named-tunnel-settings-changed", () => void refresh());
     window.addEventListener?.("named-tunnel-settings-refresh", () => void refresh());
     window.__TAURI__?.event?.listen?.("desktop-open-settings", () => void refresh());
-    void refresh(); // native READ-ONLY commands only
+    // Native read-only inventory is only needed when its page is opened.
+    if (window.__trayOnPageReady) window.__trayOnPageReady(["settings", "runtime"], () => void refresh());
+    else void refresh();
   }
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", install, {once:true});

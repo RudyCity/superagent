@@ -526,6 +526,7 @@ function navigateToPage(pageId) {
     view.hidden = !isCurrent;
     view.classList.toggle("active", isCurrent);
   });
+  window.dispatchEvent?.(new CustomEvent("tray-page-change", { detail: { page: target } }));
 
   const topEyebrow = $("top-eyebrow");
   const topTitle = $("top-title");

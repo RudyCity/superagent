@@ -10,10 +10,18 @@ use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    sync::{Mutex, OnceLock},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 const MAX_TAIL_BYTES: u64 = 1024 * 1024; // Read at most 1MB tail per log source for speed
+
+/// The Overview bundle and the Connection Logs live tail can request the same
+/// parsed tails within one poll window. Re-parsing several megabytes of JSON
+/// for an unchanged file is pure latency, so the collected entry set is reused
+/// briefly. Log files are append-only; the TTL only delays new lines, never
+/// rewrites them.
+const COLLECT_CACHE_TTL: std::time::Duration = std::time::Duration::from_millis(1500);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -620,11 +628,33 @@ pub fn collect_all_logs(config_dir: &Path) -> Vec<ConnectionLogEntry> {
     entries
 }
 
+type CollectCache = Mutex<Option<(Instant, PathBuf, Vec<ConnectionLogEntry>)>>;
+
+fn collect_cache() -> &'static CollectCache {
+    static CACHE: OnceLock<CollectCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+/// Returns the parsed connection log entries, reusing the previous parse when
+/// the same config directory was collected within `COLLECT_CACHE_TTL`.
+pub fn collect_all_logs_cached(config_dir: &Path) -> Vec<ConnectionLogEntry> {
+    let cache = collect_cache();
+    let mut guard = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((collected_at, cached_dir, entries)) = guard.as_ref() {
+        if cached_dir == config_dir && collected_at.elapsed() < COLLECT_CACHE_TTL {
+            return entries.clone();
+        }
+    }
+    let entries = collect_all_logs(config_dir);
+    *guard = Some((Instant::now(), config_dir.to_path_buf(), entries.clone()));
+    entries
+}
+
 pub fn query_connection_logs(
     config_dir: &Path,
     query: ConnectionLogsQuery,
 ) -> ConnectionLogsResponse {
-    let mut all = collect_all_logs(config_dir);
+    let mut all = collect_all_logs_cached(config_dir);
     let now = now_ms();
 
     // Calculate source, direction, and status statistics across ALL entries before filtering
@@ -845,4 +875,3 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }
-

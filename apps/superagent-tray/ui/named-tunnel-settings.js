@@ -133,7 +133,8 @@
     el("named-tunnel-check")?.addEventListener("click", () => { void load(); });
     window.__TAURI__?.event?.listen?.("desktop-open-settings", () => { void load(); });
     window.addEventListener?.("named-tunnel-settings-refresh", () => { void load(); });
-    void load();
+    if (window.__trayOnPageReady) window.__trayOnPageReady("settings", () => void load());
+    else void load();
   }
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", install, { once:true });

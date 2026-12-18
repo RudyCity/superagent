@@ -190,7 +190,7 @@ impl NotificationPreferences {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Ledger {
     version: u8,
@@ -213,14 +213,47 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis() as u64)
 }
 fn file(dir: &Path) -> std::path::PathBuf { dir.join("tray-notifications.json") }
+
+/// Parsed ledger, reused while the on-disk store is unchanged. A single
+/// projection tick calls `resolve`/`should_notify_os` several times and each
+/// call used to re-read and re-validate the whole JSON store under the global
+/// lock. The cache is keyed by file length + modification time, so any write
+/// (this process or another) invalidates it.
+struct CachedLedger {
+    path: std::path::PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+    ledger: Ledger,
+}
+
+fn ledger_cache() -> &'static Mutex<Option<CachedLedger>> {
+    static CACHE: Mutex<Option<CachedLedger>> = Mutex::new(None);
+    &CACHE
+}
+
 fn read(dir: &Path) -> Result<Ledger, String> {
     let path = file(dir);
-    match fs::symlink_metadata(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Ledger::default()),
+    let meta = match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            *ledger_cache()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+            return Ok(Ledger::default());
+        }
         Err(_) => return Err("Notification store unavailable".into()),
         Ok(meta) if !meta.file_type().is_file() || meta.len() > MAX_BYTES =>
             return Err("Notification store is not a bounded regular file".into()),
-        _ => {}
+        Ok(meta) => meta,
+    };
+    let (len, modified) = (meta.len(), meta.modified().ok());
+    if let Some(cached) = ledger_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+    {
+        if cached.path == path && cached.len == len && cached.modified == modified {
+            return Ok(cached.ledger.clone());
+        }
     }
     let bytes = fs::read(path).map_err(|_| "Cannot read notification store")?;
     let ledger: Ledger = serde_json::from_slice(&bytes).map_err(|_| "Notification store is invalid")?;
@@ -240,6 +273,10 @@ fn read(dir: &Path) -> Result<Ledger, String> {
         return Err("Notification store failed validation".into());
     }
     ledger.preferences.validate()?;
+    *ledger_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+        Some(CachedLedger { path: file(dir), len, modified, ledger: ledger.clone() });
     Ok(ledger)
 }
 fn evict_oldest_low_priority(ledger: &mut Ledger) {
@@ -307,6 +344,21 @@ fn write(dir: &Path, ledger: &mut Ledger) -> Result<(), String> {
         let _ = fs::remove_file(&temp);
         return Err("Cannot replace notification store".into());
     }
+    // Keep the in-memory copy authoritative for the file just written so the
+    // next projection read does not reparse it.
+    if let Ok(meta) = fs::symlink_metadata(&dest) {
+        if meta.file_type().is_file() {
+            *ledger_cache()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                Some(CachedLedger {
+                    path: dest,
+                    len: meta.len(),
+                    modified: meta.modified().ok(),
+                    ledger: ledger.clone(),
+                });
+        }
+    }
     Ok(())
 }
 fn snapshot(ledger: &Ledger) -> Value {
@@ -342,50 +394,84 @@ fn snapshot(ledger: &Ledger) -> Value {
         }
     })
 }
+pub struct IncidentDraft {
+    pub source: String,
+    pub severity: String,
+    pub id: String,
+    pub title: String,
+    pub body: String,
+}
+
 /// Native producers supply fixed public copy and an incident identity.
 /// A repeated active incident is deduplicated; a resolved incident can reopen.
 pub fn publish(
     dir: &Path, source: &str, severity: &str, id: &str, title: &str, body: &str,
 ) -> Result<bool, String> {
-    if !SOURCES.contains(&source) ||
-        !["info", "warning", "critical"].contains(&severity) ||
-        id.is_empty() || id.len() > 180 || id.chars().any(char::is_control) {
-        return Err("Unsupported notification event".into());
+    let drafts = [IncidentDraft {
+        source: source.into(), severity: severity.into(), id: id.into(),
+        title: title.into(), body: body.into(),
+    }];
+    Ok(publish_many(dir, &drafts)?.into_iter().next().unwrap_or(false))
+}
+
+/// Persists a whole projection tick in one durable write. A burst of failures
+/// used to cost one read + one rewrite + fsync per run (up to 100 per tick);
+/// batching keeps a single atomic replacement and preserves dedupe order.
+pub fn publish_many(dir: &Path, drafts: &[IncidentDraft]) -> Result<Vec<bool>, String> {
+    for draft in drafts {
+        if !SOURCES.contains(&draft.source.as_str()) ||
+            !["info", "warning", "critical"].contains(&draft.severity.as_str()) ||
+            draft.id.is_empty() || draft.id.len() > 180 ||
+            draft.id.chars().any(char::is_control) {
+            return Err("Unsupported notification event".into());
+        }
     }
+    if drafts.is_empty() { return Ok(Vec::new()); }
     let _guard = LEDGER_LOCK.lock().map_err(|_| "Notification store locked")?;
     let mut ledger = read(dir)?;
     let now = now_ms();
-    if let Some(item) = ledger.items.iter_mut().find(|i| i.id == id) {
-        if item.resolved_at.is_none() { return Ok(false); }
-        item.resolved_at = None;
-        item.acknowledged_at = None;
-        item.action_started_at = None;
-        item.expired_at = None;
-        item.snoozed_until = None;
-        item.read_at = None;
-        item.archived_at = None;
-        item.last_seen_at = Some(now);
-        advance_navigation_revision(item);
-        item.occurrences = item.occurrences.saturating_add(1);
-        audit(&mut ledger, "reopened", id, source);
-        write(dir, &mut ledger)?;
-        return Ok(true);
-    }
     let trim = |value: &str, limit: usize| -> String {
         value.chars().filter(|c| !c.is_control()).take(limit).collect()
     };
-    ledger.items.insert(0, Entry {
-        id: id.into(), source: source.into(), severity: severity.into(),
-        title: trim(title, 80), body: trim(body, 160), created_at: now,
-        read_at: None, archived_at: None, acknowledged_at: None,
-        resolved_at: None, occurrences: 1, last_seen_at: None,
-        navigation_revision: Some(uuid::Uuid::new_v4().to_string()),
-        snoozed_until: None, action_started_at: None, expired_at: None,
-        device_id: Some("local".into()),
-    });
-    audit(&mut ledger, "created", id, source);
-    write(dir, &mut ledger)?;
-    Ok(true)
+    let mut created = Vec::with_capacity(drafts.len());
+    let mut changed = false;
+    for draft in drafts {
+        if let Some(item) = ledger.items.iter_mut().find(|i| i.id == draft.id) {
+            if item.resolved_at.is_none() {
+                created.push(false);
+                continue;
+            }
+            item.resolved_at = None;
+            item.acknowledged_at = None;
+            item.action_started_at = None;
+            item.expired_at = None;
+            item.snoozed_until = None;
+            item.read_at = None;
+            item.archived_at = None;
+            item.last_seen_at = Some(now);
+            advance_navigation_revision(item);
+            item.occurrences = item.occurrences.saturating_add(1);
+            audit(&mut ledger, "reopened", &draft.id, &draft.source);
+            created.push(true);
+            changed = true;
+            continue;
+        }
+        ledger.items.insert(0, Entry {
+            id: draft.id.clone(), source: draft.source.clone(), severity: draft.severity.clone(),
+            title: trim(&draft.title, 80), body: trim(&draft.body, 160), created_at: now,
+            read_at: None, archived_at: None, acknowledged_at: None,
+            resolved_at: None, occurrences: 1, last_seen_at: None,
+            navigation_revision: Some(uuid::Uuid::new_v4().to_string()),
+            snoozed_until: None, action_started_at: None, expired_at: None,
+            device_id: Some("local".into()),
+        });
+        audit(&mut ledger, "created", &draft.id, &draft.source);
+        created.push(true);
+        changed = true;
+    }
+    // An unchanged projection must not rewrite (and fsync) the store.
+    if changed { write(dir, &mut ledger)?; }
+    Ok(created)
 }
 pub fn resolve(dir: &Path, id: &str) -> Result<bool, String> {
     let _guard = LEDGER_LOCK.lock().map_err(|_| "Notification store locked")?;
@@ -815,6 +901,46 @@ mod tests {
         save_preferences(&dir, prefs).unwrap();
         fs::write(file(&dir), b"invalid json").unwrap();
         assert!(perform(&dir, "list", None).is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cached_ledger_never_hides_an_external_rewrite() {
+        let dir = isolated();
+        publish(&dir, "core", "warning", "cache1", "First", "Review").unwrap();
+        assert_eq!(perform(&dir, "list", None).unwrap()["unreadCount"], 1);
+        // Another writer (or a recovery step) replaces the store between
+        // projections; the in-memory copy must not outlive that change.
+        fs::write(file(&dir), serde_json::to_vec(&Ledger::default()).unwrap()).unwrap();
+        assert_eq!(perform(&dir, "list", None).unwrap()["unreadCount"], 0);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn batches_incident_writes_and_skips_unchanged_rewrites() {
+        let dir = isolated();
+        let drafts: Vec<IncidentDraft> = (0..5)
+            .map(|index| IncidentDraft {
+                source: "jobs".into(),
+                severity: "critical".into(),
+                id: format!("daemon-run:{index}"),
+                title: "Scheduled run needs attention".into(),
+                body: "Review Execution History.".into(),
+            })
+            .collect();
+        assert_eq!(publish_many(&dir, &drafts).unwrap(), vec![true; 5]);
+        assert_eq!(perform(&dir, "list", None).unwrap()["unreadCount"], 5);
+
+        // A projection that rediscovers the same incidents must not rewrite
+        // (and fsync) the store again.
+        let store = file(&dir);
+        let unchanged = fs::metadata(&store).unwrap().modified().unwrap();
+        assert_eq!(publish_many(&dir, &drafts).unwrap(), vec![false; 5]);
+        assert_eq!(fs::metadata(&store).unwrap().modified().unwrap(), unchanged);
+
+        // A resolved incident reopens through the same batch path.
+        resolve(&dir, "daemon-run:0").unwrap();
+        assert_eq!(publish_many(&dir, &drafts[..2]).unwrap(), vec![true, false]);
         let _ = fs::remove_dir_all(dir);
     }
 }

@@ -462,10 +462,41 @@ pub async fn scan(dir: &Path) -> Vec<RemoteService> {
     let mut results = Vec::new();
     let mut dedup = HashSet::<(&str, Option<u16>, Option<u32>)>::new();
     // Only a few MCP HTTP pings may be needed; bounded by 100 persisted files.
-    for candidate in candidates {
-        let evaluated = evaluate(candidate, &system, now, dir).await;
-        if dedup.insert((evaluated.kind, evaluated.port, evaluated.pid)) {
-            results.push(evaluated);
+    // Each probe may wait for its own HTTP timeout, so evaluating candidates
+    // strictly one after another let a single stale owner stall the whole
+    // inventory. Probe small concurrent groups instead; order is preserved.
+    let mut pending = candidates.into_iter();
+    loop {
+        let mut group = pending.by_ref().take(4);
+        let Some(first) = group.next() else { break };
+        let second = group.next();
+        let third = group.next();
+        let fourth = group.next();
+        let (a, b, c, d) = tokio::join!(
+            async { evaluate(first, &system, now, dir).await },
+            async {
+                match second {
+                    Some(candidate) => Some(evaluate(candidate, &system, now, dir).await),
+                    None => None,
+                }
+            },
+            async {
+                match third {
+                    Some(candidate) => Some(evaluate(candidate, &system, now, dir).await),
+                    None => None,
+                }
+            },
+            async {
+                match fourth {
+                    Some(candidate) => Some(evaluate(candidate, &system, now, dir).await),
+                    None => None,
+                }
+            },
+        );
+        for evaluated in [Some(a), b, c, d].into_iter().flatten() {
+            if dedup.insert((evaluated.kind, evaluated.port, evaluated.pid)) {
+                results.push(evaluated);
+            }
         }
     }
     // Observe foreign/manual/Windows-service connectors without adopting them.

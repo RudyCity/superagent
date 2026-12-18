@@ -1722,7 +1722,10 @@ function runtimeInstall() {
   window.addEventListener("tray-settings-changed", (event) => {
     runtimeConfigureRefreshInterval(event.detail?.runtimeScanSeconds);
   });
-  void runtimeRefresh();
+  // The Runtime page is not the startup page; scanning every registered owner
+  // at boot only competes with the first paint.
+  if (window.__trayOnPageReady) window.__trayOnPageReady("runtime", () => void runtimeRefresh());
+  else void runtimeRefresh();
   runtimeConfigureRefreshInterval(20);
 }
 

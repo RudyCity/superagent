@@ -63,11 +63,15 @@
 
   const executeCloseTray = async () => {
     if (isBusy) return;
+    // The native hide is what the user is waiting for. Start it immediately and
+    // get the dialog out of the way instead of repainting progress UI first.
+    if (dialog) dialog.hidden = true;
     setBusy(true, "Closing SuperAgent Tray...");
     try {
       await invoke("tray_window_action", { action: "close" });
     } catch (err) {
       console.error("[close-modal] Close tray action failed:", err);
+      if (dialog) dialog.hidden = false;
       // Fallback: try hide or window close
       try {
         await invoke("tray_window_action", { action: "hide" });
@@ -75,7 +79,6 @@
         window.close();
       }
     } finally {
-      if (dialog) dialog.hidden = true;
       setBusy(false);
     }
   };
