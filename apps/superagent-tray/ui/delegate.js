@@ -41,15 +41,15 @@
   function explainListenerFailure(error) {
     const message = String(error?.message || error || "Unknown Core error");
     if (/EADDRINUSE|address already in use|DELEGATE_BRIDGE_BIND_FAILED|port 17341 in use/i.test(message)) {
-      return "Port 17341 sedang dimiliki proses lain atau worker Core lama. Listener belum dimulai pada Core aktif. Lakukan handover terverifikasi, bukan kill proses, lalu coba lagi.";
+      return "Port 17341 is held by another process or an old Core worker. The listener was not started on the active Core. Perform a verified handover instead of killing the process, then try again.";
     }
     if (/DELEGATE_RECOVERY_NO_UNIQUE_VERIFIED_OWNER|DELEGATE_RECOVERY_ACTIVE_WORKER_UNVERIFIED/.test(message)) {
-      return "Port 17341 dimiliki proses yang tidak bisa diverifikasi sebagai worker Core sebelumnya. Untuk keamanan, SuperAgent tidak menutup proses itu.";
+      return "Port 17341 is held by a process that cannot be verified as the previous Core worker. For safety, SuperAgent will not close that process.";
     }
     if (/DELEGATE_BRIDGE_BUSY|DELEGATE_RECOVERY_OWNER_INFLIGHT_UNVERIFIED/.test(message)) {
-      return "Delegate masih menangani permintaan. Selesaikan permintaan aktif sebelum memindahkan listener.";
+      return "The Delegate is still handling requests. Finish active requests before moving the listener.";
     }
-    return "Gagal mengubah listener: " + message.slice(0, 280);
+    return "Failed to change the listener: " + message.slice(0, 280);
   }
 
   const escapeHtml = (str) =>
@@ -145,7 +145,7 @@
       try {
         const data = await invokeDelegate("status");
         if (!data || data.success === false || typeof data.running !== "boolean") {
-          throw new Error("Core tidak memberikan status listener yang valid.");
+          throw new Error("Core did not return a valid listener status.");
         }
         delegateState.unreachable = false;
         delegateState.running = data.running;
@@ -171,7 +171,7 @@
         delegateState.pairingExpiresAt = null;
         delegateState.pairingTtlMs = null;
         renderDelegateUI();
-        showListenerFeedback("Status listener tidak dapat dibaca dari Core. " +
+        showListenerFeedback("Listener status could not be read from Core. " +
           String(err?.message || err).slice(0, 180), true);
         return null;
       } finally {
@@ -261,9 +261,9 @@
     const renewBtn = $("delegate-pair-renew");
     if (renewBtn) renewBtn.disabled = !delegateState.running || delegateState.unreachable;
     if (!delegateState.unreachable && delegateState.portOwnerUnknown) {
-      showListenerFeedback("Port 17341 sedang dipakai proses lain atau worker Core lama. Start Listener hanya akan mencoba pemulihan dari worker yang terverifikasi.", true);
+      showListenerFeedback("Port 17341 is in use by another process or an old Core worker. Start Listener will only attempt recovery from a verified worker.", true);
     } else if (!delegateState.unreachable && delegateState.desiredEnabled && !delegateState.running) {
-      showListenerFeedback("Listener seharusnya aktif tetapi sedang mati. Klik Start Listener untuk pemulihan aman.", true);
+      showListenerFeedback("The listener should be active but is stopped. Click Start Listener for safe recovery.", true);
     }
 
     // 2. Summary stats
@@ -339,7 +339,7 @@
       const action = delegateState.running ? "stop" : "start";
       const shouldRun = action === "start";
       if (delegateState.unreachable) {
-        showListenerFeedback("Core tidak terjangkau. Periksa koneksi Core lalu tekan Refresh terlebih dahulu.", true);
+        showListenerFeedback("Core is unreachable. Check the Core connection, then click Refresh first.", true);
         notifyDelegate("error", "Core unavailable. Refresh before changing Delegate listener.");
         return;
       }
@@ -349,19 +349,19 @@
       });
       if (window.TrayFeedback && !ticket) return;
       btn.disabled = true;
-      showListenerFeedback(shouldRun ? "Mengaktifkan listener..." : "Menghentikan listener...");
+      showListenerFeedback(shouldRun ? "Starting listener..." : "Stopping listener...");
       try {
         const result = await invokeDelegate(action);
         if (result?.success === false || result?.running !== shouldRun) {
-          throw new Error(result?.error || "Core tidak mengonfirmasi perubahan listener.");
+          throw new Error(result?.error || "Core did not confirm the listener change.");
         }
         await fetchDelegateStatus({ force: true });
         if (delegateState.running !== shouldRun || delegateState.unreachable) {
-          throw new Error("Hasil perubahan listener tidak cocok dengan status Core.");
+          throw new Error("Listener change result did not match Core status.");
         }
         showListenerFeedback(shouldRun
-          ? "Listener aktif pada port 17341. Jika Chrome belum CONNECTED, buka popup Delegate dan klik Reconnect."
-          : "Listener dihentikan. Proses Core, MCP, dan tunnel tetap berjalan.");
+          ? "Listener active on port 17341. If Chrome is not CONNECTED yet, open the Delegate popup and click Reconnect."
+          : "Listener stopped. Core, MCP, and tunnel processes keep running.");
         notifyDelegate("success", shouldRun
           ? "Chrome Delegate listener started and verified."
           : "Chrome Delegate listener stopped and verified.");
@@ -381,7 +381,7 @@
     $("delegate-pair-renew")?.addEventListener("click", async () => {
       const btn = $("delegate-pair-renew");
       if (!delegateState.running || delegateState.unreachable) {
-        showListenerFeedback("Start Listener dahulu sebelum membuat kode pairing.", true);
+        showListenerFeedback("Start the listener before creating a pairing code.", true);
         return;
       }
       const ticket = window.TrayFeedback?.begin({

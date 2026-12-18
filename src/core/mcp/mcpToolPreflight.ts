@@ -169,7 +169,7 @@ export async function runToolPreflight(req: PreflightRequest): Promise<ToolPrefl
           pass: false,
           code: "project_grant_missing",
           message: `Caller lacks capability '${capability.projectCapability}'.`,
-          remediation: `Grant '${capability.projectCapability}' capability in Akses Proyek panel.`,
+          remediation: `Grant '${capability.projectCapability}' capability in the Project Access panel.`,
         };
       }
     } else if (!req.projectId) {
@@ -195,7 +195,7 @@ export async function runToolPreflight(req: PreflightRequest): Promise<ToolPrefl
             pass: false,
             code: "project_grant_missing",
             message: `Identity '${req.identityHandle}' lacks capability '${capability.projectCapability}' for project '${project.name}'.`,
-            remediation: `Grant '${capability.projectCapability}' capability in Akses Proyek panel.`,
+            remediation: `Grant '${capability.projectCapability}' capability in the Project Access panel.`,
           };
         } else {
           checks.project_grants = { pass: true };

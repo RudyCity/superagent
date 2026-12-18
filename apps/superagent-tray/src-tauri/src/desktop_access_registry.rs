@@ -1281,7 +1281,7 @@ pub(crate) fn submit_active_rule_request(
             recursive,
             operations,
             reason: if clean_reason.is_empty() {
-                "Permintaan aturan aktif baru untuk host.".into()
+                "New active rule request for host.".into()
             } else {
                 clean_reason.to_string()
             },
@@ -1293,7 +1293,7 @@ pub(crate) fn submit_active_rule_request(
 
     let incident_id = format!("mcp-pending:requests:rule:{}", created.id);
     let body = format!(
-        "{} meminta aturan {} ({}) untuk {}. Tinjau di Pusat Permintaan.",
+        "{} requested {} rule ({}) for {}. Review in Request Center.",
         created.source_name,
         created.kind,
         created.operations.join(", "),
@@ -1304,7 +1304,7 @@ pub(crate) fn submit_active_rule_request(
         "security",
         "critical",
         &incident_id,
-        "Permintaan Aturan Aktif",
+        "Active Rule Requests",
         &body,
     );
     let _ = tauri::Emitter::emit(&app, "access-manager://requests-updated", ());
@@ -1792,7 +1792,7 @@ mod tests {
                 target_path: r"D:\Project\Sample".into(),
                 recursive: true,
                 operations: vec!["read".into(), "write".into()],
-                reason: "Butuh baca dan tulis workspace".into(),
+                reason: "Needs read and write workspace access".into(),
                 created_at: 1700000000000,
                 status: "pending".into(),
                 decided_at: None,

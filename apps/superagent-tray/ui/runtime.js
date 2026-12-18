@@ -356,24 +356,24 @@ function runtimeMcpSecurityControlMarkup() {
     '<div class="runtime-mcp-access-head"><div>',
     '<span class="runtime-mcp-eyebrow">INDEPENDENT MCP SECURITY</span>',
     '<h4 id="runtime-mcp-access-title">MCP Access &amp; Approval</h4>',
-    '<p>Koneksi MCP memakai OAuth dan izin terpisah. YOLO Chat Agent tidak berpengaruh.</p>',
-    '</div><span class="runtime-mcp-separation">Terpisah dari YOLO</span></div>',
+    '<p>MCP Connections use OAuth and separate permissions. YOLO Chat Agent has no effect.</p>',
+    '</div><span class="runtime-mcp-separation">Separate from YOLO</span></div>',
     '<div class="runtime-mcp-access-grid">',
     '<article class="runtime-mcp-access-card">',
-    '<div class="runtime-mcp-access-card-title"><strong>Koneksi MCP</strong></div>',
-    '<p>Autentikasi OAuth dan sesi MCP; tidak memberikan izin operasi tools.</p>',
-    '<div class="runtime-mcp-count-row"><span class="runtime-mcp-count" id="runtime-mcp-connection-pending">—</span><span>sesi terhubung</span></div>',
-    '<small id="runtime-mcp-identity-summary">Identitas: belum diperiksa</small>',
-    '<button type="button" class="button ghost runtime-mcp-security-link" data-runtime-security-tab="connections">Kelola Koneksi MCP</button>',
+    '<div class="runtime-mcp-access-card-title"><strong>MCP Connections</strong></div>',
+    '<p>OAuth authentication and MCP sessions; does not grant permission to operate tools.</p>',
+    '<div class="runtime-mcp-count-row"><span class="runtime-mcp-count" id="runtime-mcp-connection-pending">—</span><span>connected sessions</span></div>',
+    '<small id="runtime-mcp-identity-summary">Identity: not checked</small>',
+    '<button type="button" class="button ghost runtime-mcp-security-link" data-runtime-security-tab="connections">Manage MCP Connections</button>',
     '</article>',
     '<article class="runtime-mcp-access-card">',
-    '<div class="runtime-mcp-access-card-title"><strong>Akses Proyek</strong></div>',
-    '<p>Izin read, write, execute dan Git per identitas dan per proyek.</p>',
-    '<div class="runtime-mcp-count-row"><span class="runtime-mcp-count" id="runtime-mcp-project-pending">—</span><span>permintaan menunggu</span></div>',
-    '<small id="runtime-mcp-approved-summary">Riwayat: belum diperiksa</small>',
-    '<button type="button" class="button ghost runtime-mcp-security-link" data-runtime-security-tab="mcp">Kelola Akses Proyek</button>',
+    '<div class="runtime-mcp-access-card-title"><strong>Project Access</strong></div>',
+    '<p>Read, write, execute, and Git permissions per identity and per project.</p>',
+    '<div class="runtime-mcp-count-row"><span class="runtime-mcp-count" id="runtime-mcp-project-pending">—</span><span>pending requests</span></div>',
+    '<small id="runtime-mcp-approved-summary">History: not checked</small>',
+    '<button type="button" class="button ghost runtime-mcp-security-link" data-runtime-security-tab="mcp">Manage Project Access</button>',
     '</article></div>',
-    '<p id="runtime-mcp-access-status" class="runtime-mcp-access-status" role="status" aria-live="polite">Memeriksa status izin MCP.</p>',
+    '<p id="runtime-mcp-access-status" class="runtime-mcp-access-status" role="status" aria-live="polite">Checking MCP permission status.</p>',
     '</section>',
   ].join("");
 }
@@ -384,7 +384,7 @@ async function runtimeRefreshMcpSecurity() {
   runtimeMcpSecurityBusy = true;
   const status = rt("runtime-mcp-access-status");
   if (status) {
-    status.textContent = "Memeriksa permintaan dan identitas MCP…";
+    status.textContent = "Checking MCP requests and identities…";
     status.dataset.state = "loading";
   }
   try {
@@ -417,28 +417,28 @@ async function runtimeRefreshMcpSecurity() {
     }
     if (rt("runtime-mcp-approved-summary")) {
       rt("runtime-mcp-approved-summary").textContent = reqOk
-        ? count("approved") + " riwayat keputusan disetujui (bukan verifikasi grant aktif)"
-        : "Riwayat: tidak tersedia";
+        ? count("approved") + " approved decision records (not verification of an active grant)"
+        : "History: unavailable";
     }
     if (rt("runtime-mcp-identity-summary")) {
       rt("runtime-mcp-identity-summary").textContent = idOk
-        ? identities.length + " identitas dikenal (termasuk permintaan terakhir; bukan jumlah online)"
-        : "Identitas: tidak tersedia";
+        ? identities.length + " known identities (including latest requests; not an online count)"
+        : "Identity: unavailable";
     }
     if (status) {
       const missing = [];
-      if (!reqOk) missing.push("permintaan izin");
-      if (!idOk) missing.push("identitas");
+      if (!reqOk) missing.push("permission requests");
+      if (!idOk) missing.push("identities");
       status.dataset.state = missing.length ? "error" : "ready";
       status.textContent = missing.length
-        ? "Data " + missing.join(" dan ") + " tidak tersedia. Tanda — bukan berarti nol. Periksa Core atau Security Approval Manager."
-        : "Data read-only; setiap persetujuan atau pencabutan dilakukan melalui dialog native Security Approval Manager.";
+        ? "Data for " + missing.join(" and ") + " is unavailable. A dash does not mean zero. Check Core or the Security Approval Manager."
+        : "Data is read-only; every approval or revocation goes through the native Security Approval Manager dialog.";
     }
   } catch {
     window.__superagentRenderMcpClientList?.(null);
     if (status) {
       status.dataset.state = "error";
-      status.textContent = "Status MCP tidak tersedia. Tidak ada izin yang diubah.";
+      status.textContent = "MCP status is unavailable. No permissions were changed.";
     }
   } finally {
     runtimeMcpSecurityBusy = false;
@@ -452,7 +452,7 @@ function runtimeOpenMcpSecurity(event) {
   if (tab !== "connections" && tab !== "mcp") return;
   if (typeof window.navigateToPage !== "function") {
     window.TrayFeedback?.notify?.({kind:"error",scope:"runtime",
-      message:"Buka Security Approval Manager dari navigasi utama."});
+      message:"Open Security Approval Manager from the main navigation."});
     return;
   }
   window.navigateToPage("security");
@@ -466,9 +466,9 @@ function runtimeOpenMcpSecurity(event) {
 function runtimeYoloMarkup(currentMode = runtimeCurrentYoloMode) {
   const mode = ["off", "scoped", "full"].includes(currentMode) ? currentMode : "off";
   const captions = {
-    off: "Chat Agent: YOLO nonaktif. Pengaturan ini tidak memengaruhi izin koneksi MCP.",
-    scoped: "Chat Agent: eksekusi terbatas dalam workspace. MCP tetap memakai Security Approval.",
-    full: "Chat Agent: mode Full. MCP tetap memerlukan grant dan OAuth yang terpisah."
+    off: "Chat Agent: YOLO is off. This setting does not affect MCP connection permissions.",
+    scoped: "Chat Agent: execution is limited to the workspace. MCP still uses Security Approval.",
+    full: "Chat Agent: Full mode. MCP still requires a separate grant and OAuth."
   };
   const badgeClasses = {
     off: "yolo-badge-safe",
@@ -477,7 +477,7 @@ function runtimeYoloMarkup(currentMode = runtimeCurrentYoloMode) {
   };
   const badgeLabels = {
     off: "OFF",
-    scoped: "STANDAR",
+    scoped: "STANDARD",
     full: "FULL"
   };
   return `<div class="runtime-yolo-control" data-current-yolo="${runtimeEscape(mode)}">
@@ -490,11 +490,11 @@ function runtimeYoloMarkup(currentMode = runtimeCurrentYoloMode) {
     </div>
     <div class="runtime-yolo-chips" role="radiogroup" aria-label="YOLO Execution Mode">
       <button type="button" class="button ghost yolo-chip ${mode === 'off' ? 'active' : ''}"
-        data-runtime-yolo="off" title="Tanpa YOLO: Fail-closed, hanya tool aman/read-only">Tanpa YOLO</button>
+        data-runtime-yolo="off" title="No YOLO: Fail-closed, safe/read-only tools only">No YOLO</button>
       <button type="button" class="button ghost yolo-chip ${mode === 'scoped' ? 'active' : ''}"
-        data-runtime-yolo="scoped" title="YOLO Standar: Tool diizinkan di workspace project">YOLO Standar</button>
+        data-runtime-yolo="scoped" title="Standard YOLO: Tools allowed in the project workspace">Standard YOLO</button>
       <button type="button" class="button ghost yolo-chip ${mode === 'full' ? 'active' : ''}"
-        data-runtime-yolo="full" title="YOLO Full: Akses penuh tanpa batasan workspace, path, atau grant">YOLO Full</button>
+        data-runtime-yolo="full" title="YOLO Full: Full access with no workspace, path, or grant restrictions">YOLO Full</button>
     </div>
   </div>`;
 }
@@ -514,8 +514,8 @@ async function runtimeGetYoloMode() {
 async function runtimeSetYoloMode(mode) {
   if (!["off", "scoped", "full"].includes(mode)) return;
   const labels = {
-    off: "Tanpa YOLO (Safe / Read-only)",
-    scoped: "YOLO Standar (Scoped)",
+    off: "No YOLO (Safe / Read-only)",
+    scoped: "Standard YOLO (Scoped)",
     full: "YOLO Full (Unrestricted)"
   };
   try {
@@ -531,14 +531,14 @@ async function runtimeSetYoloMode(mode) {
       const badge = ctrl.querySelector(".yolo-badge");
       if (badge) {
         badge.className = "yolo-badge " + (mode === "full" ? "yolo-badge-danger" : mode === "scoped" ? "yolo-badge-warn" : "yolo-badge-safe");
-        badge.textContent = mode === "full" ? "FULL" : mode === "scoped" ? "STANDAR" : "OFF";
+        badge.textContent = mode === "full" ? "FULL" : mode === "scoped" ? "STANDARD" : "OFF";
       }
       const caption = ctrl.querySelector(".runtime-yolo-caption");
       if (caption) {
         const captions = {
-          off: "Chat Agent: YOLO nonaktif. Pengaturan ini tidak memengaruhi izin koneksi MCP.",
-          scoped: "Chat Agent: tool terbatas pada workspace & parent; izin MCP terpisah.",
-          full: "Chat Agent: mode Full. MCP tetap memerlukan grant dan OAuth yang terpisah."
+          off: "Chat Agent: YOLO is off. This setting does not affect MCP connection permissions.",
+          scoped: "Chat Agent: tools are limited to the workspace & parent; MCP permissions are separate.",
+          full: "Chat Agent: Full mode. MCP still requires a separate grant and OAuth."
         };
         caption.textContent = captions[mode];
       }
@@ -546,13 +546,13 @@ async function runtimeSetYoloMode(mode) {
     window.TrayFeedback?.notify?.({
       kind: "success",
       scope: "runtime",
-      message: `YOLO policy diubah ke ${labels[mode]}.`
+      message: `YOLO policy changed to ${labels[mode]}.`
     });
   } catch (err) {
     window.TrayFeedback?.notify?.({
       kind: "error",
       scope: "runtime",
-      message: "Gagal mengubah mode YOLO: " + (err?.message || String(err))
+      message: "Failed to change YOLO mode: " + (err?.message || String(err))
     });
   }
 }
@@ -617,7 +617,7 @@ function runtimeRemoteCard(service) {
         ? `Tunnel ingress is managed by its MCP owner (port ${service.port}); use Regenerate Token to rotate OAuth credentials.`
         : "Tunnel lifecycle belongs to its service owner; control MCP from the MCP card.")
     : service.kind === "muse-watch"
-      ? "Watcher belum punya endpoint privat terverifikasi atau tugas masih aktif. Versi lama perlu restart terkontrol."
+      ? "The watcher has no verified private endpoint yet or a task is still active. Older versions need a controlled restart."
       : service.kind === "core-supervisor"
         ? "Supervisor can restart safely; stopping the full Core owner requires a separate drain policy."
         : "Managed owner required; stop is unavailable when sessions or tool requests are in flight.";
@@ -665,7 +665,7 @@ function runtimeRemoteCard(service) {
         ? `<div class="runtime-evidence">${isExternalTunnel
           ? "External cloudflared detected; public URL unknown and controls disabled."
           : "Public URL unavailable from verified owner metadata."}</div>` : ""}
-    ${service.kind === "mcp" ? `<div class="runtime-mcp-owner-scope">OAuth + Security Approval · Chat YOLO tidak berlaku untuk MCP</div><div class="runtime-evidence">Tool catalog: ${runtimeEscape(service.toolExposure || "not recorded")} · Tool mode: ${runtimeEscape(service.toolMode || "not recorded")}</div>` : ""}
+    ${service.kind === "mcp" ? `<div class="runtime-mcp-owner-scope">OAuth + Security Approval · Chat YOLO does not apply to MCP</div><div class="runtime-evidence">Tool catalog: ${runtimeEscape(service.toolExposure || "not recorded")} · Tool mode: ${runtimeEscape(service.toolMode || "not recorded")}</div>` : ""}
     ${controls}
     ${service.controlReason
       ? `<div class="runtime-evidence">${runtimeEscape(service.controlReason)}</div>`
@@ -673,8 +673,8 @@ function runtimeRemoteCard(service) {
     ${(service.kind === "mcp" || service.kind === "muse-watch" || (isMcpTunnel && mcpService)) &&
        !canRotate
         ? `<div class="runtime-evidence">${runtimeEscape(service.kind === "muse-watch"
-            ? "Regenerate Token memerlukan Muse WebSocket owner aktif tanpa tugas berjalan."
-            : "Regenerate Token memerlukan MCP OAuth owner versi reloadable; static Bearer/OpenAI/legacy belum didukung.")}</div>`
+            ? "Regenerate Token requires an active Muse WebSocket owner with no running tasks."
+            : "Regenerate Token requires a reloadable MCP OAuth owner; static Bearer/OpenAI/legacy is not supported yet.")}</div>`
         : ""}
   </article>`;
 }

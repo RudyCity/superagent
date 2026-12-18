@@ -1728,7 +1728,7 @@
               </section>
 
               <section id="runtime-mcp-security" class="runtime-mcp-security" hidden aria-label="MCP Security Approval overview">
-                <p class="empty-state">Memeriksa status izin MCP dari Security Approval Manager...</p>
+                <p class="empty-state">Checking MCP permission status from Security Approval Manager...</p>
               </section>
             </div>
 
@@ -3441,7 +3441,7 @@
               <div class="desktop-live-stream-controls">
                 <span id="desktop-live-stream-fps" class="desktop-live-stream-fps" title="Delivered frame rate and resolution">0.0 FPS · 0×0</span>
                 <label for="desktop-live-stream-quality" class="desktop-live-sr-only">Quality preset</label>
-                <select id="desktop-live-stream-quality" class="desktop-live-stream-select" title="Pilihan preset kualitas dan framerate">
+                <select id="desktop-live-stream-quality" class="desktop-live-stream-select" title="Quality and framerate preset selection">
                   <option value="ultra" selected>Ultra · 60 FPS (1280px · Q78)</option>
                   <option value="detail">Detail · 30 FPS (1920px · Q85)</option>
                   <option value="balanced">Balanced · 25 FPS (1280px · Q72)</option>
@@ -3495,7 +3495,7 @@
             </div>
             <div id="desktop-live-stream-input-bar" class="desktop-live-stream-input-bar" hidden>
               <div class="desktop-live-stream-input-row">
-                <input type="text" id="desktop-live-stream-type-input" class="input desktop-live-stream-type-input" placeholder="Ketik teks untuk dikirim ke aplikasi..." autocomplete="off" />
+                <input type="text" id="desktop-live-stream-type-input" class="input desktop-live-stream-type-input" placeholder="Type text to send to the application..." autocomplete="off" />
                 <button type="button" id="desktop-live-stream-type-send" class="button primary small">Send</button>
               </div>
               <div class="desktop-live-stream-quick-keys">
@@ -3515,7 +3515,7 @@
                 </svg>
                 <span><strong>Legacy LAN HTTP viewer disabled:</strong> Secure private transport required: <code id="desktop-live-lan-url">http://...</code></span>
               </div>
-              <button type="button" id="desktop-live-lan-copy" class="button ghost small" title="Salin link LAN stream">Copy URL</button>
+              <button type="button" id="desktop-live-lan-copy" class="button ghost small" title="Copy LAN stream link">Copy URL</button>
             </div>
           </div>
           <div id="desktop-live-list" class="desktop-live-list" aria-live="polite">
@@ -4224,11 +4224,11 @@
         <div>
           <h2 id="shutdown-manager-title">Shutdown Manager</h2>
           <p id="shutdown-manager-description" class="shutdown-description">
-            Centang daemon yang ingin ditutup, lalu tekan Close Selected.
+            Select the daemons to close, then click Close Selected.
           </p>
         </div>
         <button type="button" id="shutdown-close" class="icon-button"
-          aria-label="Close Shutdown Manager" title="Tutup">
+          aria-label="Close Shutdown Manager" title="Close">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none"
             stroke="currentColor" stroke-width="2" aria-hidden="true">
             <path d="M6 6l12 12M18 6L6 18"></path>
@@ -4244,7 +4244,7 @@
           </div>
         </div>
         <div id="shutdown-feedback" class="shutdown-feedback" role="status" aria-live="polite">
-          Memuat daftar daemon...
+          Loading daemon list...
         </div>
         <div id="shutdown-services" class="shutdown-services"
           role="group" aria-label="Active daemons list"></div>
@@ -4492,7 +4492,7 @@
 
         <div class="support-modal-desc-box">
           <p class="support-modal-desc">
-            Dukungan bersifat 100% sukarela dan tidak membatasi akses fitur, otentikasi Core, atau token penggunaan. Setiap kontribusi membantu kelangsungan ekosistem open-source.
+            Support is 100% voluntary and does not restrict feature access, Core authentication, or usage tokens. Every contribution helps sustain the open-source ecosystem.
           </p>
           <div class="support-modal-pills">
             <span class="support-modal-pill">CI/CD Multi-OS Builds</span>
@@ -4535,7 +4535,7 @@
         <div>
           <div class="modal-eyebrow">SYSTEM LIFECYCLE · EXIT OPTIONS</div>
           <h2 id="close-options-title">Close SuperAgent</h2>
-          <p id="close-options-description" class="close-options-subtitle">Pilih opsi penutupan untuk SuperAgent Tray dan background services.</p>
+          <p id="close-options-description" class="close-options-subtitle">Choose how to close SuperAgent Tray and its background services.</p>
         </div>
         <button type="button" id="close-options-dismiss" class="icon-button" aria-label="Dismiss exit dialog" title="Dismiss (Esc)">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
@@ -4557,7 +4557,7 @@
               </div>
               <h3 class="close-option-title">Close Tray Only</h3>
             </div>
-            <p class="close-option-desc">Tutup antarmuka Tray. Layanan Core (:7888), MCP servers, tunnels, dan background daemons tetap aktif beroperasi.</p>
+            <p class="close-option-desc">Close the Tray interface. Core services (:7888), MCP servers, tunnels, and background daemons keep running.</p>
             <ul class="close-option-features">
               <li><span class="dot active"></span> Core Server (:7888) Active</li>
               <li><span class="dot active"></span> Background Daemons Active</li>
@@ -4577,7 +4577,7 @@
               </div>
               <h3 class="close-option-title">Close Complete All Daemon</h3>
             </div>
-            <p class="close-option-desc">Hentikan seluruh background daemons, matikan Core supervisor (:7888), bersihkan proses MCP, dan keluar secara total.</p>
+            <p class="close-option-desc">Stop all background daemons, shut down the Core supervisor (:7888), clean up MCP processes, and exit completely.</p>
             <ul class="close-option-features">
               <li><span class="dot stopped"></span> Core Server Terminated</li>
               <li><span class="dot stopped"></span> Background Daemons Stopped</li>
@@ -4594,8 +4594,8 @@
       </div>
 
       <div class="modal-footer close-options-footer">
-        <span class="close-options-hint">Pilih opsi di atas atau tekan Batal untuk kembali.</span>
-        <button type="button" id="close-options-cancel" class="button ghost">Batal</button>
+        <span class="close-options-hint">Choose an option above, or press Cancel to go back.</span>
+        <button type="button" id="close-options-cancel" class="button ghost">Cancel</button>
       </div>
     </div>
   </div>
@@ -4607,7 +4607,7 @@
       <div class="modal-header">
         <div>
           <div class="modal-eyebrow">CORE BOOT &middot; OPERATOR REVIEW</div>
-          <h2 id="core-review-title">Core tertahan chat yang belum selesai</h2>
+          <h2 id="core-review-title">Core is held by unfinished chats</h2>
         </div>
         <button type="button" id="core-review-close" class="icon-button" aria-label="Close dialog">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -4617,19 +4617,19 @@
       </div>
       <div class="modal-body">
         <p id="core-review-description" class="core-review-hint">
-          Tidak ada pekerjaan yang dijalankan ulang. Tinjau tiap chat, lalu tutup agar Core boleh start bersih.
-          Setiap keputusan dicadangkan dan dicatat di audit lokal.
+          No work is replayed. Review each chat and close it so Core can start clean.
+          Every decision is backed up and recorded in the local audit log.
         </p>
         <label id="core-review-filter-wrap" class="core-review-filter" hidden>
-          <span>Sesi</span>
+          <span>Sessions</span>
           <select id="core-review-filter"></select>
         </label>
         <div id="core-review-list" class="core-review-list"></div>
         <p id="core-review-status" class="core-review-status" role="status" hidden></p>
       </div>
       <div class="modal-footer">
-        <button type="button" id="core-review-cancel" class="button ghost">Nanti</button>
-        <button type="button" id="core-review-retry" class="button primary" disabled>Mulai Core</button>
+        <button type="button" id="core-review-cancel" class="button ghost">Later</button>
+        <button type="button" id="core-review-retry" class="button primary" disabled>Start Core</button>
       </div>
     </section>
   </div>

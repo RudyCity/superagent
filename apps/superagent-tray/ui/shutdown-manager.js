@@ -69,7 +69,7 @@
     list.replaceChildren();
     const activeItems = (state.preview?.services ?? []).filter(active);
     if (!activeItems.length) {
-      node(list, "p", "shutdown-empty", "Tidak ada daemon aktif.");
+      node(list, "p", "shutdown-empty", "No active daemons.");
       buttons();
       return;
     }
@@ -170,7 +170,7 @@
       const response = await invoke("status");
       if (response?.progress) acceptProgress(response.progress);
     } catch {
-      if (state.busy) feedback("Status tidak tersedia.", true);
+      if (state.busy) feedback("Status unavailable.", true);
     }
   }
 
@@ -185,7 +185,7 @@
     state.preview = null;
     state.selected.clear();
     buttons();
-    feedback("Memuat daftar daemon...");
+    feedback("Loading daemon list...");
     try {
       const response = await invoke("preview");
       if (!response?.preview || !Array.isArray(response.preview.services)) {
@@ -197,8 +197,8 @@
       const count = eligible().length;
       feedback(
         count
-          ? count + " daemon siap ditutup. Centang lalu klik Close Selected."
-          : "Tidak ada daemon aktif yang dapat ditutup.",
+          ? count + " daemons ready to close. Select them, then click Close Selected."
+          : "No active daemons can be closed.",
       );
     } catch (error) {
       feedback(safe(error), true);
@@ -224,7 +224,7 @@
     if (state.busy || state.loading || !state.preview || !state.selected.size) return;
     state.loading = true;
     buttons();
-    feedback("Menunggu konfirmasi...");
+    feedback("Waiting for confirmation...");
     try {
       const selected = Array.from(state.selected);
       const response = await invoke("close_selected", {
@@ -248,7 +248,7 @@
         }),
       };
       drawProgress();
-      feedback("Menutup daemon yang dipilih...");
+      feedback("Closing selected daemons...");
       startPolling();
       await pollStatus();
     } catch (error) {
@@ -269,7 +269,7 @@
         state.busy = true;
         startPolling();
         buttons();
-        feedback("Penutupan daemon sedang berjalan...");
+        feedback("Daemon shutdown is in progress...");
         return;
       }
     } catch {}

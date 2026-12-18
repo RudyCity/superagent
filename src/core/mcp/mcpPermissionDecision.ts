@@ -124,7 +124,7 @@ export function describeBoundedDesktopPermission(
     SCHEMA_INVALID: "Use the exact documented command fields; no approval is needed to repair invalid arguments.",
     HOST_FILE_POLICY_UNCERTIFIED: "The host file policy blocks this action; approving MCP Execute cannot override it.",
     POLICY_STORE_UNAVAILABLE: "The operator must repair the permission store; do not retry grants or assume access.",
-    PROJECT_CAPABILITY_MISSING: "Open Security Approval > Akses Proyek for an operator-approved Execute grant.",
+    PROJECT_CAPABILITY_MISSING: "Open Security Approval > Project Access for an operator-approved Execute grant.",
   } as const;
   return {
     decisionCode,
@@ -223,7 +223,7 @@ export function describeBoundedServiceManagePermission(input: BoundedServiceMana
     SCHEMA_INVALID: "Only bounded read-only action, service, port and limit are permitted for inspection; no approval changes the schema.",
     HOST_FILE_POLICY_UNCERTIFIED: "The host file policy blocks this service mutation; approving MCP Execute cannot override it.",
     POLICY_STORE_UNAVAILABLE: "The operator must repair the permission store; do not retry grants or assume access.",
-    PROJECT_CAPABILITY_MISSING: "Open Security Approval > Akses Proyek for an operator-approved Execute grant.",
+    PROJECT_CAPABILITY_MISSING: "Open Security Approval > Project Access for an operator-approved Execute grant.",
   } as const;
 
   return {

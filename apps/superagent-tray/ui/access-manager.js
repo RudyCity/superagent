@@ -93,18 +93,18 @@
   }
   function titlePolicyBadge(policy) {
     const descriptor = policy === "exact"
-      ? { label: "Judul persis", variant: "exact",
-          hint: "Aturan terikat pada satu judul jendela persis yang terverifikasi." }
+      ? { label: "Exact title", variant: "exact",
+          hint: "The rule is bound to one verified exact window title." }
       : policy === "app"
-        ? { label: "Judul volatil", variant: "app",
-            hint: "Aturan berlaku untuk seluruh jendela aplikasi; judul jendela hanya metadata volatil." }
+        ? { label: "Volatile title", variant: "app",
+            hint: "The rule applies to every window of the application; the window title is volatile metadata only." }
         : { label: "Legacy", variant: "legacy",
-            hint: "Aturan lama tanpa kebijakan judul eksplisit; judul mengikuti inferensi legacy." };
+            hint: "Legacy rule without an explicit title policy; the title follows legacy inference." };
     const badge = make("span",
       "access-policy-chip access-policy-chip-" + descriptor.variant + " access-title-policy-badge",
       descriptor.label);
     badge.title = descriptor.hint;
-    badge.setAttribute("aria-label", "Kebijakan judul: " + descriptor.hint);
+    badge.setAttribute("aria-label", "Title policy: " + descriptor.hint);
     return badge;
   }
   function selectedWindow() {
@@ -132,11 +132,11 @@
       return {
         type: "installed",
         name: a.name,
-        title: "Semua jendela aplikasi ini",
+        title: "All windows of this application",
         pid: 0,
         nativeId: "",
         path: a.executablePath,
-        desc: a.executablePath + " · Aplikasi Terinstall",
+        desc: a.executablePath + " · Installed application",
       };
     }
   }
@@ -144,11 +144,11 @@
     const tabActive = $("access-src-active");
     const tabInstalled = $("access-src-installed");
     if (tabActive) {
-      tabActive.textContent = "Jendela Aktif (" + state.windows.length + ")";
+      tabActive.textContent = "Active Windows (" + state.windows.length + ")";
       tabActive.className = "access-source-btn" + (state.appSource === "active" ? " active" : "");
     }
     if (tabInstalled) {
-      tabInstalled.textContent = "Terinstall (" + state.installedApps.length + ")";
+      tabInstalled.textContent = "Installed (" + state.installedApps.length + ")";
       tabInstalled.className = "access-source-btn" + (state.appSource === "installed" ? " active" : "");
     }
   }
@@ -172,7 +172,7 @@
       const candidates = state.windows.filter(w =>
         (w.application + " " + w.title).toLowerCase().includes(query));
       if (!candidates.length) {
-        list.append(make("p", "access-empty", "Tidak ada jendela aktif cocok. Buka aplikasinya, klik Refresh, atau pilih tab Terinstall."));
+        list.append(make("p", "access-empty", "No matching active windows. Open the application, select Refresh, or choose the Installed tab."));
       }
       for (const w of candidates) {
         const key = String(w.pid) + ":" + w.nativeId;
@@ -192,7 +192,7 @@
           return r.scope?.windowTitle === w.title || !r.scope?.windowTitle;
         });
         const badge = make("span", "access-app-badge" + (registered ? " registered" : ""),
-          registered ? "Aturan ada" : "Belum");
+          registered ? "Rule exists" : "None");
         row.append(avatar, description, badge);
         list.append(row);
       }
@@ -200,7 +200,7 @@
       const candidates = state.installedApps.filter(a =>
         (a.name + " " + (a.executablePath || "")).toLowerCase().includes(query));
       if (!candidates.length) {
-        list.append(make("p", "access-empty", "Tidak ada aplikasi terinstall cocok. Gunakan tombol '📁 .exe' untuk memilih executable langsung."));
+        list.append(make("p", "access-empty", "No matching installed applications. Use the '📁 .exe' button to pick an executable directly."));
       }
       for (const a of candidates) {
         const key = "installed:" + a.executablePath;
@@ -218,7 +218,7 @@
             appName(r.app?.executablePath).toLowerCase().replace(/\.exe$/, "") === a.name.toLowerCase().replace(/\.exe$/, "");
         });
         const badge = make("span", "access-app-badge" + (registered ? " registered" : ""),
-          registered ? "Aturan ada" : "Belum");
+          registered ? "Rule exists" : "None");
         row.append(avatar, description, badge);
         list.append(row);
       }
@@ -227,13 +227,13 @@
   function updateSelection() {
     const target = selectedTarget();
     const title = $("access-selected-title");
-    if (title) title.textContent = target ? target.name : "Pilih aplikasi";
+    if (title) title.textContent = target ? target.name : "Select an application";
     const sub = $("access-selected-subtitle");
     if (sub) sub.textContent = target
       ? target.desc
       : (state.appSource === "active"
-          ? "Pilih jendela aktif dari daftar untuk registrasi."
-          : "Pilih aplikasi terinstall dari daftar untuk registrasi.");
+          ? "Select an active window from the list to register it."
+          : "Select an installed application from the list to register it.");
     const titlePolicy = $("access-title-policy");
     if (titlePolicy) {
       const titlePolicyWrap = titlePolicy.parentNode;
@@ -243,7 +243,7 @@
         titlePolicy.value = "app";
         titlePolicy.disabled = true;
         if (titlePolicyWrap?.style) titlePolicyWrap.style.opacity = "0.5";
-        if (titlePolicyWrap) titlePolicyWrap.title = "Aturan aplikasi terinstall berlaku untuk seluruh jendela executable ini";
+        if (titlePolicyWrap) titlePolicyWrap.title = "Installed-application rules apply to every window of this executable";
       } else {
         titlePolicy.disabled = state.busy;
         if (titlePolicyWrap?.style) titlePolicyWrap.style.opacity = "1";
@@ -294,15 +294,15 @@
       selectAllCheck.indeterminate = countInFiltered > 0 && countInFiltered < filtered.length;
     }
     if (selectAllLabel) {
-      selectAllLabel.textContent = filtered.length ? "Pilih semua (" + filtered.length + ")" : "Pilih semua";
+      selectAllLabel.textContent = filtered.length ? "Select all (" + filtered.length + ")" : "Select all";
     }
     const totalSelected = state.selectedRuleIds.size;
     if (selectedCount) {
-      selectedCount.textContent = totalSelected === 0 ? "0 dipilih" : totalSelected + " dipilih";
+      selectedCount.textContent = totalSelected === 0 ? "0 selected" : totalSelected + " selected";
     }
     if (bulkRevokeBtn) {
       bulkRevokeBtn.disabled = state.busy || totalSelected === 0;
-      bulkRevokeBtn.textContent = totalSelected > 0 ? "Cabut (" + totalSelected + ") Terpilih" : "Cabut Terpilih";
+      bulkRevokeBtn.textContent = totalSelected > 0 ? "Revoke (" + totalSelected + ") Selected" : "Revoke Selected";
     }
     if (bulkClearBtn) {
       bulkClearBtn.hidden = totalSelected === 0;
@@ -316,7 +316,7 @@
     if (!list) return;
     list.replaceChildren();
     const allRules = state.registry?.rules || [];
-    if (count) count.textContent = allRules.length + " aturan";
+    if (count) count.textContent = allRules.length + (allRules.length === 1 ? " rule" : " rules");
     if (empty) empty.hidden = allRules.length > 0;
     const ruleBadge = $("access-tab-badge-rules");
     if (ruleBadge) ruleBadge.textContent = String(allRules.length);
@@ -326,14 +326,14 @@
     const tabAll = $("access-tab-all");
     const tabDesktop = $("access-tab-desktop");
     const tabFile = $("access-tab-file");
-    if (tabAll) tabAll.textContent = "Semua (" + allRules.length + ")";
+    if (tabAll) tabAll.textContent = "All (" + allRules.length + ")";
     if (tabDesktop) tabDesktop.textContent = "Desktop (" + desktopCount + ")";
     if (tabFile) tabFile.textContent = "File & Folder (" + fileCount + ")";
-    // Akses proyek mengizinkan seluruh operasi dalam ruang lingkup proyek sesuai capability;
-    // aturan aktif berfungsi sebagai lapisan kontrol kedua untuk aplikasi dan path file/folder.
+    // Project Access allows all operations within the project scope per capability;
+    // active rules act as a second control layer for applications and file/folder paths.
     for (const id of ["access-host-file-rule-count", "access-project-host-file-rule-count"]) {
       const summary = $(id);
-      if (summary) summary.textContent = fileCount + " aturan aktif file/folder tercatat (lapisan kontrol kedua).";
+      if (summary) summary.textContent = fileCount + " active file/folder " + (fileCount === 1 ? "rule" : "rules") + " recorded (second control layer).";
     }
 
     const query = (state.ruleSearch || "").trim().toLowerCase();
@@ -355,11 +355,11 @@
 
     if (!allRules.length) {
       list.append(make("p", "access-empty",
-        "Belum ada aplikasi tepercaya. Registrasikan aplikasi dan pilih operasi yang diperbolehkan."));
+        "No trusted applications yet. Register an application and choose the operations to allow."));
       return;
     }
     if (!filtered.length) {
-      list.append(make("p", "access-empty", "Tidak ada aturan yang cocok dengan filter atau pencarian."));
+      list.append(make("p", "access-empty", "No rules yet for this filter or search."));
       return;
     }
     for (const rule of filtered) {
@@ -371,7 +371,7 @@
       const check = make("input", "access-rule-checkbox");
       check.type = "checkbox";
       check.checked = isSelected;
-      check.setAttribute("aria-label", "Pilih aturan " + rule.id);
+      check.setAttribute("aria-label", "Select rule " + rule.id);
       const onToggle = () => {
         if (check.checked) {
           state.selectedRuleIds.add(rule.id);
@@ -384,7 +384,7 @@
       };
       check.addEventListener("change", onToggle);
       check.addEventListener("click", onToggle);
-      symbol.append(check, make("span", "", rule.effect === "deny" ? "Blokir" : "Izinkan"));
+      symbol.append(check, make("span", "", rule.effect === "deny" ? "Block" : "Allow"));
 
       const detail = make("div", "access-rule-detail");
 
@@ -402,22 +402,22 @@
       headerLine.append(chips);
 
       const scopeDesc = rule.kind === "desktop"
-        ? [rule.scope.windowTitle || "Semua jendela aplikasi terverifikasi",
+        ? [rule.scope.windowTitle || "All windows of the verified application",
             rule.scope.elementRole ? "Role: " + rule.scope.elementRole : "",
             rule.scope.elementLabel ? "Label: " + rule.scope.elementLabel : ""].filter(Boolean).join(" · ")
-        : rule.scope.path + (rule.scope.recursive ? " (termasuk subfolder)" : "");
+        : rule.scope.path + (rule.scope.recursive ? " (including subfolders)" : "");
       const pathMeta = make("small", "access-rule-path", rule.app.executablePath);
       pathMeta.title = rule.app.executablePath;
       const infoMeta = make("small", "access-rule-meta",
-        "Permanen sampai dicabut · SHA-256: " + rule.app.sha256.slice(0, 12) + "…");
+        "Permanent until revoked · SHA-256: " + rule.app.sha256.slice(0, 12) + "…");
       detail.append(
         headerLine,
         make("small", "access-rule-scope", scopeDesc),
         pathMeta,
         infoMeta
       );
-      const revoke = action("Cabut", "access-revoke", () => void revokeRule(rule.id));
-      revoke.setAttribute("aria-label", "Cabut aturan " + rule.id);
+      const revoke = action("Revoke", "access-revoke", () => void revokeRule(rule.id));
+      revoke.setAttribute("aria-label", "Revoke rule " + rule.id);
       revoke.disabled = state.busy;
       row.append(symbol, detail, revoke);
       list.append(row);
@@ -425,45 +425,45 @@
   }
   async function refreshWindows() {
     if (state.busy) return;
-    status("Memeriksa jendela native yang sedang berjalan...");
+    status("Checking running native windows...");
     try {
       const result = await invoke("list_desktop_input_windows");
       if (!result || result.success !== true || !Array.isArray(result.windows) || result.windows.length > 100)
-        throw Error("Inventaris jendela tidak valid");
+        throw Error("Invalid window inventory");
       state.windows = result.windows.filter(validWindow);
       if (state.appSource === "active" && !selectedWindow()) state.selected = "";
       updateSourceTabs();
       renderCandidateList();
       updateSelection();
-      status(state.windows.length + " jendela aktif ditemukan. Pilih aplikasi untuk membuat aturan.");
+      status(state.windows.length + " active windows found. Select an application to create a rule.");
     } catch {
       state.windows = [];
       if (state.appSource === "active") state.selected = "";
       updateSourceTabs();
       renderCandidateList();
       updateSelection();
-      status("Jendela tidak bisa diverifikasi. Periksa Core dan fokuskan Tray.", "error");
+      status("Windows could not be verified. Check Core and focus the Tray.", "error");
     }
   }
   async function refreshInstalledApps() {
     if (state.busy) return;
-    status("Memeriksa aplikasi terinstall pada sistem...");
+    status("Checking installed applications on the system...");
     try {
       const list = await invoke("list_installed_desktop_apps");
-      if (!Array.isArray(list)) throw Error("Inventaris aplikasi terinstall tidak valid");
+      if (!Array.isArray(list)) throw Error("Invalid installed-application inventory");
       state.installedApps = list.filter(a => a && typeof a.name === "string" && typeof a.executablePath === "string");
       if (state.appSource === "installed" && !selectedInstalledApp()) state.selected = "";
       updateSourceTabs();
       renderCandidateList();
       updateSelection();
-      status(state.installedApps.length + " aplikasi terinstall ditemukan. Pilih aplikasi untuk membuat aturan.");
+      status(state.installedApps.length + " installed applications found. Select an application to create a rule.");
     } catch (error) {
       state.installedApps = [];
       if (state.appSource === "installed") state.selected = "";
       updateSourceTabs();
       renderCandidateList();
       updateSelection();
-      status("Gagal mendeteksi aplikasi terinstall: " + String(error), "warning");
+      status("Failed to detect installed applications: " + String(error), "warning");
     }
   }
   async function pickExecutable() {
@@ -481,9 +481,9 @@
       renderCandidateList();
       updateSelection();
       updateSourceTabs();
-      status("Executable terpilih: " + name + ". Siap diregistrasikan.", "info");
+      status("Selected executable: " + name + ". Ready to register.", "info");
     } catch (error) {
-      status("Pemilihan executable gagal: " + String(error), "error");
+      status("Executable selection failed: " + String(error), "error");
     }
   }
   function registryValid(value) {
@@ -493,13 +493,13 @@
   function renderRegistry() {
     const summary = $("access-policy-summary");
     if (summary) summary.textContent =
-      "Default: Blokir · " + state.registry.rules.length + " aturan · Tanpa kedaluwarsa";
+      "Default: Block · " + state.registry.rules.length + (state.registry.rules.length === 1 ? " rule" : " rules") + " · No expiration";
     renderCandidateList();
     renderRules();
   }
   async function refreshRegistry() {
     const next = await invoke("get_permanent_access_registry");
-    if (!registryValid(next)) throw Error("Native registry v2 tidak valid");
+    if (!registryValid(next)) throw Error("Invalid native registry v2");
     state.registry = next;
     renderRegistry();
   }
@@ -513,7 +513,7 @@
       if ($("access-view")?.checked) operations.push("view");
       if ($("access-input")?.checked) operations.push("input");
       if ($("access-element-label")?.value.trim() && !$("access-element-role")?.value.trim()) {
-        status("Isi role elemen terlebih dahulu jika membatasi label.", "error");
+        status("Enter the element role first when restricting by label.", "error");
         return;
       }
     } else {
@@ -521,16 +521,16 @@
       if ($("access-file-write")?.checked) operations.push("write");
       if ($("access-file-delete")?.checked) operations.push("delete");
       if (!$("access-file-path")?.value.trim()) {
-        status("Pilih file atau folder melalui dialog native terlebih dahulu.", "error");
+        status("Select a file or folder through the native dialog first.", "error");
         return;
       }
     }
     if (!operations.length) {
-      status("Pilih setidaknya satu operasi yang diizinkan/diblokir.", "error");
+      status("Select at least one operation to allow or block.", "error");
       return;
     }
     setBusy(true);
-    status("Konfirmasi aturan permanen lewat dialog native...");
+    status("Confirm the permanent rule in the native dialog...");
     // Explicit operator choice: volatile app-wide titles versus one exact window
     // title. Installed-application rules have no live window, so they stay app-wide.
     const titlePolicy = kind === "desktop" && target.type === "active" &&
@@ -549,13 +549,13 @@
         recursive: kind === "file" ? $("access-file-recursive").checked : null,
         executablePath: kind === "desktop" && target.type === "installed" ? target.path : null,
       });
-      if (!registryValid(registry)) throw Error("Respons registrasi tidak valid");
+      if (!registryValid(registry)) throw Error("Invalid registration response");
       state.registry = registry;
       renderRegistry();
       void refreshAuditLog();
-      status("Aturan permanen tersimpan. Berlaku sampai kamu mencabutnya.", "success");
+      status("Permanent rule saved. It stays in effect until you revoke it.", "success");
     } catch (error) {
-      status("Registrasi tidak diterapkan: " + String(error), "error");
+      status("Registration not applied: " + String(error), "error");
     } finally {
       setBusy(false);
     }
@@ -565,14 +565,14 @@
     setBusy(true);
     try {
       const registry = await invoke("revoke_permanent_access_rule", {id});
-      if (!registryValid(registry)) throw Error("Respons pencabutan tidak valid");
+      if (!registryValid(registry)) throw Error("Invalid revocation response");
       state.registry = registry;
       state.selectedRuleIds.delete(id);
       renderRegistry();
       void refreshAuditLog();
-      status("Aturan dicabut. Sesi input berikutnya akan ditolak.", "success");
+      status("Rule revoked. The next input session will be denied.", "success");
     } catch (error) {
-      status("Gagal mencabut aturan: " + String(error), "error");
+      status("Failed to revoke rule: " + String(error), "error");
     } finally {
       setBusy(false);
     }
@@ -582,9 +582,9 @@
     const validIds = ids.filter(id => typeof id === "string" && id.length > 0);
     if (!validIds.length) return;
     if (typeof window.confirm === "function" && !window.confirm(
-      "Cabut " + validIds.length + " aturan permanen terpilih? Tindakan ini tidak dapat dibatalkan.")) return;
+      "Revoke " + validIds.length + " permanent rules selected? This action cannot be undone.")) return;
     setBusy(true);
-    status("Mencabut " + validIds.length + " aturan terpilih...", "info");
+    status("Revoking " + validIds.length + " selected rules...", "info");
     let successCount = 0;
     let lastError = null;
     for (const id of validIds) {
@@ -603,11 +603,11 @@
     void refreshAuditLog();
     setBusy(false);
     if (lastError && successCount === 0) {
-      status("Gagal mencabut aturan terpilih: " + String(lastError?.message || lastError), "error");
+      status("Failed to revoke selected rules: " + String(lastError?.message || lastError), "error");
     } else if (lastError) {
-      status("Dicabut " + successCount + " dari " + validIds.length + " aturan. Beberapa gagal: " + String(lastError?.message || lastError), "warning");
+      status("Revoked " + successCount + " of " + validIds.length + " rules. Some failed: " + String(lastError?.message || lastError), "warning");
     } else {
-      status("Berhasil mencabut " + successCount + " aturan permanen.", "success");
+      status("Successfully revoked " + successCount + " permanent rules.", "success");
     }
   }
   function formatTime(ts) {
@@ -624,22 +624,22 @@
     const count = $("access-audit-count");
     if (!list) return;
     list.replaceChildren();
-    if (count) count.textContent = state.auditLogs.length + " rekaman";
+    if (count) count.textContent = state.auditLogs.length + (state.auditLogs.length === 1 ? " record" : " records");
     const auditBadge = $("access-tab-badge-audit");
     if (auditBadge) {
       auditBadge.textContent = String(state.auditLogs.length);
-      auditBadge.title = state.auditLogs.length + " rekaman audit akses host";
+      auditBadge.title = state.auditLogs.length + " host access audit records";
       auditBadge.setAttribute("aria-label", auditBadge.title);
     }
     if (!state.auditLogs.length) {
-      list.append(make("p", "access-empty", "Belum ada rekaman audit aktivitas akses."));
+      list.append(make("p", "access-empty", "No access activity audit records yet."));
       return;
     }
     for (const entry of state.auditLogs) {
       const row = make("div", "access-audit-row");
       const isAllow = entry.effect === "allow";
       const verdict = make("span", "access-audit-verdict " + (isAllow ? "allow" : "deny"),
-        isAllow ? "IZIN" : "BLOKIR");
+        isAllow ? "ALLOW" : "BLOCK");
       const info = make("div", "access-audit-info");
       const top = make("div", "access-audit-top");
       top.append(
@@ -668,15 +668,15 @@
   async function clearAuditLog() {
     if (state.busy) return;
     if (typeof window.confirm !== "function" || !window.confirm(
-      "Bersihkan seluruh log audit akses native? Tindakan ini tidak dapat dibatalkan.")) return;
+      "Clear the entire native access audit log? This action cannot be undone.")) return;
     setBusy(true);
     try {
       await invoke("clear_permanent_access_audit_log");
       state.auditLogs = [];
       renderAuditLog();
-      status("Log audit akses berhasil dibersihkan.", "success");
+      status("Access audit log cleared successfully.", "success");
     } catch (e) {
-      status("Gagal membersihkan log audit: " + String(e), "error");
+      status("Failed to clear the audit log: " + String(e), "error");
     } finally {
       setBusy(false);
     }
@@ -689,10 +689,10 @@
       if (typeof selected === "string" && selected.length > 0 && selected.length <= 2048) {
         $("access-file-path").value = selected;
         $("access-file-recursive").checked = directory;
-        status("Path dipilih dan dikonfirmasi native: " + selected);
+        status("Path selected and confirmed natively: " + selected);
       }
     } catch (error) {
-      status("Pemilih file gagal: " + String(error), "error");
+      status("File picker failed: " + String(error), "error");
     } finally {
       setBusy(false);
     }
@@ -702,9 +702,9 @@
     $("access-desktop-controls").hidden = state.view !== "desktop";
     $("access-file-controls").hidden = state.view !== "file";
     if (state.view === "file") {
-      status("Aturan file hanya berlaku untuk operasi file yang dikelola Core SuperAgent. Aplikasi lain tidak disandbox.", "warning");
+      status("File rules apply only to file operations managed by SuperAgent Core. Other applications are not sandboxed.", "warning");
     } else {
-      status("Atur akses native desktop tanpa batas waktu. Pencabutan tersedia setiap saat.");
+      status("Configure native desktop access with no time limit. Revocation is available at any time.");
     }
     updateSelection();
   }
@@ -831,13 +831,13 @@
     reminder.id = "access-initial-setup-reminder";
     reminder.setAttribute("aria-label", "SuperAgent first-run access registration");
     const message = make("div");
-    message.append(make("strong", "", "Atur izin aplikasi SuperAgent"),
-      make("p", "", "Belum ada aplikasi yang diizinkan. Daftarkan aplikasi tepercaya sekali tanpa batas waktu."));
+    message.append(make("strong", "", "Set up SuperAgent application permissions"),
+      make("p", "", "No applications are allowed yet. Register a trusted application once with no time limit."));
     const controls = make("div", "access-reminder-controls");
-    controls.append(action("Buka Access Manager", "access-submit", () => {
+    controls.append(action("Open Access Manager", "access-submit", () => {
       if (typeof location !== "undefined") location.hash = "#security";
       reminder.remove();
-    }), action("Nanti", "access-revoke", () => reminder.remove()));
+    }), action("Later", "access-revoke", () => reminder.remove()));
     reminder.append(message, controls);
     document.body.appendChild(reminder);
   }
@@ -853,11 +853,11 @@
     const introHead = make("div", "access-mcp-intro-head");
     const introCopy = make("div", "access-mcp-intro-copy");
     introCopy.append(
-      make("h3", "", "Koneksi MCP"),
+      make("h3", "", "MCP Connections"),
       make("p", "access-mcp-description",
-        "Koneksi MCP hanya untuk otorisasi dan pemantauan koneksi OAuth. Hak operasi Read, Write, Execute, Git, dan lainnya dikelola di Akses Proyek. Mode YOLO tidak menambah izin.")
+        "MCP Connections is only for authorizing and monitoring OAuth connections. Read, Write, Execute, Git, and other operation capabilities are managed in Project Access. YOLO mode does not add permissions.")
     );
-    const introRefresh = action("Muat ulang", "access-audit-refresh",
+    const introRefresh = action("Reload", "access-audit-refresh",
       () => void refreshMcpRequests({ queueIfBusy: true }));
     introRefresh.id = "access-mcp-connections-refresh";
     introHead.append(introCopy, introRefresh);
@@ -870,14 +870,14 @@
 
     const oauthCard = make("section", "access-stored access-mcp-card");
     oauthCard.append(
-      make("h3", "", "Permintaan Koneksi MCP"),
+      make("h3", "", "MCP Connection Requests"),
       make("p", "access-hint",
-        "Persetujuan koneksi baru dilakukan melalui alur OAuth MCP owner. Otorisasi koneksi tidak memberikan hak menjalankan tools. Untuk mengatur operasi, buka Akses Proyek, pilih identitas, proyek, dan capability."),
+        "New connection approval goes through the MCP owner OAuth flow. Authorizing a connection does not grant the right to run tools. To configure operations, open Project Access and select an identity, project, and capability."),
     );
     const connectionLoad = action("Load", "access-audit-refresh",
       () => void refreshMcpRequests({ queueIfBusy: true }));
     connectionLoad.id = "access-mcp-connection-pending-load";
-    connectionLoad.title = "Muat ulang sesi koneksi MCP";
+    connectionLoad.title = "Reload MCP connection sessions";
     oauthCard.append(connectionLoad);
     const workspaceGrid = make("div", "access-mcp-grid access-mcp-grid-workspace");
     workspaceGrid.append(oauthCard);
@@ -885,13 +885,13 @@
     const connectedCard = make("section", "access-stored access-mcp-card");
     const connectedHead = make("div", "access-stored-head");
     connectedHead.append(
-      make("h3", "", "Sesi MCP Terhubung"),
-      make("span", "access-count", "Memeriksa…"),
+      make("h3", "", "Connected MCP Sessions"),
+      make("span", "access-count", "Checking…"),
     );
     connectedHead.lastChild.id = "access-mcp-live-summary";
     connectedCard.append(connectedHead,
       make("p", "access-hint",
-        "Sesi berasal dari MCP owner terverifikasi. Nama klien adalah klaim klien, bukan identitas yang otomatis berhak mendapat izin."));
+        "Sessions come from the verified MCP owner. Client names are client claims, not identities automatically entitled to permission."));
     const connectedList = make("div", "access-mcp-identities access-mcp-scroll-list");
     connectedList.id = "access-mcp-live-list";
     connectedCard.append(connectedList);
@@ -899,15 +899,15 @@
     const registeredCard = make("section", "access-stored access-mcp-card");
     const registeredHead = make("div", "access-stored-head");
     registeredHead.append(
-      make("h3", "", "Koneksi MCP Tercatat"),
-      make("span", "access-count", "Memeriksa…"),
+      make("h3", "", "Recorded MCP Connections"),
+      make("span", "access-count", "Checking…"),
     );
     registeredHead.lastChild.id = "access-mcp-registered-summary";
     const registeredList = make("div", "access-mcp-identities access-mcp-scroll-list");
     registeredList.id = "access-mcp-registered-list";
     registeredCard.append(registeredHead,
       make("p", "access-hint",
-        "Dikelompokkan berdasarkan identitas kredensial terautentikasi, bukan URL MCP. Terdaftar adalah identitas kredensial yang pernah diamati, bukan izin operasi. Hak operasi hanya melalui Akses Proyek."),
+        "Grouped by authenticated credential identity, not by MCP URL. Recorded means a credential identity that has been observed, not an operation permission. Operation capabilities are granted only through Project Access."),
       registeredList);
 
     const telemetryGrid = make("div", "access-mcp-grid access-mcp-grid-equal");
@@ -915,13 +915,13 @@
 
     const identityCard = make("section", "access-stored access-mcp-card");
     const identityHead = make("div", "access-stored-head");
-    const identityRefresh = action("Muat ulang", "access-audit-refresh",
+    const identityRefresh = action("Reload", "access-audit-refresh",
       () => void refreshMcpRequests({ queueIfBusy: true }));
     identityRefresh.id = "access-mcp-identity-refresh";
-    identityHead.append(make("h3", "", "Identitas MCP Terverifikasi"), identityRefresh);
+    identityHead.append(make("h3", "", "Verified MCP Identities"), identityRefresh);
     identityCard.append(identityHead);
     identityCard.append(make("p", "access-hint",
-      "Menampilkan identitas yang terdeteksi oleh Core atau dari permintaan akses terbaru; tidak semuanya sedang online."));
+      "Shows identities detected by Core or from recent access requests; not all of them are online."));
     const identities = make("div", "access-mcp-identities access-mcp-scroll-list");
     identities.id = "access-mcp-identity-list";
     identityCard.append(identities);
@@ -932,23 +932,23 @@
     const discoveryCard = make("section", "access-stored access-mcp-card");
     discoveryCard.id = "access-desktop-discovery-policy";
     const discoveryHead = make("div", "access-mcp-intro-head");
-    discoveryHead.append(make("h3", "", "Penemuan read-only Desktop UI"));
+    discoveryHead.append(make("h3", "", "Read-only Desktop UI Discovery"));
     const discoveryBody = make("div", "access-mcp-intro-copy");
     discoveryBody.append(make("p", "",
-      "Tool MCP boleh membaca daftar jendela, judul, dan snapshot dari jendela yang sudah disetujui " +
-      "tanpa persetujuan Execute proyek. Default nonaktif. Input, peluncuran, dan penutupan aplikasi " +
-      "tetap memerlukan persetujuan operator."));
+      "MCP tools may read the window list, titles, and snapshots from already approved windows " +
+      "without project Execute approval. Disabled by default. Input, application launch, and shutdown " +
+      "still require operator approval."));
     const discoveryToggle = make("label", "access-check");
     const discoveryInput = make("input");
     discoveryInput.id = "access-desktop-discovery-toggle";
     discoveryInput.type = "checkbox";
     discoveryInput.checked = false;
     discoveryToggle.append(discoveryInput, make("span", "",
-      "Izinkan penemuan read-only tanpa persetujuan proyek"));
-    const discoveryState = make("span", "access-muted", "Memuat kebijakan...");
+      "Allow read-only discovery without project approval"));
+    const discoveryState = make("span", "access-muted", "Loading policy...");
     const describeDiscoveryPolicy = (requiresDangerous) => requiresDangerous
-      ? "Nonaktif: penemuan read-only tetap memerlukan persetujuan proyek."
-      : "Aktif: penemuan read-only diizinkan tanpa persetujuan proyek.";
+      ? "Disabled: read-only discovery still requires project approval."
+      : "Enabled: read-only discovery is allowed without project approval.";
     // Mount the control: it was previously built but never attached, leaving the
     // operator unable to change the read-only discovery policy from the Tray.
     discoveryBody.append(discoveryToggle, discoveryState);
@@ -963,14 +963,14 @@
             });
             discoveryInput.checked = saved === false;
             discoveryState.textContent = describeDiscoveryPolicy(saved !== false);
-            status("Kebijakan penemuan Desktop UI disimpan.", "success");
+            status("Desktop UI discovery policy saved.", "success");
             // The native host records this policy change in the access audit
             // trail; refresh so the Audit Host tab shows it immediately.
             void refreshAuditLog();
           } catch {
             discoveryInput.checked = !requiresDangerous;
-            discoveryState.textContent = "Gagal menyimpan kebijakan; pengaturan sebelumnya dipertahankan.";
-            status("Gagal menyimpan kebijakan penemuan Desktop UI.", "error");
+            discoveryState.textContent = "Failed to save the policy; the previous setting is kept.";
+            status("Failed to save the Desktop UI discovery policy.", "error");
           }
         })();
       });
@@ -980,14 +980,14 @@
           discoveryInput.checked = requiresDangerous === false;
           discoveryState.textContent = describeDiscoveryPolicy(requiresDangerous !== false);
         } catch {
-          discoveryState.textContent = "Kebijakan tidak terbaca; default ketat berlaku.";
+          discoveryState.textContent = "Policy could not be read; the strict default applies.";
         } finally {
           discoveryInput.disabled = false;
         }
       })();
     } else {
       discoveryInput.disabled = true;
-      discoveryState.textContent = "Kebijakan hanya dapat diubah dari Tray.";
+      discoveryState.textContent = "The policy can only be changed from the Tray.";
     }
     discoveryCard.append(discoveryHead, discoveryBody);
     pane.append(introduction, notice, workspaceGrid, telemetryGrid, secondaryGrid, discoveryCard);
@@ -1005,10 +1005,10 @@
     const banner = make("div", "access-editor access-mcp-intro");
     const bannerHead = make("div", "access-mcp-intro-head");
     const bannerCopy = make("div", "access-mcp-intro-copy");
-    const bannerTitle = make("h3", "", "Akses Proyek");
-    const bannerDesc = make("p", "access-mcp-description", "Atur kemampuan per identitas MCP dan proyek terdaftar: Read, Write, Execute, Git, Worktree, Planning, dan Workspace Chain. Otorisasi koneksi OAuth saja tidak memberi izin operasi; aturan aplikasi dan file di host tetap berlaku.");
+    const bannerTitle = make("h3", "", "Project Access");
+    const bannerDesc = make("p", "access-mcp-description", "Configure capabilities per MCP identity and registered project: Read, Write, Execute, Git, Worktree, Planning, and Workspace Chain. Authorizing an OAuth connection alone does not grant operation permission; host application and file rules still apply.");
     bannerCopy.append(bannerTitle, bannerDesc);
-    const bannerRefresh = action("Muat ulang", "access-audit-refresh",
+    const bannerRefresh = action("Reload", "access-audit-refresh",
       () => void refreshMcpRequests({ queueIfBusy: true }));
     bannerRefresh.id = "access-mcp-projects-refresh";
     bannerHead.append(bannerCopy, bannerRefresh);
@@ -1016,21 +1016,21 @@
     const hostBoundary = make("div", "access-mcp-grant-form");
     hostBoundary.id = "access-project-host-boundary";
     hostBoundary.append(
-      make("strong", "", "Lapisan kedua: Aturan Aktif (Aplikasi & File)"),
+      make("strong", "", "Second layer: Active Rules (Applications & Files)"),
       make("p", "access-hint",
-        "Akses Proyek mengizinkan operasi di dalam ruang lingkup proyek sesuai capability yang diberikan. Aturan Aktif bertindak sebagai lapisan perlindungan kedua untuk menentukan aplikasi serta file/folder (termasuk di luar proyek) yang diizinkan atau diblokir."),
+        "Project Access allows operations within the project scope according to the granted capability. Active Rules act as a second protection layer that determines which applications and files/folders (including outside the project) are allowed or blocked."),
     );
-    const projectHostCount = make("p", "access-hint", "Memeriksa aturan host file/folder…");
+    const projectHostCount = make("p", "access-hint", "Checking host file/folder rules…");
     projectHostCount.id = "access-project-host-file-rule-count";
     const projectHostActions = make("div", "access-mcp-pending-controls");
-    const configureHostFiles = action("Atur Batas File Host", "access-audit-refresh", () => {
+    const configureHostFiles = action("Configure Host File Boundaries", "access-audit-refresh", () => {
       const kind = $("access-kind");
       if (kind) kind.value = "file";
       setActiveTab("register");
       viewChanged();
     });
     configureHostFiles.id = "access-project-open-file-editor";
-    const inspectHostFiles = action("Lihat Aturan File Aktif", "access-audit-refresh", () => {
+    const inspectHostFiles = action("View Active File Rules", "access-audit-refresh", () => {
       setRuleFilter("file");
       setActiveTab("rules");
     });
@@ -1049,16 +1049,16 @@
     const projectSection = make("section", "access-stored access-project-registry access-mcp-card");
     const projectHead = make("div", "access-project-head");
     const projectTitle = make("div");
-    projectTitle.append(make("h3", "", "Proyek Terdaftar"),
-      make("p", "access-hint", "Daftarkan folder lokal, SSH, atau Workspace Chain. Izin setiap agent tetap terpisah."));
+    projectTitle.append(make("h3", "", "Registered Projects"),
+      make("p", "access-hint", "Register a local folder, SSH target, or Workspace Chain. Each agent's permissions stay separate."));
     const projectForm = make("div", "access-project-form");
     projectForm.id = "access-project-form";
     projectForm.hidden = true;
     let editingProject = null;
-    const toggleProject = action("+ Tambah Proyek", "access-submit access-project-add", () => {
+    const toggleProject = action("+ Add Project", "access-submit access-project-add", () => {
       if (editingProject) resetProjectEditor();
       projectForm.hidden = !projectForm.hidden;
-      toggleProject.textContent = projectForm.hidden ? "+ Tambah Proyek" : "Tutup Form";
+      toggleProject.textContent = projectForm.hidden ? "+ Add Project" : "Close Form";
       toggleProject.setAttribute("aria-expanded", String(!projectForm.hidden));
     });
     toggleProject.id = "access-project-add";
@@ -1068,22 +1068,22 @@
 
     const projectName = make("input", "access-search");
     projectName.id = "access-project-name"; projectName.maxLength = 120;
-    projectName.placeholder = "Contoh: Tryout Online";
+    projectName.placeholder = "Example: Tryout Online";
     const projectId = make("input", "access-search");
     projectId.id = "access-project-id"; projectId.maxLength = 63;
-    projectId.placeholder = "Opsional, otomatis dari nama";
-    const projectType = select("access-project-type", [["local", "Folder lokal"], ["ssh", "SSH"], ["chain", "Workspace Chain"]]);
+    projectId.placeholder = "Optional, derived from the name";
+    const projectType = select("access-project-type", [["local", "Local Folder"], ["ssh", "SSH"], ["chain", "Workspace Chain"]]);
     const projectLocal = make("div", "access-project-target");
     projectLocal.id = "access-project-local";
     const projectPath = make("input", "access-search");
     projectPath.id = "access-project-root"; projectPath.readOnly = true;
-    projectPath.placeholder = "Pilih folder proyek...";
-    const chooseFolder = action("Pilih Folder", "access-revoke access-project-folder", async () => {
+    projectPath.placeholder = "Select a project folder...";
+    const chooseFolder = action("Select Folder", "access-revoke access-project-folder", async () => {
       chooseFolder.disabled = true;
       try {
         const chosen = await invoke("pick_permanent_access_path", { directory: true });
         if (typeof chosen === "string" && chosen.trim()) projectPath.value = chosen;
-      } catch (error) { status("Tidak dapat memilih folder: " + String(error?.message || error), "error"); }
+      } catch (error) { status("Could not select a folder: " + String(error?.message || error), "error"); }
       finally { chooseFolder.disabled = false; }
     });
     chooseFolder.id = "access-project-browse";
@@ -1094,7 +1094,7 @@
     projectTarget.id = "access-project-target"; projectTarget.maxLength = 2048;
     projectTarget.placeholder = "ssh://user@host/absolute/path";
     projectRemote.append(field("SSH / Workspace Chain", projectTarget,
-      "SSH: ssh://user@host/path (tanpa password) · Chain: chain:existing-chain-id."));
+      "SSH: ssh://user@host/path (no password) · Chain: chain:existing-chain-id."));
     projectType.addEventListener("change", () => {
       projectLocal.hidden = projectType.value !== "local";
       projectRemote.hidden = projectType.value === "local";
@@ -1103,18 +1103,18 @@
     });
     const projectDesc = make("input", "access-search");
     projectDesc.id = "access-project-description"; projectDesc.maxLength = 500;
-    projectDesc.placeholder = "Opsional";
+    projectDesc.placeholder = "Optional";
     const resetProjectEditor = () => {
       editingProject = null;
       projectName.value = ""; projectId.value = ""; projectDesc.value = "";
       projectPath.value = ""; projectTarget.value = "";
       projectId.readOnly = false; projectType.disabled = false; projectType.value = "local";
       projectLocal.hidden = false; projectRemote.hidden = true;
-      projectSubmit.textContent = "Daftarkan Proyek";
-      toggleProject.textContent = "+ Tambah Proyek";
+      projectSubmit.textContent = "Register Project";
+      toggleProject.textContent = "+ Add Project";
       toggleProject.setAttribute("aria-expanded", "false");
     };
-    const projectSubmit = action("Daftarkan Proyek", "access-submit access-project-save", async () => {
+    const projectSubmit = action("Register Project", "access-submit access-project-save", async () => {
       const name = projectName.value.trim();
       const id = projectId.value.trim();
       const description = projectDesc.value.trim();
@@ -1123,7 +1123,7 @@
       if (!name || name.length > 120 || !target || !["local", "ssh", "chain"].includes(type) ||
           (id && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(id)) ||
           (type === "chain" && !/^chain:[a-z0-9][a-z0-9-]{0,62}$/.test(target))) {
-        status("Lengkapi nama dan target; Project ID hanya huruf kecil, angka, atau tanda hubung.", "warning");
+        status("Complete the name and target; Project ID may only contain lowercase letters, digits, or hyphens.", "warning");
         return;
       }
       projectSubmit.disabled = true;
@@ -1139,13 +1139,13 @@
           { action: actionName, payload });
         if (!response?.success || response.capabilitiesGranted !== false ||
             !response.project?.projectId) {
-          throw Error(response?.error || "Core belum mengonfirmasi registrasi tanpa izin MCP.");
+          throw Error(response?.error || "Core has not confirmed registration without MCP permission.");
         }
-        const message = editingProject ? " diperbarui." : " terdaftar.";
+        const message = editingProject ? " updated." : " registered.";
         resetProjectEditor();
         projectForm.hidden = true;
-        status("Proyek " + response.project.projectId + message +
-          " Izin MCP tetap dikelola terpisah.", "success");
+        status("Project " + response.project.projectId + message +
+          " MCP permissions are still managed separately.", "success");
         await refreshMcpRequests({ queueIfBusy: true });
         const selectProject = $("access-mcp-proj-select");
         if (selectProject?.children && Array.from(selectProject.children)
@@ -1155,32 +1155,32 @@
       } catch (error) {
         const message = String(error?.message || error);
         const friendly = {
-          PROJECT_DUPLICATE_ID: "Project ID sudah digunakan. Pilih ID berbeda.",
-          PROJECT_DUPLICATE_ROOT: "Folder sudah terdaftar sebagai proyek lain.",
-          PROJECT_CHAIN_NOT_FOUND: "Workspace Chain belum terdaftar.",
-          PROJECT_STALE_REVISION: "Proyek telah berubah. Muat ulang sebelum menyimpan.",
-          PROJECT_NOT_FOUND: "Proyek tidak ditemukan. Muat ulang.",
-          PROJECT_INVALID_ROOT: "Folder proyek tidak valid atau sudah berpindah.",
+          PROJECT_DUPLICATE_ID: "Project ID is already in use. Choose a different ID.",
+          PROJECT_DUPLICATE_ROOT: "The folder is already registered as another project.",
+          PROJECT_CHAIN_NOT_FOUND: "Workspace Chain is not registered yet.",
+          PROJECT_STALE_REVISION: "The project has changed. Reload before saving.",
+          PROJECT_NOT_FOUND: "Project not found. Reload.",
+          PROJECT_INVALID_ROOT: "The project folder is invalid or has moved.",
         };
         const code = Object.keys(friendly).find(key => message.includes(key));
-        status("Gagal menyimpan proyek: " + (code ? friendly[code] : message), "error");
+        status("Failed to save the project: " + (code ? friendly[code] : message), "error");
       } finally {
         projectSubmit.disabled = false;
       }
     });
     projectSubmit.id = "access-project-save";
     projectForm.append(
-      field("Nama proyek", projectName),
-      field("Project ID", projectId, "ID tetap untuk pemilihan project oleh agent MCP."),
-      field("Jenis proyek", projectType),
+      field("Project name", projectName),
+      field("Project ID", projectId, "Stable ID used by MCP agents to select the project."),
+      field("Project type", projectType),
       projectLocal, projectRemote,
-      field("Deskripsi", projectDesc),
-      make("p", "access-hint", "Registrasi tidak memberi izin kepada agent. Setelah berhasil, pilih identitas dan capability di bagian bawah."),
+      field("Description", projectDesc),
+      make("p", "access-hint", "Registration does not grant permission to agents. After it succeeds, select an identity and capabilities below."),
       projectSubmit
     );
     const projectSearch = make("input", "access-search access-project-search");
     projectSearch.id = "access-project-search"; projectSearch.type = "search";
-    projectSearch.placeholder = "Cari nama, ID, atau lokasi proyek...";
+    projectSearch.placeholder = "Search project name, ID, or location...";
     projectSearch.addEventListener("input", () => renderProjectInventory());
     const projectList = make("div", "access-project-list access-mcp-scroll-list");
     projectList.id = "access-project-list";
@@ -1191,22 +1191,22 @@
 
     // Section 2: Direct Grant Form
     const grantSection = make("section", "access-editor access-mcp-card");
-    const grantTitle = make("h3", "", "Berikan Akses Proyek ke Agent MCP");
-    const grantDesc = make("p", "access-hint", "Default tidak ada akses di luar izin yang diberikan. Akses Proyek mengizinkan akses keseluruhan di dalam ruang lingkup proyek sesuai capability yang dipilih; Aturan Aktif bertindak sebagai perlindungan kedua untuk menentukan aplikasi serta file/folder (termasuk di luar proyek) yang dapat diakses.");
+    const grantTitle = make("h3", "", "Grant Project Access to MCP Agent");
+    const grantDesc = make("p", "access-hint", "By default there is no access beyond what is granted. Project Access allows full access within the project scope according to the selected capability; Active Rules act as a second protection layer that determines which applications and files/folders (including outside the project) can be accessed.");
 
     const grantForm = make("div", "access-mcp-grant-form");
     grantForm.id = "access-mcp-direct-grant-form";
 
-    const identField = field("Identitas MCP", select("access-mcp-ident-select", [["", "Memuat identitas terverifikasi..."]]), "Identitas terverifikasi atau dari permintaan terbaru; tidak semua sedang online.");
-    const projField = field("Proyek Terdaftar & Aktif", select("access-mcp-proj-select", [["", "Memuat daftar proyek..."]]), "Tidak termasuk proyek yang belum terdaftar atau dinonaktifkan.");
+    const identField = field("MCP Identity", select("access-mcp-ident-select", [["", "Loading verified identities..."]]), "Verified identities or from recent requests; not all are online.");
+    const projField = field("Registered & Active Projects", select("access-mcp-proj-select", [["", "Loading project list..."]]), "Excludes projects that are not registered or have been disabled.");
 
     const capsWrap = make("div", "access-field");
-    const capsLabel = make("span", "access-field-title", "Hak Akses (Capabilities)");
+    const capsLabel = make("span", "access-field-title", "Capabilities");
     const capsGrid = make("div", "access-mcp-capabilities");
 
     capsGrid.append(
-      checkbox("access-cap-read", "Read (Baca)", true),
-      checkbox("access-cap-write", "Write (Tulis/Edit)", false),
+      checkbox("access-cap-read", "Read", true),
+      checkbox("access-cap-write", "Write (Edit)", false),
       checkbox("access-cap-execute", "Execute (Terminal)", false),
       checkbox("access-cap-git", "Git", false),
       checkbox("access-cap-worktree", "Worktree", false),
@@ -1215,11 +1215,11 @@
     );
     capsWrap.append(capsLabel, capsGrid);
 
-    const grantBtn = action("Tinjau Izin Proyek", "access-submit access-mcp-primary", async () => {
+    const grantBtn = action("Review Project Permission", "access-submit access-mcp-primary", async () => {
       const identHandle = $("access-mcp-ident-select")?.value;
       const projId = $("access-mcp-proj-select")?.value;
       if (!identHandle || !projId) {
-        status("Pilih agen dan proyek target terlebih dahulu.", "warn");
+        status("Select an agent and a target project first.", "warn");
         return;
       }
       const caps = [];
@@ -1231,21 +1231,21 @@
       if ($("access-cap-planning")?.checked) caps.push("planning");
       if ($("access-cap-chain")?.checked) caps.push("chain");
       if (caps.length === 0) {
-        status("Pilih minimal satu capability.", "warn");
+        status("Select at least one capability.", "warn");
         return;
       }
       // Human confirmation happens via Access Manager click and Rust main-window focus guard.
       try {
-        status("Memberikan hak akses proyek...", "info");
+        status("Granting project access...", "info");
         const data = await invoke("mcp_project_access_action", {
           action: "direct_grant",
           payload: { identityHandle: identHandle, projectId: projId, capabilities: caps },
         });
         if (data.success) {
-          status("Izin proyek '" + projId + "' berhasil diberikan.", "success");
+          status("Project permission for '" + projId + "' granted successfully.", "success");
           void refreshMcpRequests();
         } else {
-          status("Gagal: " + (data.error || "Gagal memberikan izin"), "error");
+          status("Failed: " + (data.error || "Failed to grant permission"), "error");
         }
       } catch (err) {
         status("Error: " + err.message, "error");
@@ -1253,7 +1253,7 @@
     });
 
     grantBtn.id = "access-mcp-project-grant";
-    const toolChoiceNote = make("p", "access-hint", "Pilih tool di Inventaris Tools MCP untuk menyiapkan capability yang dibutuhkan, lalu konfirmasi langsung di Access Manager. Tidak ada izin yang diberikan otomatis.");
+    const toolChoiceNote = make("p", "access-hint", "Select a tool in the MCP Tool Inventory to prepare the required capability, then confirm directly in Access Manager. No permission is granted automatically.");
     toolChoiceNote.id = "access-mcp-tool-selection-note";
     grantForm.append(identField, projField, capsWrap, toolChoiceNote, grantBtn);
     $("access-mcp-ident-select")?.addEventListener("change", () => void refreshMcpToolCatalog());
@@ -1266,36 +1266,36 @@
     toolsSection.id = "access-mcp-tool-catalog";
     const toolsHead = make("div", "access-stored-head");
     const toolsTitle = make("div");
-    toolsTitle.append(make("h3", "", "Inventaris Tools MCP"),
-      make("p", "access-hint", "Semua tool aktif, klasifikasi, kebutuhan OAuth/proyek, dan sertifikasi file host. Status hanya diagnosis, bukan bukti tool dapat dieksekusi."));
-    const toolCount = make("span", "access-count", "Belum dimuat");
+    toolsTitle.append(make("h3", "", "MCP Tool Inventory"),
+      make("p", "access-hint", "All active tools, classification, OAuth/project requirements, and host file certification. Status is diagnostic only, not proof that a tool can execute."));
+    const toolCount = make("span", "access-count", "Not loaded");
     toolCount.id = "access-mcp-tool-count";
-    const toolRefresh = action("Muat ulang", "access-audit-refresh", () => void refreshMcpToolCatalog());
+    const toolRefresh = action("Reload", "access-audit-refresh", () => void refreshMcpToolCatalog());
     toolRefresh.id = "access-mcp-tool-refresh";
     toolsHead.append(toolsTitle, toolCount, toolRefresh);
     const toolFilters = make("div", "access-mcp-tool-filters");
     const toolSearch = make("input", "access-search");
     toolSearch.type = "search";
     toolSearch.id = "access-mcp-tool-search";
-    toolSearch.placeholder = "Cari tool, deskripsi, capability…";
-    toolSearch.setAttribute("aria-label", "Cari tools MCP");
+    toolSearch.placeholder = "Search tools, descriptions, capabilities…";
+    toolSearch.setAttribute("aria-label", "Search MCP tools");
     toolSearch.addEventListener("input", () => {
       toolState.query = toolSearch.value.trim().toLowerCase();
       toolState.shown = 25; renderMcpToolCatalog();
     });
     const toolFilter = select("access-mcp-tool-filter", [
-      ["all", "Semua tools"], ["host_uncertified", "Terblokir host policy"],
-      ["missing", "Grant proyek belum ada"], ["granted", "Grant proyek tercatat"],
-      ["action_dependent", "Butuh parameter operasi"], ["file_rules_required", "Butuh aturan file"],
-      ["dangerous", "Operasi berisiko"], ["read_only", "Read-only"],
+      ["all", "All tools"], ["host_uncertified", "Blocked by host policy"],
+      ["missing", "Project grant missing"], ["granted", "Project grant recorded"],
+      ["action_dependent", "Requires operation parameters"], ["file_rules_required", "Requires file rules"],
+      ["dangerous", "Risky operation"], ["read_only", "Read-only"],
     ]);
-    toolFilter.setAttribute("aria-label", "Filter status tool MCP");
+    toolFilter.setAttribute("aria-label", "Filter MCP tool status");
     toolFilter.addEventListener("change", () => {
       toolState.filter = toolFilter.value;
       toolState.shown = 25; renderMcpToolCatalog();
     });
     toolFilters.append(toolSearch, toolFilter);
-    const toolSummary = make("p", "access-summary", "Memuat inventaris dari Core…");
+    const toolSummary = make("p", "access-summary", "Loading inventory from Core…");
     toolSummary.id = "access-mcp-tool-summary";
     toolSummary.setAttribute("role", "status");
     const matrixInspector = make("div", "access-mcp-matrix-inspector");
@@ -1303,7 +1303,7 @@
     matrixInspector.hidden = true;
     const toolList = make("div", "access-mcp-tool-list");
     toolList.id = "access-mcp-tool-list";
-    const toolMore = action("Tampilkan 25 lagi", "access-audit-refresh", () => {
+    const toolMore = action("Show 25 more", "access-audit-refresh", () => {
       toolState.shown += 25; renderMcpToolCatalog();
     });
     toolMore.id = "access-mcp-tool-more";
@@ -1313,8 +1313,8 @@
     const legacySection = make("section", "access-stored access-mcp-card");
     legacySection.id = "access-mcp-legacy-requests";
     legacySection.hidden = true;
-    legacySection.append(make("h3", "", "Permintaan izin koneksi lama"),
-      make("p", "access-hint", "Permintaan Execute proyek virtual mcp-connection sudah tidak valid. Permintaan lama boleh ditolak melalui tinjauan native, tetapi tidak boleh disetujui atau dipindahkan otomatis."));
+    legacySection.append(make("h3", "", "Legacy connection permission requests"),
+      make("p", "access-hint", "Execute requests for the virtual mcp-connection project are no longer valid. Legacy requests may be denied through native review, but must not be approved or migrated automatically."));
     const legacyList = make("div", "access-mcp-list");
     legacyList.id = "access-mcp-legacy-list";
     legacySection.append(legacyList);
@@ -1329,23 +1329,23 @@
 
   function toolGrantMessage(tool) {
     if (tool.approvalKind === "operator_admin")
-      return "Aksi operator: memerlukan OAuth admin dan persetujuan native; tidak melalui grant project biasa.";
+      return "Operator action: requires OAuth admin and native approval; not available through a regular project grant.";
     if (tool.approvalKind === "target_dependent")
-      return "Gateway: capability dan batas host mengikuti tool/parameter target, bukan izin gateway umum.";
+      return "Gateway: capability and host limits follow the target tool/parameters, not a general gateway permission.";
     if (tool.approvalKind === "request_only")
-      return "Mengajukan permintaan saja; pemberian izin tetap melalui keputusan operator.";
+      return "Submits a request only; granting permission still requires an operator decision.";
     if (tool.approvalKind === "read_only")
-      return "Tidak memerlukan grant proyek untuk metadata ini; OAuth dan pembatas host tetap berlaku.";
+      return "No project grant is required for this metadata; OAuth and host limits still apply.";
     const messages = {
-      granted: "Akses proyek aktif untuk scope proyek sesuai capability; tetap tunduk pada Aturan Aktif bila menyasar aplikasi/file di luar proyek.",
-      missing: "Akses proyek belum diberikan kepada identitas yang dipilih (default ditolak).",
-      choose_identity_project: "Pilih identitas MCP dan proyek untuk memeriksa Akses Proyek.",
-      identity_unavailable: "Identitas tidak ditemukan/terverifikasi; sambungkan kembali MCP.",
-      project_unavailable: "Proyek tidak tersedia, dinonaktifkan, atau bukan target lokal yang sesuai.",
-      policy_unavailable: "Registry izin proyek tidak dapat diperiksa; gagal tertutup.",
-      action_dependent: "Capability bervariasi menurut tindakan; pilih tindakan sebelum meninjau Akses Proyek.",
+      granted: "Project access is active for the project scope according to capability; Active Rules still apply when targeting applications/files outside the project.",
+      missing: "Project access has not been granted to the selected identity (default deny).",
+      choose_identity_project: "Select an MCP identity and project to inspect Project Access.",
+      identity_unavailable: "Identity not found or verified; reconnect MCP.",
+      project_unavailable: "The project is unavailable, disabled, or not a matching local target.",
+      policy_unavailable: "The project permission registry could not be checked; failing closed.",
+      action_dependent: "Capability varies by action; select an action before reviewing Project Access.",
     };
-    return messages[tool.grantState] || "Izin proyek dan Aturan Aktif diperiksa saat eksekusi.";
+    return messages[tool.grantState] || "Project permission and Active Rules are checked at execution time.";
   }
 
   function inspectToolMatrix(tool) {
@@ -1357,10 +1357,10 @@
     const head = make("div", "access-mcp-matrix-head");
     head.append(
       make("strong", "", "Matrix & Preflight: " + tool.name),
-      make("span", "access-mcp-tool-badge " + (tool.risk === "dangerous" ? "is-risky" : ""), tool.risk === "dangerous" ? "Berisiko" : "Read-only")
+      make("span", "access-mcp-tool-badge " + (tool.risk === "dangerous" ? "is-risky" : ""), tool.risk === "dangerous" ? "Risky" : "Read-only")
     );
 
-    const closeBtn = action("Tutup", "access-audit-refresh", () => {
+    const closeBtn = action("Close", "access-audit-refresh", () => {
       inspector.hidden = true;
       inspector.replaceChildren();
     });
@@ -1384,20 +1384,20 @@
 
     inspector.append(head, grid);
     inspector.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
-    status("Inspeksi Matrix & Preflight dibuka untuk " + tool.name, "info");
+    status("Matrix & Preflight inspection opened for " + tool.name, "info");
   }
 
   function reviewToolCapability(tool, capability) {
     const identity = $("access-mcp-ident-select")?.value;
     const project = $("access-mcp-proj-select")?.value;
     if (!identity || !project) {
-      status("Pilih Identitas MCP dan Proyek Terdaftar & Aktif terlebih dahulu sebelum meninjau izin tool.", "warning");
+      status("Select an MCP Identity and a Registered & Active Project before reviewing tool permission.", "warning");
       (!identity ? $("access-mcp-ident-select") : $("access-mcp-proj-select"))?.focus?.();
       return;
     }
     const known = ["read","write","execute","git","worktree","planning","chain"];
     if (!known.includes(capability)) {
-      status("Tool belum memiliki capability tetap. Pilih operasi yang tepat untuk diperiksa.", "warning");
+      status("The tool has no fixed capability. Select the appropriate operation to inspect.", "warning");
       return;
     }
     for (const cap of known) {
@@ -1405,10 +1405,10 @@
       if (control) control.checked = cap === capability;
     }
     const note = $("access-mcp-tool-selection-note");
-    if (note) note.textContent = "Pratinjau saja: " + tool.name + " memerlukan " + capability +
-      " pada proyek " + project + ". Periksa risiko dan batas host sebelum menekan Tinjau Izin Proyek. Tidak ada grant otomatis.";
+    if (note) note.textContent = "Preview only: " + tool.name + " requires " + capability +
+      " on project " + project + ". Review the risk and host limits before selecting Review Project Permission. No automatic grant.";
     $("access-mcp-direct-grant-form")?.scrollIntoView?.({ behavior: "smooth", block: "center" });
-    status("Capability " + capability + " dipilih untuk " + tool.name + ". Belum ada izin yang diberikan.", "info");
+    status("Capability " + capability + " selected for " + tool.name + ". No permission has been granted yet.", "info");
   }
 
   function renderMcpToolCatalog() {
@@ -1420,10 +1420,10 @@
     const summary = $("access-mcp-tool-summary");
     const more = $("access-mcp-tool-more");
     if (!data || !Array.isArray(data.tools)) {
-      if (count) count.textContent = "Tidak tersedia";
-      if (summary) summary.textContent = "Inventaris Core belum tersedia. Periksa koneksi lalu pilih Muat ulang.";
+      if (count) count.textContent = "Unavailable";
+      if (summary) summary.textContent = "Core inventory is not available yet. Check the connection, then select Reload.";
       if (more) more.hidden = true;
-      list.append(make("p", "access-empty", "Data belum terverifikasi; status tool tidak ditampilkan dari cache lama."));
+      list.append(make("p", "access-empty", "Data is not verified yet; tool status is not shown from a stale cache."));
       return;
     }
     const query = toolState.query;
@@ -1441,16 +1441,16 @@
         default: return true;
       }
     });
-    if (count) count.textContent = data.active + " aktif · " + data.disabled + " nonaktif";
-    if (summary) summary.textContent = filtered.length + " dari " + data.active +
-      " tools · " + data.counts.hostBlocked + " diblokir host policy · " +
-      data.counts.missingProjectGrant + " memerlukan grant terpilih. Pemeriksaan bersifat informatif, bukan izin eksekusi.";
+    if (count) count.textContent = data.active + " active · " + data.disabled + " inactive";
+    if (summary) summary.textContent = filtered.length + " of " + data.active +
+      " tools · " + data.counts.hostBlocked + " blocked by host policy · " +
+      data.counts.missingProjectGrant + " require a selected grant. These checks are informational, not execution permission.";
     if (more) {
       more.hidden = filtered.length <= toolState.shown;
-      more.textContent = "Tampilkan " + Math.min(25, Math.max(0, filtered.length-toolState.shown)) + " berikutnya";
+      more.textContent = "Show " + Math.min(25, Math.max(0, filtered.length-toolState.shown)) + " more";
     }
     if (!filtered.length) {
-      list.append(make("p", "access-empty", "Tidak ada tools yang cocok dengan pencarian dan filter."));
+      list.append(make("p", "access-empty", "No tools match the search and filter."));
       return;
     }
     for (const tool of filtered.slice(0, toolState.shown)) {
@@ -1460,20 +1460,20 @@
       header.append(make("strong", "access-mcp-tool-name", tool.name));
       const flags = make("div", "access-mcp-tool-badges");
       const riskBadge = make("span", "access-mcp-tool-badge " +
-        (tool.risk === "dangerous" ? "is-risky" : ""), tool.risk === "dangerous" ? "Berisiko" : "Read-only");
+        (tool.risk === "dangerous" ? "is-risky" : ""), tool.risk === "dangerous" ? "Risky" : "Read-only");
       const hostBadge = make("span", "access-mcp-tool-badge " +
         (tool.hostBlocked ? "is-blocked" : ""), String(tool.hostReadiness).replace(/_/g," "));
       flags.append(riskBadge,hostBadge);
-      if (tool.capability) flags.append(make("span", "access-mcp-tool-badge", "Proyek: " + tool.capability));
+      if (tool.capability) flags.append(make("span", "access-mcp-tool-badge", "Project: " + tool.capability));
       header.append(flags);
       const description = make("p", "access-mcp-tool-description", String(tool.description || ""));
       const grant = make("p", "access-mcp-tool-grant", toolGrantMessage(tool));
       const oauth = make("p", "access-hint", "OAuth: " +
-        (Array.isArray(tool.oauthScopesRequired) ? tool.oauthScopesRequired.join(" + ") : "perlu verifikasi"));
+        (Array.isArray(tool.oauthScopesRequired) ? tool.oauthScopesRequired.join(" + ") : "verification required"));
       const host = make("p", "access-hint", tool.hostBlocked
-        ? "Tunduk pada Aturan Aktif / policy: " + tool.hostRequirement +
-          " Pastikan grant proyek dan aturan aktif sesuai untuk scope target."
-        : "Aturan aktif: " + tool.hostRequirement);
+        ? "Governed by Active Rules / policy: " + tool.hostRequirement +
+          " Ensure the project grant and active rules match the target scope."
+        : "Active rules: " + tool.hostRequirement);
       const buttons = make("div", "access-mcp-tool-actions");
       if (tool.approvalKind === "project") {
         let actionSelect = null;
@@ -1489,21 +1489,21 @@
               (isGitTool ? "Git " : "") + act + " (" + cap.charAt(0).toUpperCase() + cap.slice(1) + ")",
             ])
           );
-          actionSelect.setAttribute("aria-label", "Pilih operasi untuk " + tool.name);
+          actionSelect.setAttribute("aria-label", "Select an operation for " + tool.name);
           const showAction = () => {
             const act = actionSelect.value;
             const cap = tool.capabilitiesByAction[act];
             const st = tool.actionGrantStates?.[act] || tool.grantState;
-            grant.textContent = (isGitTool ? "Git " : "Aksi ") + act + " memerlukan " + cap + ". " +
-              (st === "granted" ? "Akses proyek aktif dalam scope proyek; Aturan Aktif berlaku sebagai perlindungan kedua." :
-                st === "missing" ? "Akses proyek untuk tindakan ini belum diberikan (default ditolak)." :
+            grant.textContent = (isGitTool ? "Git " : "Action ") + act + " requires " + cap + ". " +
+              (st === "granted" ? "Project access is active within the project scope; Active Rules apply as a second protection layer." :
+                st === "missing" ? "Project access for this action has not been granted (default deny)." :
                   toolGrantMessage(tool));
           };
           actionSelect.addEventListener("change", showAction);
           buttons.append(actionSelect);
           showAction();
         }
-        const review = action("Tinjau Izin Proyek", "access-audit-refresh", () => {
+        const review = action("Review Project Permission", "access-audit-refresh", () => {
           const capability = tool.capabilitiesByAction
             ? tool.capabilitiesByAction[actionSelect?.value] : tool.capability;
           reviewToolCapability(tool, capability);
@@ -1514,10 +1514,10 @@
       if (tool.hostBlocked || tool.operationStatus === "file_rules_required") {
         const isDesktopTool = tool.name === "superagent_desktop_ui" ||
           String(tool.hostRequirement || "").toLowerCase().includes("desktop");
-        const inspect = action("Periksa Kebijakan Host", "access-audit-refresh", () => {
+        const inspect = action("Inspect Host Policy", "access-audit-refresh", () => {
           setRuleFilter(isDesktopTool ? "desktop" : "file");
           setActiveTab("rules");
-          status("Aturan host terpisah dari grant proyek. Tool uncertified memerlukan implementasi sertifikasi; membuat aturan Allow tidak otomatis memperbaikinya.", "warning");
+          status("Host rules are separate from the project grant. Uncertified tools require a certification implementation; creating an Allow rule does not fix them automatically.", "warning");
         });
         inspect.id = "access-mcp-tool-host-" + tool.name;
         buttons.append(inspect);
@@ -1526,7 +1526,7 @@
         inspectToolMatrix(tool);
       });
       inspectMatrix.id = "access-mcp-tool-matrix-" + tool.name;
-      inspectMatrix.title = "Inspeksi Unified Capability Matrix dan status Preflight";
+      inspectMatrix.title = "Inspect the Unified Capability Matrix and Preflight status";
       buttons.append(inspectMatrix);
       row.append(header, description, grant, oauth, host, buttons);
       list.append(row);
@@ -1551,7 +1551,7 @@
       if (!data?.success || !Array.isArray(data.tools) ||
           !Number.isSafeInteger(data.active) || data.active !== data.tools.length ||
           data.tools.length > 512 || new Set(data.tools.map(t => t.name)).size !== data.tools.length)
-        throw Error("Core mengirim katalog tools yang tidak lengkap/valid.");
+        throw Error("Core returned an incomplete or invalid tool catalog.");
       mcpCache.tools = data;
       renderMcpToolCatalog();
     } catch (error) {
@@ -1560,8 +1560,8 @@
       renderMcpToolCatalog();
       const summary = $("access-mcp-tool-summary");
       if (summary) summary.textContent =
-        "Inventaris tools gagal dimuat: " + String(error?.message || error) +
-        ". Tidak ada izin yang otomatis diberikan.";
+        "Failed to load tool inventory: " + String(error?.message || error) +
+        ". No permission is granted automatically.";
     } finally {
       if (seq === toolState.requestSeq && button) button.disabled = false;
     }
@@ -1578,11 +1578,11 @@
     for (const req of legacy) {
       const row = make("article", "access-mcp-request-card");
       row.dataset.requestId = String(req.requestId || "");
-      row.append(make("strong", "", "Permintaan lama · " + String(req.subject || "MCP client")),
-        make("p", "access-hint", "Izin koneksi Execute global sudah tidak berlaku. Jangan dipindahkan ke grant proyek otomatis."));
-      const deny = action("Tolak permintaan lama", "access-revoke", async () => {
+      row.append(make("strong", "", "Legacy request · " + String(req.subject || "MCP client")),
+        make("p", "access-hint", "Global Execute connection permission is no longer valid. Do not migrate it to an automatic project grant."));
+      const deny = action("Deny legacy request", "access-revoke", async () => {
         deny.disabled = true;
-        try { await executeMcpDecision("deny", req.requestId, "Penolakan permintaan lama"); }
+        try { await executeMcpDecision("deny", req.requestId, "Legacy request denial"); }
         finally { deny.disabled = false; }
       });
       row.append(deny);
@@ -1613,7 +1613,7 @@
       const legacyConnectionRequest = mcpTarget.projectId === "mcp-connection";
       if (legacyConnectionRequest) {
         if (state.activeTab !== "mcp") setActiveTab("mcp");
-        status("Permintaan izin koneksi lama tidak berlaku. Buka penolakan permintaan lama di Akses Proyek; buat grant baru pada proyek terdaftar jika diperlukan.", "warning");
+        status("Legacy connection permission requests are no longer valid. Open the legacy request denial in Project Access; create a new grant on a registered project if needed.", "warning");
       } else if (state.activeTab !== "requests" && state.activeTab !== "mcp") {
         setActiveTab("requests");
       }
@@ -1647,21 +1647,21 @@
     const node = $(id);
     if (!node) return;
     node.hidden = problems.length === 0;
-    node.textContent = problems.length ? "Data belum lengkap: " + problems.join(" · ") +
-      ". Periksa koneksi Core lalu klik Muat ulang. Data lama (jika ada) belum diverifikasi ulang." : "";
+    node.textContent = problems.length ? "Incomplete data: " + problems.join(" · ") +
+      ". Check the Core connection, then select Reload. Older data (if any) has not been re-verified." : "";
   }
 
   function humanMcpTarget(req) {
-    return req.projectId === "mcp-connection" ? "Permintaan lama (tidak berlaku)" :
-      String(req.projectName || req.projectId || "Proyek");
+    return req.projectId === "mcp-connection" ? "Legacy request (no longer valid)" :
+      String(req.projectName || req.projectId || "Project");
   }
 
   function notifyMcpDecision(kind, label, requestId) {
     window.TrayFeedback?.notify?.({
       kind,
       message: kind === "success"
-        ? label + " berhasil."
-        : label + " gagal. Lihat detail pada Access Manager.",
+        ? label + " succeeded."
+        : label + " failed. See details in Access Manager.",
       scope: "security",
       dedupeKey: "mcp-project-access:" + requestId + ":" + kind,
     });
@@ -1672,19 +1672,19 @@
       const result = await invoke("mcp_project_access_action", {
         action: actionName, payload: { requestId, ...(capabilities ? { capabilities } : {}) },
       });
-      if (!result?.success) throw Error(result?.error || "Core menolak tindakan ini.");
+      if (!result?.success) throw Error(result?.error || "Core rejected this action.");
     } catch (error) {
-      status(label + " gagal: " + String(error?.message || error), "error");
+      status(label + " failed: " + String(error?.message || error), "error");
       notifyMcpDecision("error", label, requestId);
       return;
     }
 
-    status(label + " berhasil.", "success");
+    status(label + " succeeded.", "success");
     notifyMcpDecision("success", label, requestId);
     try {
       await refreshMcpRequests({ queueIfBusy: true });
     } catch (error) {
-      status(label + " berhasil, tetapi daftar permintaan gagal dimuat: " +
+      status(label + " succeeded, but the request list failed to load: " +
         String(error?.message || error), "warning");
     }
   }
@@ -1694,12 +1694,12 @@
     if (!root) return;
     root.replaceChildren();
     if (!Array.isArray(requests)) {
-      root.append(make("p", "access-empty", "Permintaan belum dapat dimuat. Gunakan Muat ulang."));
+      root.append(make("p", "access-empty", "Requests could not be loaded yet. Use Reload."));
       return;
     }
     if (!requests.length) {
-      root.append(make("p", "access-empty", "Tidak ada permintaan izin " +
-        (isConnection ? "koneksi" : "proyek") + " yang menunggu persetujuan."));
+      root.append(make("p", "access-empty", "No " +
+        (isConnection ? "connection" : "project") + " permission requests pending approval."));
       return;
     }
     for (const req of requests) {
@@ -1709,12 +1709,12 @@
       const ownerName = typeof req.ownerConnectionName === "string" &&
         req.ownerConnectionName.trim() ? req.ownerConnectionName : null;
       title.append(
-        make("strong", "", ownerName || String(req.subject || "Identitas MCP tidak dikenal")),
+        make("strong", "", ownerName || String(req.subject || "Unknown MCP identity")),
         make("span", "access-mcp-meta", String(req.mode || "") +
-          " · " + (req.createdAt ? new Date(req.createdAt).toLocaleString() : "Waktu tidak tersedia"))
+          " · " + (req.createdAt ? new Date(req.createdAt).toLocaleString() : "Time unavailable"))
       );
       const ownerSubtitle = ownerName
-        ? make("div", "access-mcp-meta", "Nama dari persetujuan OAuth · identitas: " + String(req.subject || "(tidak diketahui)"))
+        ? make("div", "access-mcp-meta", "Name from OAuth approval · identity: " + String(req.subject || "(unknown)"))
         : null;
       const scope = make("div", "access-mcp-target", humanMcpTarget(req));
       const pathAndReason = [String(req.projectPath || ""), String(req.reason || "")].filter(Boolean).join(" · ");
@@ -1728,21 +1728,21 @@
         chips.append(checkLabel);
       }
       const actions = make("div", "access-mcp-actions");
-      const approve = action("Tinjau & Setujui", "access-submit", async () => {
+      const approve = action("Review & Approve", "access-submit", async () => {
         const target = humanMcpTarget(req);
         const selected = selections.filter(item => item.input?.checked).map(item => item.capability);
         if (!selected.length) {
-          status("Pilih setidaknya satu capability yang akan disetujui.", "warning");
+          status("Select at least one capability to approve.", "warning");
           return;
         }
         // Human confirmation happens via the Access Manager click and Rust main-window focus guard.
         approve.disabled = true;
-        try { await executeMcpDecision("approve", req.requestId, "Persetujuan " + target, selected); }
+        try { await executeMcpDecision("approve", req.requestId, "Approval " + target, selected); }
         finally { approve.disabled = false; }
       });
-      const deny = action("Tolak", "access-revoke", async () => {
+      const deny = action("Deny", "access-revoke", async () => {
         deny.disabled = true;
-        try { await executeMcpDecision("deny", req.requestId, "Penolakan " + humanMcpTarget(req)); }
+        try { await executeMcpDecision("deny", req.requestId, "Denial " + humanMcpTarget(req)); }
         finally { deny.disabled = false; }
       });
       actions.append(approve, deny);
@@ -1777,22 +1777,22 @@
     const subIncoming = $("access-req-subtab-incoming");
     const subRules = $("access-req-subtab-rules");
     const subDesktop = $("access-req-subtab-desktop");
-    if (subAll) subAll.textContent = "Semua (" + (allKnown ? total : "!") + ")";
-    if (subIncoming) subIncoming.textContent = "Permintaan Akses Masuk (" + (projectKnown ? projectPending.length : "!") + ")";
-    if (subRules) subRules.textContent = "Permintaan Aturan Aktif (" + (rulesKnown ? rulePending.length : "!") + ")";
+    if (subAll) subAll.textContent = "All (" + (allKnown ? total : "!") + ")";
+    if (subIncoming) subIncoming.textContent = "Incoming Access Requests (" + (projectKnown ? projectPending.length : "!") + ")";
+    if (subRules) subRules.textContent = "Active Rule Requests (" + (rulesKnown ? rulePending.length : "!") + ")";
     if (subDesktop) subDesktop.textContent = "Desktop Live (" + (desktopKnown ? desktopPending.length : "!") + ")";
     if ($("access-req-center-incoming-count")) {
-      $("access-req-center-incoming-count").textContent = projectKnown ? projectPending.length + " permintaan" : "Data tidak tersedia";
+      $("access-req-center-incoming-count").textContent = projectKnown ? projectPending.length + (projectPending.length === 1 ? " request" : " requests") : "Data unavailable";
     }
     if ($("access-req-center-rules-count")) {
-      $("access-req-center-rules-count").textContent = rulesKnown ? rulePending.length + " permintaan" : "Data tidak tersedia";
+      $("access-req-center-rules-count").textContent = rulesKnown ? rulePending.length + (rulePending.length === 1 ? " request" : " requests") : "Data unavailable";
     }
     if ($("access-req-center-desktop-count")) {
-      $("access-req-center-desktop-count").textContent = desktopKnown ? desktopPending.length + " menunggu" : "Data tidak tersedia";
+      $("access-req-center-desktop-count").textContent = desktopKnown ? desktopPending.length + " pending" : "Data unavailable";
     }
     const permitBadge = $("access-rules-pending-permit-badge");
     if (permitBadge) {
-      permitBadge.textContent = rulePending.length + " permintaan";
+      permitBadge.textContent = rulePending.length + (rulePending.length === 1 ? " request" : " requests");
       permitBadge.className = "access-nav-tab-badge" + (rulePending.length > 0 ? " pending" : " zero");
     }
   }
@@ -1820,16 +1820,16 @@
     if (list) {
       list.replaceChildren();
       if (!pending.length) {
-        list.append(make("p", "access-empty", "Tidak ada permintaan aturan aktif yang menunggu persetujuan."));
+        list.append(make("p", "access-empty", "No active rule requests pending approval."));
       } else {
         for (const req of pending) {
           const card = make("article", "access-mcp-request-card");
           card.dataset.requestId = String(req.id || "");
           const headLine = make("div", "access-mcp-request-head");
           const kindBadge = make("span", "access-scope-badge " + (req.kind === "file" ? "file" : "desktop"),
-            req.kind === "file" ? "File & Folder" : "Aplikasi Desktop");
+            req.kind === "file" ? "File & Folder" : "Desktop Application");
           const effectBadge = make("span", "access-rule-effect " + (req.effect === "deny" ? "deny" : "allow"),
-            req.effect === "deny" ? "Blokir" : "Izinkan");
+            req.effect === "deny" ? "Block" : "Allow");
           const leftHead = make("div", "access-rule-header");
           leftHead.append(make("strong", "", String(req.sourceName || "MCP / Host Client")), kindBadge, effectBadge);
           headLine.append(
@@ -1837,7 +1837,7 @@
             make("span", "access-mcp-meta", req.createdAt ? new Date(req.createdAt).toLocaleString() : "")
           );
 
-          const scopeText = String(req.targetPath || "") + (req.kind === "file" && req.recursive ? " (termasuk subfolder)" : "");
+          const scopeText = String(req.targetPath || "") + (req.kind === "file" && req.recursive ? " (including subfolders)" : "");
           const scopeEl = make("div", "access-mcp-target access-mcp-mono", scopeText);
           const reasonEl = req.reason ? make("p", "access-mcp-description", String(req.reason)) : null;
 
@@ -1850,10 +1850,10 @@
           }
 
           const actions = make("div", "access-mcp-actions");
-          const approveBtn = action("Tinjau & Simpan ke Aturan Aktif", "access-submit", async () => {
+          const approveBtn = action("Review & Save to Active Rules", "access-submit", async () => {
             const selectedOps = opSelections.filter(item => item.input?.checked).map(item => item.op);
             if (!selectedOps.length) {
-              status("Pilih minimal satu operasi untuk aturan aktif.", "warning");
+              status("Select at least one operation for the active rule.", "warning");
               return;
             }
             approveBtn.disabled = true;
@@ -1873,14 +1873,14 @@
               }
               renderPendingRuleRequests();
               void refreshAuditLog();
-              status("Permintaan aturan aktif disetujui dan disimpan permanen.", "success");
+              status("Active rule request approved and saved permanently.", "success");
             } catch (error) {
-              status("Persetujuan aturan aktif gagal: " + String(error?.message || error), "error");
+              status("Failed to approve the active rule request: " + String(error?.message || error), "error");
             } finally {
               approveBtn.disabled = false;
             }
           });
-          const denyBtn = action("Tolak", "access-revoke", async () => {
+          const denyBtn = action("Deny", "access-revoke", async () => {
             denyBtn.disabled = true;
             try {
               const next = await invoke("deny_pending_active_rule_request", { requestId: req.id });
@@ -1891,9 +1891,9 @@
               }
               renderPendingRuleRequests();
               void refreshAuditLog();
-              status("Permintaan aturan aktif ditolak.", "success");
+              status("Active rule request denied.", "success");
             } catch (error) {
-              status("Penolakan aturan aktif gagal: " + String(error?.message || error), "error");
+              status("Failed to deny the active rule request: " + String(error?.message || error), "error");
             } finally {
               denyBtn.disabled = false;
             }
@@ -1908,7 +1908,7 @@
     if (histList) {
       histList.replaceChildren();
       if (!decided.length) {
-        histList.append(make("p", "access-empty", "Belum ada riwayat keputusan aturan aktif."));
+        histList.append(make("p", "access-empty", "No active rule decision history yet."));
       } else {
         for (const req of decided.slice(0, 20)) {
           const row = make("div", "access-mcp-history-row");
@@ -1918,7 +1918,7 @@
           h.append(
             make("strong", "", String(req.targetPath || "")),
             make("span", "access-mcp-state access-mcp-state-" + String(req.status || "unknown"),
-              req.status === "approved" ? "Disetujui" : "Ditolak")
+              req.status === "approved" ? "Approved" : "Denied")
           );
           const meta = make("span", "access-mcp-meta",
             String(req.sourceName || "Client") + " · " +
@@ -1972,8 +1972,8 @@
         throw Error(result?.error || "Native Tray did not confirm the Desktop UI decision.");
       }
       status(decision === "approve"
-        ? "Permintaan Desktop UI disetujui melalui dialog native. Agent harus menggunakan ID permintaan untuk membuka sesi."
-        : "Permintaan Desktop UI ditolak melalui dialog native.", "success");
+        ? "Desktop UI request approved through the native dialog. The agent must use the request ID to open the session."
+        : "Desktop UI request denied through the native dialog.", "success");
       window.TrayFeedback?.notify?.({
         kind: "success",
         message: decision === "approve" ? "Desktop UI session approved once." : "Desktop UI session request denied.",
@@ -1981,7 +1981,7 @@
         dedupeKey: "desktop-ui-session:" + requestId + ":" + decision,
       });
     } catch (error) {
-      status("Keputusan Desktop UI gagal atau dibatalkan: " + String(error?.message || error), "error");
+      status("Desktop UI decision failed or was cancelled: " + String(error?.message || error), "error");
     } finally {
       await refreshDesktopUiSessionRequests();
       if (button) button.disabled = false;
@@ -2011,7 +2011,7 @@
     if (list) {
       list.replaceChildren();
       if (!pending.length) {
-        list.append(make("p", "access-empty", "Tidak ada permintaan Desktop Live yang menunggu persetujuan."));
+        list.append(make("p", "access-empty", "No Desktop Live requests pending approval."));
       } else {
         for (const req of pending) {
           const card = make("article", "access-mcp-request-card");
@@ -2025,16 +2025,16 @@
             "PID " + req.pid + " · " + req.nativeId);
           const meta = make("p", "access-mcp-meta",
             req.principalId + " · " + new Date(req.createdAt).toLocaleString() +
-            " · " + Math.round(req.ttlMs / 60_000) + " menit sesi");
+            " · " + Math.round(req.ttlMs / 60_000) + " min session");
           const reason = make("p", "access-mcp-description", req.reason);
           const expiry = make("p", "access-hint",
-            "Permintaan berakhir " + new Date(req.expiresAt).toLocaleString() +
-            ". Persetujuan ini hanya sekali untuk sesi tepat ini.");
+            "Request expires " + new Date(req.expiresAt).toLocaleString() +
+            ". This approval is one-time for this exact session.");
           const actions = make("div", "access-mcp-actions");
-          const approve = action("Tinjau & Setujui", "access-submit", async () => {
+          const approve = action("Review & Approve", "access-submit", async () => {
             await executeDesktopUiSessionRequestDecision("approve", req.requestId, approve);
           });
-          const deny = action("Tolak", "access-revoke", async () => {
+          const deny = action("Deny", "access-revoke", async () => {
             await executeDesktopUiSessionRequestDecision("deny", req.requestId, deny);
           });
           actions.append(approve, deny);
@@ -2046,7 +2046,7 @@
     if (histList) {
       histList.replaceChildren();
       if (!decided.length) {
-        histList.append(make("p", "access-empty", "Belum ada riwayat keputusan Desktop UI."));
+        histList.append(make("p", "access-empty", "No Desktop UI decision history yet."));
       } else {
         for (const req of decided.slice(0, 30)) {
           const row = make("div", "access-mcp-history-row");
@@ -2055,10 +2055,10 @@
           const head = make("div", "access-mcp-history-head");
           const label = req.application + " · " + req.title;
           const statusLabel = ({
-            approved: "Disetujui · menunggu dipakai",
-            denied: "Ditolak",
-            consumed: "Dipakai",
-            expired: "Kedaluwarsa",
+            approved: "Approved · awaiting use",
+            denied: "Denied",
+            consumed: "Used",
+            expired: "Expired",
           })[req.status] || req.status;
           head.append(
             make("strong", "", label),
@@ -2104,14 +2104,14 @@
     const introHead = make("div", "access-mcp-intro-head");
     const introCopy = make("div", "access-mcp-intro-copy");
     introCopy.append(
-      make("h3", "", "Pusat Permintaan"),
+      make("h3", "", "Request Center"),
       make("p", "access-mcp-description",
-        "Kelola permintaan akses proyek, aturan host, dan sesi Desktop Live, sekaligus meninjau riwayat keputusan akses proyek dalam satu tempat.")
+        "Manage project access requests, host rules, and Desktop Live sessions, and review project access decision history in one place.")
     );
     const introActions = make("div", "access-mcp-pending-controls");
-    const toggleNewRuleReq = action("+ Ajukan Permintaan Aturan Aktif", "access-submit", () => {
+    const toggleNewRuleReq = action("+ Submit Active Rule Request", "access-submit", () => {
       ruleReqForm.hidden = !ruleReqForm.hidden;
-      toggleNewRuleReq.textContent = ruleReqForm.hidden ? "+ Ajukan Permintaan Aturan Aktif" : "Tutup Form";
+      toggleNewRuleReq.textContent = ruleReqForm.hidden ? "+ Submit Active Rule Request" : "Close Form";
     });
     toggleNewRuleReq.id = "access-req-new-rule-toggle";
     const requestLoadError = make("div", "access-mcp-load-error");
@@ -2119,7 +2119,7 @@
     requestLoadError.setAttribute("role", "alert");
     requestLoadError.setAttribute("aria-live", "assertive");
     requestLoadError.hidden = true;
-    const refreshAllBtn = action("Muat ulang", "access-audit-refresh", async () => {
+    const refreshAllBtn = action("Reload", "access-audit-refresh", async () => {
       if (refreshAllBtn.disabled) return;
       refreshAllBtn.disabled = true;
       refreshAllBtn.textContent = "Loading…";
@@ -2159,7 +2159,7 @@
         status("Request Center refresh failed: " + String(error?.message || error), "error");
       } finally {
         refreshAllBtn.disabled = false;
-        refreshAllBtn.textContent = "Muat ulang";
+        refreshAllBtn.textContent = "Reload";
         refreshAllBtn.setAttribute("aria-busy", "false");
       }
     });
@@ -2169,11 +2169,11 @@
 
     const subBar = make("div", "access-req-center-subtabs");
     const subTabs = make("div", "access-filter-tabs");
-    const subAll = action("Semua (0)", "access-filter-btn active", () => setRequestSubTab("all"));
+    const subAll = action("All (0)", "access-filter-btn active", () => setRequestSubTab("all"));
     subAll.id = "access-req-subtab-all";
-    const subIncoming = action("Permintaan Akses Masuk (0)", "access-filter-btn", () => setRequestSubTab("incoming"));
+    const subIncoming = action("Incoming Access Requests (0)", "access-filter-btn", () => setRequestSubTab("incoming"));
     subIncoming.id = "access-req-subtab-incoming";
-    const subRules = action("Permintaan Aturan Aktif (0)", "access-filter-btn", () => setRequestSubTab("rules"));
+    const subRules = action("Active Rule Requests (0)", "access-filter-btn", () => setRequestSubTab("rules"));
     subRules.id = "access-req-subtab-rules";
     const subDesktop = action("Desktop Live (0)", "access-filter-btn", () => setRequestSubTab("desktop"));
     subDesktop.id = "access-req-subtab-desktop";
@@ -2185,16 +2185,16 @@
     ruleReqForm.hidden = true;
     const reqSourceInput = make("input", "access-search");
     reqSourceInput.id = "access-req-rule-source";
-    reqSourceInput.placeholder = "Contoh: Gemini MCP / T-Line";
+    reqSourceInput.placeholder = "Example: Gemini MCP / T-Line";
     reqSourceInput.value = "MCP Client";
     const reqKindSelect = select("access-req-rule-kind", [
-      ["file", "File & Folder Host"],
-      ["desktop", "Aplikasi Desktop"],
+      ["file", "Host File & Folder"],
+      ["desktop", "Desktop Application"],
     ]);
     const reqPathInput = make("input", "access-search");
     reqPathInput.id = "access-req-rule-path";
-    reqPathInput.placeholder = "Pilih folder atau file...";
-    const pickDirBtn = action("Pilih Folder", "access-revoke", async () => {
+    reqPathInput.placeholder = "Select a folder or file...";
+    const pickDirBtn = action("Select Folder", "access-revoke", async () => {
       const chosen = await invoke("pick_permanent_access_path", { directory: true }).catch(() => null);
       if (typeof chosen === "string" && chosen) {
         reqPathInput.value = chosen;
@@ -2202,7 +2202,7 @@
       }
     });
     pickDirBtn.id = "access-req-pick-dir";
-    const pickFileBtn = action("Pilih File", "access-revoke", async () => {
+    const pickFileBtn = action("Select File", "access-revoke", async () => {
       const chosen = await invoke("pick_permanent_access_path", { directory: false }).catch(() => null);
       if (typeof chosen === "string" && chosen) {
         reqPathInput.value = chosen;
@@ -2210,7 +2210,7 @@
       }
     });
     pickFileBtn.id = "access-req-pick-file";
-    const pickExeBtn = action("Pilih .exe", "access-revoke", async () => {
+    const pickExeBtn = action("Select .exe", "access-revoke", async () => {
       const chosen = await invoke("pick_permanent_access_executable").catch(() => null);
       if (typeof chosen === "string" && chosen) {
         reqPathInput.value = chosen;
@@ -2221,10 +2221,10 @@
     const pathRow = make("div", "access-project-target access-req-span-all");
     pathRow.append(reqPathInput, pickDirBtn, pickFileBtn, pickExeBtn);
 
-    const reqRecCheck = checkbox("access-req-rule-recursive", "Berlaku rekursif untuk subfolder", true);
+    const reqRecCheck = checkbox("access-req-rule-recursive", "Apply recursively to subfolders", true);
     const reqReasonInput = make("input", "access-search");
     reqReasonInput.id = "access-req-rule-reason";
-    reqReasonInput.placeholder = "Alasan permintaan aturan aktif...";
+    reqReasonInput.placeholder = "Reason for the active rule request...";
 
     const opsRow = make("div", "access-req-rule-ops access-req-span-all");
     const fileOpsWrap = make("div", "access-req-rule-ops");
@@ -2254,8 +2254,8 @@
       fileOpsWrap.hidden = isDesktop;
       desktopOpsWrap.hidden = !isDesktop;
       reqPathInput.placeholder = isDesktop
-        ? "Pilih file .exe aplikasi desktop..."
-        : "Pilih folder atau file...";
+        ? "Select a desktop application .exe file..."
+        : "Select a folder or file...";
     };
     reqKindSelect.addEventListener("change", () => {
       reqPathInput.value = "";
@@ -2263,13 +2263,13 @@
     });
     syncReqFormKind();
 
-    const submitRuleReqBtn = action("Kirim ke Pusat Permintaan & Notifikasi OS", "access-submit access-req-span-all", async () => {
+    const submitRuleReqBtn = action("Send to Request Center & OS Notification", "access-submit access-req-span-all", async () => {
       const isDesktop = reqKindSelect.value === "desktop";
       const targetPath = reqPathInput.value.trim();
       if (!targetPath) {
         status(isDesktop
-          ? "Pilih file .exe aplikasi terlebih dahulu."
-          : "Pilih path folder/file terlebih dahulu.", "warning");
+          ? "Select the application .exe file first."
+          : "Select the folder/file path first.", "warning");
         return;
       }
       const ops = [];
@@ -2282,7 +2282,7 @@
         if (opDelete.firstChild.checked) ops.push("delete");
       }
       if (!ops.length) {
-        status("Pilih minimal satu operasi.", "warning");
+        status("Select at least one operation.", "warning");
         return;
       }
       submitRuleReqBtn.disabled = true;
@@ -2294,29 +2294,29 @@
           targetPath,
           recursive: isDesktop ? false : Boolean(reqRecCheck.firstChild.checked),
           operations: ops,
-          reason: reqReasonInput.value.trim() || "Permintaan aturan aktif baru",
+          reason: reqReasonInput.value.trim() || "New active rule request",
         });
         reqPathInput.value = "";
         reqReasonInput.value = "";
         reqKindSelect.value = "file";
         syncReqFormKind();
         ruleReqForm.hidden = true;
-        toggleNewRuleReq.textContent = "+ Ajukan Permintaan Aturan Aktif";
+        toggleNewRuleReq.textContent = "+ Submit Active Rule Request";
         await refreshPendingRuleRequests();
-        status("Permintaan aturan aktif dikirim dan notifikasi OS dipicu.", "success");
+        status("Active rule request submitted and the OS notification triggered.", "success");
       } catch (error) {
-        status("Gagal mengirim permintaan aturan aktif: " + String(error?.message || error), "error");
+        status("Failed to submit the active rule request: " + String(error?.message || error), "error");
       } finally {
         submitRuleReqBtn.disabled = false;
       }
     });
 
     ruleReqForm.append(
-      field("Sumber / Koneksi Pemohon", reqSourceInput),
-      field("Jenis Aturan", reqKindSelect),
+      field("Requesting Source / Connection", reqSourceInput),
+      field("Rule Type", reqKindSelect),
       pathRow,
       reqRecCheck,
-      field("Catatan / Alasan", reqReasonInput),
+      field("Note / Reason", reqReasonInput),
       opsRow,
       submitRuleReqBtn
     );
@@ -2329,48 +2329,48 @@
     const incomingCard = make("section", "access-stored access-mcp-card");
     incomingCard.id = "access-req-center-incoming-card";
     const incomingHead = make("div", "access-stored-head");
-    const incomingTitle = make("h3", "", "Permintaan Akses Masuk");
-    const incomingBadge = make("span", "access-count", "0 permintaan");
+    const incomingTitle = make("h3", "", "Incoming Access Requests");
+    const incomingBadge = make("span", "access-count", "0 requests");
     incomingBadge.id = "access-req-center-incoming-count";
     incomingHead.append(incomingTitle, incomingBadge);
     const incomingList = make("div", "access-mcp-list");
     incomingList.id = "access-req-center-incoming-list";
     incomingCard.append(
       incomingHead,
-      make("p", "access-hint", "Permintaan akses proyek dan hak capability agen MCP yang menunggu persetujuan."),
+      make("p", "access-hint", "Project access requests and MCP agent capability grants pending approval."),
       incomingList
     );
 
     const rulesCard = make("section", "access-stored access-mcp-card");
     rulesCard.id = "access-req-center-rules-card";
     const rulesHead = make("div", "access-stored-head");
-    const rulesTitle = make("h3", "", "Permintaan Aturan Aktif");
-    const rulesBadge = make("span", "access-count", "0 permintaan");
+    const rulesTitle = make("h3", "", "Active Rule Requests");
+    const rulesBadge = make("span", "access-count", "0 requests");
     rulesBadge.id = "access-req-center-rules-count";
     rulesHead.append(rulesTitle, rulesBadge);
     const rulesList = make("div", "access-mcp-list");
     rulesList.id = "access-req-center-rules-list";
-    rulesList.append(make("p", "access-empty", "Tidak ada permintaan aturan aktif yang menunggu persetujuan."));
+    rulesList.append(make("p", "access-empty", "No active rule requests pending approval."));
     rulesCard.append(
       rulesHead,
-      make("p", "access-hint", "Permintaan izin permanen pada file/folder atau aplikasi desktop di host."),
+      make("p", "access-hint", "Requests for permanent permission on host files/folders or desktop applications."),
       rulesList
     );
 
     const desktopCard = make("section", "access-stored access-mcp-card");
     desktopCard.id = "access-req-center-desktop-card";
     const desktopHead = make("div", "access-stored-head");
-    const desktopTitle = make("h3", "", "Permintaan Sesi Desktop Live");
-    const desktopBadge = make("span", "access-count", "0 menunggu");
+    const desktopTitle = make("h3", "", "Desktop Live Session Requests");
+    const desktopBadge = make("span", "access-count", "0 pending");
     desktopBadge.id = "access-req-center-desktop-count";
     desktopHead.append(desktopTitle, desktopBadge);
     const desktopList = make("div", "access-mcp-list");
     desktopList.id = "access-req-center-desktop-list";
-    desktopList.append(make("p", "access-empty", "Tidak ada permintaan Desktop UI yang menunggu persetujuan."));
+    desktopList.append(make("p", "access-empty", "No Desktop UI requests pending approval."));
     desktopCard.append(
       desktopHead,
       make("p", "access-hint",
-        "Persetujuan satu kali untuk sesi lokal desktop_ui. Izin Viewer dan Input tetap terikat pada jendela tepat, masa sesi, serta Aturan Host Permanen. Ini tidak membuka controller PC jarak jauh atau melewati Host File Policy."),
+        "One-time approval for a local desktop_ui session. Viewer and Input permissions remain bound to the exact window, session duration, and Permanent Host Rules. This does not open a remote PC controller or bypass the Host File Policy."),
       desktopList
     );
 
@@ -2380,10 +2380,10 @@
     ruleHistCard.id = "access-req-center-rules-history-card";
     ruleHistCard.hidden = state.requestSubTab !== "rules";
     const ruleHistHead = make("div", "access-stored-head");
-    ruleHistHead.append(make("h3", "", "Riwayat Keputusan Aturan Aktif"));
+    ruleHistHead.append(make("h3", "", "Active Rule Decision History"));
     const ruleHistList = make("div", "access-mcp-list access-mcp-scroll-list");
     ruleHistList.id = "access-req-center-rules-history";
-    ruleHistList.append(make("p", "access-empty", "Belum ada riwayat keputusan aturan aktif."));
+    ruleHistList.append(make("p", "access-empty", "No active rule decision history yet."));
     ruleHistCard.append(ruleHistHead, ruleHistList);
     rulesCard.append(ruleHistCard);
 
@@ -2391,13 +2391,13 @@
     projectHistCard.id = "access-req-center-project-history-card";
     projectHistCard.hidden = state.requestSubTab !== "incoming";
     const projectHistHead = make("div", "access-stored-head");
-    projectHistHead.append(make("h3", "", "Riwayat Akses Proyek"));
+    projectHistHead.append(make("h3", "", "Project Access History"));
     const projectHistList = make("div", "access-mcp-list access-mcp-scroll-list");
     projectHistList.id = "access-mcp-history-list";
-    projectHistList.append(make("p", "access-empty", "Belum ada izin atau keputusan yang tercatat."));
+    projectHistList.append(make("p", "access-empty", "No permissions or decisions recorded yet."));
     projectHistCard.append(
       projectHistHead,
-      make("p", "access-hint", "Keputusan permintaan grant dan pencabutan akses proyek agen MCP."),
+      make("p", "access-hint", "MCP agent project access grant and revocation decisions."),
       projectHistList
     );
     incomingCard.append(projectHistCard);
@@ -2406,10 +2406,10 @@
     desktopHistCard.id = "access-req-center-desktop-history-card";
     desktopHistCard.hidden = state.requestSubTab !== "desktop";
     const desktopHistHead = make("div", "access-stored-head");
-    desktopHistHead.append(make("h3", "", "Riwayat Keputusan Desktop Live"));
+    desktopHistHead.append(make("h3", "", "Desktop Live Decision History"));
     const desktopHistList = make("div", "access-mcp-list access-mcp-scroll-list");
     desktopHistList.id = "access-req-center-desktop-history";
-    desktopHistList.append(make("p", "access-empty", "Belum ada riwayat keputusan Desktop UI."));
+    desktopHistList.append(make("p", "access-empty", "No Desktop UI decision history yet."));
     desktopHistCard.append(desktopHistHead, desktopHistList);
     desktopCard.append(desktopHistCard);
 
@@ -2422,11 +2422,11 @@
     if (!root) return;
     root.replaceChildren();
     if (!Array.isArray(requests)) {
-      root.append(make("p", "access-empty", "Riwayat belum dapat dimuat."));
+      root.append(make("p", "access-empty", "History could not be loaded yet."));
       return;
     }
     if (!requests.length) {
-      root.append(make("p", "access-empty", "Belum ada izin atau keputusan yang tercatat."));
+      root.append(make("p", "access-empty", "No permissions or decisions recorded yet."));
       return;
     }
     const ordered = [...requests].sort((a, b) =>
@@ -2438,19 +2438,19 @@
       const head = make("div", "access-mcp-history-head");
       const title = make("strong", "", humanMcpTarget(req));
       const state = make("span", "access-mcp-state access-mcp-state-" + String(req.status || "unknown"),
-        ({ approved: "Disetujui", denied: "Ditolak", revoked: "Dicabut" })[req.status] || String(req.status || "Tidak diketahui"));
+        ({ approved: "Approved", denied: "Denied", revoked: "Revoked" })[req.status] || String(req.status || "Unknown"));
       head.append(title, state);
       const meta = make("span", "access-mcp-meta",
-        String(req.subject || "Identitas MCP") + " · " +
+        String(req.subject || "MCP Identity") + " · " +
         (Array.isArray(req.capabilities) ? req.capabilities.join(", ") : "") +
         " · " + new Date(req.decidedAt || req.createdAt || Date.now()).toLocaleString());
       details.append(head, meta);
       row.append(details);
       if (req.status === "approved") {
-        const revoke = action("Cabut Izin", "access-revoke", async () => {
+        const revoke = action("Revoke Permission", "access-revoke", async () => {
           // Native dialog confirms the exact grant before it is revoked.
           revoke.disabled = true;
-          try { await executeMcpDecision("revoke", req.requestId, "Pencabutan izin"); }
+          try { await executeMcpDecision("revoke", req.requestId, "Permission revocation"); }
           finally { revoke.disabled = false; }
         });
         row.append(revoke);
@@ -2464,12 +2464,12 @@
     if (!node) return;
     const current = node.value;
     node.replaceChildren(option("", identities?.length ?
-      "Pilih identitas yang terverifikasi..." : "Belum ada identitas yang terverifikasi"));
+      "Select a verified identity..." : "No verified identities yet"));
     for (const identity of identities || []) {
       if (!identity?.identityHandle || !identity?.subject) continue;
       const recent = Array.isArray(identity.scopes) && identity.scopes.length === 0;
       node.append(option(identity.identityHandle,
-        identity.subject + " · " + identity.mode + (recent ? " (permintaan terbaru)" : "") +
+        identity.subject + " · " + identity.mode + (recent ? " (latest request)" : "") +
         " · " + identity.identityHandle));
     }
     if ((identities || []).some(identity => identity.identityHandle === current)) node.value = current;
@@ -2481,9 +2481,9 @@
     if (!root || !summary) return;
     root.replaceChildren();
     if (result?.state !== "verified" || !Array.isArray(result?.clients)) {
-      summary.textContent = "Tidak tersedia";
+      summary.textContent = "Unavailable";
       root.append(make("p", "access-empty",
-        "Core belum menerima daftar sesi dari MCP owner yang terverifikasi. Ini bukan bukti bahwa MCP terputus; periksa target Core dan Runtime Detection."));
+        "Core has not received a session list from the verified MCP owner. This is not proof that MCP is disconnected; check the Core target and Runtime Detection."));
       return;
     }
     const clients = result.clients;
@@ -2495,21 +2495,21 @@
       Number.isSafeInteger(client.inFlight) && client.inFlight >= 0 &&
       Number.isSafeInteger(client.lastSeenAt));
     if (!valid) {
-      summary.textContent = "Data tidak valid";
+      summary.textContent = "Invalid data";
       root.append(make("p", "access-empty",
-        "Inventaris sesi MCP tidak lolos validasi. Data ditolak, bukan ditampilkan sebagai koneksi terverifikasi."));
+        "The MCP session inventory failed validation. The data is rejected rather than shown as verified connections."));
       return;
     }
     const principals = new Set(clients.map(client => client.principalHandle)).size;
-    summary.textContent = clients.length + " sesi · " + principals + " identitas";
+    summary.textContent = clients.length + (clients.length === 1 ? " session" : " sessions") + " · " + principals + (principals === 1 ? " identity" : " identities");
     if (!clients.length) {
-      root.append(make("p", "access-empty", "Tidak ada sesi MCP aktif yang terdeteksi pada MCP owner ini."));
+      root.append(make("p", "access-empty", "No active MCP sessions detected on this MCP owner."));
       return;
     }
     for (const client of clients) {
       const row = make("div", "access-mcp-identity-row");
       const reportedName = typeof client.claimedClientName === "string" &&
-        client.claimedClientName.trim() ? client.claimedClientName : "Klien MCP tanpa nama";
+        client.claimedClientName.trim() ? client.claimedClientName : "Unnamed MCP client";
       const assignedName = typeof client.ownerConnectionName === "string" &&
         client.ownerConnectionName.trim() ? client.ownerConnectionName : null;
       const head = make("div", "access-mcp-row-head");
@@ -2517,18 +2517,18 @@
         (client.authMode === "oauth" ? "OAuth" : "Bearer") + " · " + client.state);
       head.append(
         make("strong", "", assignedName
-          ? assignedName + " (nama dari persetujuan OAuth)"
-          : reportedName + " (nama dari klien)"),
+          ? assignedName + " (name from OAuth approval)"
+          : reportedName + " (name from client)"),
         badge
       );
       row.append(
         head,
         ...(assignedName ? [make("span", "access-mcp-meta",
-          "Aplikasi melaporkan: " + reportedName)] : []),
+          "Application reports: " + reportedName)] : []),
         make("span", "access-mcp-meta access-mcp-mono",
-          client.inFlight + " permintaan aktif · " +
+          client.inFlight + " active requests · " +
           client.principalHandle + " · " + client.sessionHandle +
-          " · terakhir " + new Date(client.lastSeenAt).toLocaleString()),
+          " · last seen " + new Date(client.lastSeenAt).toLocaleString()),
       );
       root.append(row);
     }
@@ -2586,50 +2586,50 @@
       (record.ownerConnectionName == null ||
         (typeof record.ownerConnectionName === "string" && record.ownerConnectionName.length <= 64)));
     if (!valid) {
-      summary.textContent = "Data tidak valid";
-      root.append(make("p", "access-empty", "Catatan koneksi tidak lolos validasi."));
+      summary.textContent = "Invalid data";
+      root.append(make("p", "access-empty", "The connection records failed validation."));
       return;
     }
     const live = verified || fallback;
     const online = live ? registrations.filter(row => row.status === "connected").length : 0;
-    summary.textContent = registrations.length + " koneksi · " + online +
-      (live ? " terhubung" : " status tidak terverifikasi");
+    summary.textContent = registrations.length + (registrations.length === 1 ? " connection" : " connections") + " · " + online +
+      (live ? " connected" : " status unverified");
     if (!registrations.length) {
       root.append(make("p", "access-empty",
         result?.state === "verified"
-          ? "Belum ada identitas koneksi yang terdeteksi pada sesi MCP saat ini."
-          : "Data koneksi belum tersedia. Tidak ada koneksi yang dinyatakan offline tanpa verifikasi owner."));
+          ? "No connection identities detected in the current MCP sessions yet."
+          : "Connection data is not available yet. No connection is reported offline without owner verification."));
       return;
     }
     for (const record of registrations) {
       const row = make("div", "access-mcp-identity-row");
-      const name = record.ownerConnectionName || record.reportedClientName || "Klien MCP tanpa nama";
+      const name = record.ownerConnectionName || record.reportedClientName || "Unnamed MCP client";
       const head = make("div", "access-mcp-row-head");
       const statusText = live
-        ? (record.status === "connected" ? "Terhubung" : "Terputus")
-        : "Status belum terverifikasi";
+        ? (record.status === "connected" ? "Connected" : "Disconnected")
+        : "Status not verified yet";
       const statusTone = live
         ? (record.status === "connected" ? "active" : "idle")
         : "unverified";
       head.append(
         make("strong", "", name + (record.ownerConnectionName
-          ? " (nama dari persetujuan OAuth)" : " (nama diklaim klien)")),
+          ? " (name from OAuth approval)" : " (name claimed by client)")),
         make("span", "access-mcp-inline-pill access-mcp-pill-" + statusTone,
           (record.authMode === "oauth" ? "OAuth" : "Bearer") + " · " + statusText)
       );
       row.append(head);
       if (record.ownerConnectionName && record.reportedClientName)
         row.append(make("span", "access-mcp-meta",
-          "Nama dari aplikasi: " + record.reportedClientName));
+          "Name from application: " + record.reportedClientName));
       row.append(make("span", "access-mcp-meta access-mcp-mono",
-        (live ? record.sessionCount + " sesi · " : "") +
-        record.connectionHandle + " · terakhir " +
+        (live ? record.sessionCount + (record.sessionCount === 1 ? " session" : " sessions") + " · " : "") +
+        record.connectionHandle + " · last seen " +
         new Date(record.lastObservedAt).toLocaleString()));
       root.append(row);
     }
     if (fallback) {
       root.append(make("p", "access-hint",
-        "Koneksi live terdeteksi, tetapi pencatatan metadata persisten belum tersedia di Core ini."));
+        "A live connection was detected, but persistent metadata recording is not available in this Core."));
     }
   }
 
@@ -2638,46 +2638,46 @@
     if (!root) return;
     root.replaceChildren();
     if (!Array.isArray(identities)) {
-      root.append(make("p", "access-empty", "Identitas belum dapat dimuat."));
+      root.append(make("p", "access-empty", "Identities could not be loaded yet."));
       return;
     }
     if (!identities.length) {
       root.append(make("p", "access-empty",
-        "Belum ada identitas yang dapat diberi izin oleh Core. Sesi online di atas belum otomatis berhak mendapat izin. Kirim superagent_request_project_access dari klien MCP, lalu muat ulang."));
+        "No identities can be granted permission by Core yet. Online sessions above are not automatically entitled to permission. Send superagent_request_project_access from the MCP client, then reload."));
       return;
     }
     for (const id of identities) {
       const row = make("div", "access-mcp-identity-row");
       const head = make("div", "access-mcp-row-head");
       head.append(
-        make("strong", "", String(id.subject || "Identitas tidak dikenal")),
+        make("strong", "", String(id.subject || "Unknown identity")),
         make("span", "access-mcp-inline-pill access-mcp-pill-neutral", String(id.mode || "oauth"))
       );
       row.append(head);
       row.append(make("span", "access-mcp-meta access-mcp-mono",
         String(id.identityHandle || "") +
-        (Array.isArray(id.scopes) && id.scopes.length === 0 ? " · permintaan terbaru, belum tentu online" : "")));
+        (Array.isArray(id.scopes) && id.scopes.length === 0 ? " · latest request, not necessarily online" : "")));
       root.append(row);
     }
   }
 
   async function changeProject(actionName, project, updates = {}) {
     if (!project?.projectId || !Number.isSafeInteger(project.updatedAt)) {
-      status("Revisi proyek tidak tersedia. Muat ulang terlebih dahulu.", "warning"); return;
+      status("Project revision unavailable. Reload first.", "warning"); return;
     }
     try {
       const result = await invoke("mcp_project_access_action", {
         action: actionName,
         payload: { projectId: project.projectId, expectedUpdatedAt: project.updatedAt, ...updates },
       });
-      if (!result?.success) throw Error(result?.code || result?.error || "Core tidak mengonfirmasi perubahan.");
-      status("Proyek " + project.projectId + " berhasil " +
-        (actionName === "remove_project" ? "dihapus" : updates.enabled === false ? "dinonaktifkan" :
-          updates.enabled === true ? "diaktifkan" : "diperbarui") +
-        ". Izin MCP yang relevan dicabut oleh Core.", "success");
+      if (!result?.success) throw Error(result?.code || result?.error || "Core did not confirm the change.");
+      status("Project " + project.projectId + " successfully " +
+        (actionName === "remove_project" ? "deleted" : updates.enabled === false ? "disabled" :
+          updates.enabled === true ? "enabled" : "updated") +
+        ". Relevant MCP permissions were revoked by Core.", "success");
       await refreshMcpRequests();
     } catch (error) {
-      status("Perubahan proyek ditolak: " + String(error?.message || error), "error");
+      status("Project change rejected: " + String(error?.message || error), "error");
       await refreshMcpRequests();
     }
   }
@@ -2687,7 +2687,7 @@
     if (!root) return;
     root.replaceChildren();
     if (!available || !Array.isArray(mcpCache.inventory)) {
-      root.append(make("p", "access-empty", "Daftar proyek tidak tersedia. Muat ulang."));
+      root.append(make("p", "access-empty", "Project list unavailable. Reload."));
       return;
     }
     const query = String($("access-project-search")?.value || "").trim().toLowerCase();
@@ -2696,7 +2696,7 @@
         .toLowerCase().includes(query));
     if (!items.length) {
       root.append(make("p", "access-empty",
-        query ? "Tidak ada proyek sesuai pencarian." : "Belum ada proyek. Klik + Tambah Proyek."));
+        query ? "No projects match the search." : "No projects yet. Select + Add Project."));
       return;
     }
     for (const project of items) {
@@ -2706,7 +2706,7 @@
       detailHead.append(
         make("strong", "", String(project.name || project.projectId)),
         make("span", "access-project-no-grant " + (project.enabled === false ? "is-inactive" : "is-active"),
-          project.enabled === false ? "Nonaktif · tidak dapat diberi izin MCP" : "Aktif · izin MCP terpisah")
+          project.enabled === false ? "Inactive · cannot be granted MCP permission" : "Active · MCP permission is separate")
       );
       detail.append(
         detailHead,
@@ -2732,17 +2732,17 @@
         $("access-project-remote").hidden = project.type === "local";
         // The editor state is owned by buildMcpPane via its closure.
         window.__superagentEditProject?.(project);
-        form.hidden = false; submit.textContent = "Simpan Perubahan";
-        $("access-project-add").textContent = "Batal";
+        form.hidden = false; submit.textContent = "Save Changes";
+        $("access-project-add").textContent = "Cancel";
         $("access-project-add").setAttribute("aria-expanded", "true");
       });
-      const toggle = action(project.enabled === false ? "Aktifkan" : "Nonaktifkan",
+      const toggle = action(project.enabled === false ? "Enable" : "Disable",
         "access-audit-refresh", async () => {
           toggle.disabled = true;
           try { await changeProject("update_project", project, { enabled: project.enabled === false }); }
           finally { toggle.disabled = false; }
         });
-      const remove = action("Hapus", "access-revoke", async () => {
+      const remove = action("Delete", "access-revoke", async () => {
         remove.disabled = true;
         try { await changeProject("remove_project", project); }
         finally { remove.disabled = false; }
@@ -2755,10 +2755,10 @@
 
   function setMcpPendingLoadBusy(busy) {
     const buttons = [
-      ["access-mcp-connections-refresh", "Muat ulang"],
+      ["access-mcp-connections-refresh", "Reload"],
       ["access-mcp-connection-pending-load", "Load"],
-      ["access-mcp-identity-refresh", "Muat ulang"],
-      ["access-mcp-projects-refresh", "Muat ulang"],
+      ["access-mcp-identity-refresh", "Reload"],
+      ["access-mcp-projects-refresh", "Reload"],
     ];
     for (const [id, idleLabel] of buttons) {
       const button = $(id);
@@ -2792,14 +2792,14 @@
             ? res.value : null;
           if (!mcpCache.live) failures.live = res.status === "rejected"
             ? String(res.reason?.message || res.reason)
-            : String(res.value?.error || "inventaris sesi tidak tersedia");
+            : String(res.value?.error || "session inventory unavailable");
         } else if (res.status === "fulfilled" && res.value?.success &&
                    Array.isArray(res.value[key === "inventory" ? "projects" : key])) {
           mcpCache[key] = res.value[key === "inventory" ? "projects" : key];
         } else {
           failures[key] = res.status === "rejected"
             ? String(res.reason?.message || res.reason)
-            : String(res.value?.error || "respons tidak valid");
+            : String(res.value?.error || "invalid response");
         }
       }
       const problems = (keys) => keys.filter(key => failures[key])
@@ -2822,7 +2822,7 @@
       }
       if ($("access-mcp-pending-count")) {
         $("access-mcp-pending-count").textContent =
-          projectPending ? projectPending.length + " permintaan" : "Belum dimuat";
+          projectPending ? projectPending.length + (projectPending.length === 1 ? " request" : " requests") : "Not loaded";
       }
       // Failed refreshes never leave stale, actionable approval buttons on screen.
       renderMcpPending("access-mcp-pending-list", failures.requests ? null : projectPending, false, "approval");
@@ -2842,7 +2842,7 @@
       if (projectSelect) {
         const previousProject = projectSelect.value;
         projectSelect.replaceChildren(option("",
-          validProjects.length ? "Pilih proyek terdaftar..." : "Belum ada proyek aktif terdaftar"));
+          validProjects.length ? "Select a registered project..." : "No active registered projects yet"));
         for (const project of validProjects) {
           projectSelect.append(option(project.projectId,
             String(project.name || project.projectId) + " · " +
@@ -2859,7 +2859,7 @@
           Boolean(failures.identities || failures.projects) || !identitiesAvailable || !validProjects.length;
       }
       if (Object.keys(failures).length) {
-        status("Ada data izin MCP yang gagal dimuat. Lihat pesan pada tab MCP.", "warning");
+        status("Some MCP permission data failed to load. See the message on the MCP tab.", "warning");
       }
       if ($("access-mcp-tool-catalog")) void refreshMcpToolCatalog();
       return { success: Object.keys(failures).length === 0, failures };
@@ -2900,27 +2900,27 @@
     const intro = make("div");
     intro.append(make("span", "access-eyebrow", "SUPERAGENT · HOST ACCESS CONTROL"),
       make("h2", "", "Access Manager"),
-      make("p", "", "Atur izin native, koneksi MCP, dan proyek secara terpisah. Izin berlaku hingga dicabut."));
-    const pill = make("span", "access-permanent-pill", "● Registrasi permanen");
+      make("p", "", "Configure native permissions, MCP connections, and projects separately. Permissions remain in effect until revoked."));
+    const pill = make("span", "access-permanent-pill", "● Permanent registration");
     head.append(intro,pill);
 
     const onboarding = make("div","access-onboarding");
     onboarding.id = "access-onboarding";
-    onboarding.append(make("strong","","Mulai dengan aplikasi yang dipercaya"),
-      make("p","","Default semua aplikasi diblokir. Pilih jendela aktif atau aplikasi terinstall, kemampuan yang boleh digunakan, lalu konfirmasi di dialog native."));
+    onboarding.append(make("strong","","Start with a trusted application"),
+      make("p","","All applications are blocked by default. Select an active window or installed application and the capabilities it may use, then confirm in the native dialog."));
     const hostOverview = make("section", "access-editor access-mcp-intro");
     hostOverview.id = "access-host-boundary";
     hostOverview.append(
-      make("h3", "", "Aplikasi & File — aturan host"),
+      make("h3", "", "Applications & Files — host rules"),
       make("p", "access-hint",
-        "Atur aplikasi/jendela dan file atau folder yang boleh digunakan lewat operasi Core SuperAgent. Ini bukan izin agent atas proyek. Untuk agent MCP, pilih proyek dan capability di Akses Proyek terlebih dahulu; akses file host dan sertifikasi tool tetap diperiksa secara terpisah."),
+        "Configure the applications/windows and files or folders that may be used through SuperAgent Core operations. This is not an agent permission for projects. For MCP agents, select the project and capability in Project Access first; host file access and tool certification are still checked separately."),
     );
-    const hostRuleCount = make("p", "access-hint", "Memeriksa aturan file/folder host…");
+    const hostRuleCount = make("p", "access-hint", "Checking host file/folder rules…");
     hostRuleCount.id = "access-host-file-rule-count";
     const hostOverviewActions = make("div", "access-mcp-pending-controls");
-    const openProjectPermissions = action("Kelola Akses Proyek", "access-audit-refresh", () => setActiveTab("mcp"));
+    const openProjectPermissions = action("Manage Project Access", "access-audit-refresh", () => setActiveTab("mcp"));
     openProjectPermissions.id = "access-host-open-project";
-    const openFileRules = action("Lihat Aturan File Aktif", "access-audit-refresh", () => {
+    const openFileRules = action("View Active File Rules", "access-audit-refresh", () => {
       setRuleFilter("file");
       setActiveTab("rules");
     });
@@ -2929,7 +2929,7 @@
     hostOverview.append(hostRuleCount, hostOverviewActions);
     const topbar = make("div","access-toolbar");
     const search = make("input","access-search");
-    search.id = "access-search"; search.placeholder = "Cari aplikasi / jendela..."; search.type = "search";
+    search.id = "access-search"; search.placeholder = "Search applications / windows..."; search.type = "search";
     search.addEventListener("input",renderCandidateList);
     const refreshBtn = action("Refresh","access-refresh", () => {
       if (state.appSource === "installed") void refreshInstalledApps();
@@ -2943,14 +2943,14 @@
 
     const sourceBar = make("div", "access-source-bar");
     const sourceTabs = make("div", "access-source-tabs");
-    const tabActive = action("Jendela Aktif (" + state.windows.length + ")", "access-source-btn active", () => setAppSource("active"));
+    const tabActive = action("Active Windows (" + state.windows.length + ")", "access-source-btn active", () => setAppSource("active"));
     tabActive.id = "access-src-active";
-    const tabInstalled = action("Terinstall (" + state.installedApps.length + ")", "access-source-btn", () => setAppSource("installed"));
+    const tabInstalled = action("Installed (" + state.installedApps.length + ")", "access-source-btn", () => setAppSource("installed"));
     tabInstalled.id = "access-src-installed";
     sourceTabs.append(tabActive, tabInstalled);
     const browseExeBtn = action("📁 .exe", "access-browse-btn", () => void pickExecutable());
     browseExeBtn.id = "access-pick-exe";
-    browseExeBtn.title = "Pilih file .exe langsung dari disk";
+    browseExeBtn.title = "Select a .exe file directly from disk";
     sourceBar.append(sourceTabs, browseExeBtn);
 
     aside.append(sourceBar, topbar);
@@ -2959,58 +2959,58 @@
     aside.append(candidates);
     const editor = make("div","access-editor");
     const selected = make("div","access-selected");
-    selected.append(make("strong","","Pilih aplikasi"),make("small","","Memuat daftar aplikasi..."));
+    selected.append(make("strong","","Select an application"),make("small","","Loading application list..."));
     selected.firstChild.id = "access-selected-title";
     selected.lastChild.id = "access-selected-subtitle";
     editor.append(selected);
 
     const grid = make("div","access-form-grid");
-    const kind = select("access-kind",[["desktop","Akses jendela aplikasi"],["file","Akses File & Folder Core"]]);
+    const kind = select("access-kind",[["desktop","Application window access"],["file","Core File & Folder Access"]]);
     kind.addEventListener("change",viewChanged);
-    const effect = select("access-effect",[["allow","Izinkan operasi"],["deny","Blokir operasi"]]);
-    grid.append(field("Jenis izin",kind),field("Keputusan",effect));
+    const effect = select("access-effect",[["allow","Allow operation"],["deny","Block operation"]]);
+    grid.append(field("Permission type",kind),field("Decision",effect));
     editor.append(grid);
     const desktop = make("div","access-desktop-controls");
     desktop.id = "access-desktop-controls";
-    desktop.append(make("h3","","Kemampuan native desktop"));
+    desktop.append(make("h3","","Native desktop capabilities"));
     const switches = make("div","access-switches");
-    switches.append(checkbox("access-view","Lihat jendela dan konten",true),
-      checkbox("access-input","Ketik, klik, dan navigasi",true));
+    switches.append(checkbox("access-view","View windows and content",true),
+      checkbox("access-input","Type, click, and navigate",true));
     desktop.append(switches);
     const titlePolicySelect = select("access-title-policy", [
-      ["app", "Seluruh aplikasi (judul volatil)"],
-      ["exact", "Judul jendela persis"],
+      ["app", "Entire application (volatile title)"],
+      ["exact", "Exact window title"],
     ]);
-    desktop.append(field("Kebijakan judul jendela", titlePolicySelect,
-      "Judul volatil mengikuti aplikasi; judul persis mengikat satu jendela terverifikasi."));
+    desktop.append(field("Window title policy", titlePolicySelect,
+      "Volatile titles follow the application; exact titles bind one verified window."));
     const elementGrid = make("div","access-form-grid");
-    const role = select("access-element-role",[["","Semua elemen"],["edit","Edit / input"],["button","Button"],["text","Text"],["textbox","Textbox"],["document","Document"],["menuitem","Menu item"],["list","List"],["tree","Tree"]]);
+    const role = select("access-element-role",[["","All elements"],["edit","Edit / input"],["button","Button"],["text","Text"],["textbox","Textbox"],["document","Document"],["menuitem","Menu item"],["list","List"],["tree","Tree"]]);
     const label = make("input","access-search");
     label.id = "access-element-label"; label.type="text"; label.maxLength=512;
-    label.placeholder="Kosong = semua label untuk role ini";
+    label.placeholder="Empty = all labels for this role";
     elementGrid.append(field("Role elemen (opsional)",role),
       field("Label elemen persis (opsional)",label));
     desktop.append(elementGrid,
-      make("p","access-limit-note","Pilih role dan label spesifik untuk membatasi klik/ketik pada kontrol tersebut. Aksi tombol keyboard tanpa elemen hanya diizinkan oleh aturan aplikasi menyeluruh."),
-      make("p","access-limit-note","Izin input tetap menghormati UAC, fokus jendela, dan verifikasi native OS."));
+      make("p","access-limit-note","Select a specific role and label to restrict clicking/typing to that control. Keyboard button actions without an element are only allowed by an application-wide rule."),
+      make("p","access-limit-note","Input permission still respects UAC, window focus, and native OS verification."));
     editor.append(desktop);
     const files = make("div","access-file-controls");
     files.id = "access-file-controls"; files.hidden = true;
-    files.append(make("h3","","Aturan File & Folder"),
-      make("p","access-limit-note","Aturan ini melindungi operasi file yang dijalankan melalui tool Core dan MCP SuperAgent. Bukan sandbox OS untuk Antigravity, Chrome, atau aplikasi lain."));
+    files.append(make("h3","","File & Folder Rules"),
+      make("p","access-limit-note","These rules protect file operations run through SuperAgent Core and MCP tools. They are not an OS sandbox for Antigravity, Chrome, or other applications."));
     const pathInput = make("input","access-search");
-    pathInput.id="access-file-path"; pathInput.placeholder="Gunakan pemilih native →"; pathInput.readOnly = true;
-    files.append(field("File / folder terverifikasi",pathInput));
+    pathInput.id="access-file-path"; pathInput.placeholder="Use the native picker →"; pathInput.readOnly = true;
+    files.append(field("Verified file / folder",pathInput));
     const browse = make("div","access-file-browser");
-    const file = action("Pilih file","access-revoke",()=>void pickFile(false));
+    const file = action("Select file","access-revoke",()=>void pickFile(false));
     file.id="access-pick-file";
-    const folder = action("Pilih folder","access-revoke",()=>void pickFile(true));
+    const folder = action("Select folder","access-revoke",()=>void pickFile(true));
     folder.id="access-pick-folder";
     browse.append(file,folder);
-    files.append(browse,checkbox("access-file-recursive","Termasuk seluruh subfolder",false));
+    files.append(browse,checkbox("access-file-recursive","Include all subfolders",false));
     const ops = make("div","access-switches");
-    ops.append(checkbox("access-file-read","Baca",true),checkbox("access-file-write","Tulis",false),
-      checkbox("access-file-delete","Hapus",false));
+    ops.append(checkbox("access-file-read","Read",true),checkbox("access-file-write","Write",false),
+      checkbox("access-file-delete","Delete",false));
     files.append(ops);
     editor.append(files);
     const submit = action("Review & Register","access-submit",()=>void registerRule());
@@ -3019,14 +3019,14 @@
     split.append(aside,editor);
     const stored = make("div","access-stored");
     const h = make("div","access-stored-head");
-    h.append(make("h3","","Aturan terdaftar"),make("span","access-count","0 aturan"));
+    h.append(make("h3","","Registered rules"),make("span","access-count","0 rules"));
     h.lastChild.id = "access-rule-count";
     const summary = make("p","access-summary","");
     summary.id = "access-policy-summary";
 
     const filterBar = make("div", "access-filter-bar");
     const tabs = make("div", "access-filter-tabs");
-    const tabAll = action("Semua (0)", "access-filter-btn active", () => setRuleFilter("all"));
+    const tabAll = action("All (0)", "access-filter-btn active", () => setRuleFilter("all"));
     tabAll.id = "access-tab-all";
     const tabDesktop = action("Desktop (0)", "access-filter-btn", () => setRuleFilter("desktop"));
     tabDesktop.id = "access-tab-desktop";
@@ -3037,7 +3037,7 @@
     const ruleSearch = make("input", "access-rule-search");
     ruleSearch.id = "access-rule-search";
     ruleSearch.type = "search";
-    ruleSearch.placeholder = "Cari aturan berdasarkan nama, path, atau izin...";
+    ruleSearch.placeholder = "Search rules by name, path, or permission...";
     ruleSearch.addEventListener("input", (e) => {
       state.ruleSearch = e?.target?.value || ruleSearch.value || "";
       renderRules();
@@ -3052,8 +3052,8 @@
     const selectAllCheck = make("input", "access-bulk-check");
     selectAllCheck.id = "access-rule-select-all";
     selectAllCheck.type = "checkbox";
-    selectAllCheck.setAttribute("aria-label", "Pilih semua aturan yang sedang ditampilkan");
-    const selectAllLabel = make("span", "", "Pilih semua");
+    selectAllCheck.setAttribute("aria-label", "Select all shown rules");
+    const selectAllLabel = make("span", "", "Select all");
     selectAllLabel.id = "access-rule-select-all-label";
     bulkSelectWrap.append(selectAllCheck, selectAllLabel);
 
@@ -3079,16 +3079,16 @@
     selectAllCheck.addEventListener("click", onSelectAllToggle);
 
     const bulkRight = make("div", "access-bulk-actions");
-    const selectedCount = make("span", "access-bulk-count", "0 dipilih");
+    const selectedCount = make("span", "access-bulk-count", "0 selected");
     selectedCount.id = "access-rule-selected-count";
 
-    const bulkRevokeBtn = action("Cabut Terpilih", "access-bulk-revoke", () => {
+    const bulkRevokeBtn = action("Revoke Selected", "access-bulk-revoke", () => {
       void revokeRulesBulk(Array.from(state.selectedRuleIds));
     });
     bulkRevokeBtn.id = "access-rule-bulk-revoke";
     bulkRevokeBtn.disabled = true;
 
-    const bulkClearBtn = action("Batal", "access-bulk-clear", () => {
+    const bulkClearBtn = action("Cancel", "access-bulk-clear", () => {
       state.selectedRuleIds.clear();
       renderRules();
     });
@@ -3107,11 +3107,11 @@
     const auditHead = make("div", "access-audit-head");
     const auditTitleWrap = make("div", "access-audit-title-wrap");
     const auditPulse = make("span", "access-live-pulse", "●");
-    auditTitleWrap.append(make("h3", "", "Audit Trail Akses Native"), auditPulse, make("span", "access-count", "0 rekaman"));
+    auditTitleWrap.append(make("h3", "", "Native Access Audit Trail"), auditPulse, make("span", "access-count", "0 records"));
     auditTitleWrap.lastChild.id = "access-audit-count";
 
     const auditActions = make("div", "access-audit-actions");
-    const clearBtn = action("Bersihkan Log", "access-audit-clear", () => void clearAuditLog());
+    const clearBtn = action("Clear Log", "access-audit-clear", () => void clearAuditLog());
     clearBtn.id = "access-audit-clear";
     const auditRefreshBtn = action("Refresh Log", "access-audit-refresh", () => void refreshAuditLog());
     auditRefreshBtn.id = "access-audit-refresh";
@@ -3124,7 +3124,7 @@
 
     const navTabs = make("nav", "access-nav-tabs");
     navTabs.setAttribute("role", "tablist");
-    navTabs.setAttribute("aria-label", "Kelompok Bagian Security Approval Manager");
+    navTabs.setAttribute("aria-label", "Security Approval Manager section groups");
 
     const tabRequests = make("button", "access-nav-tab active");
     tabRequests.id = "access-nav-tab-requests";
@@ -3136,7 +3136,7 @@
     const requestsBadge = make("span", "access-nav-tab-badge zero", "0");
     requestsBadge.id = "access-tab-badge-requests";
     tabRequests.append(
-      make("span", "access-nav-tab-label", "Pusat Permintaan"),
+      make("span", "access-nav-tab-label", "Request Center"),
       requestsBadge
     );
     tabRequests.addEventListener("click", () => setActiveTab("requests"));
@@ -3149,7 +3149,7 @@
     tabRegister.setAttribute("aria-controls", "access-pane-register");
     tabRegister.tabIndex = -1;
     tabRegister.append(
-      make("span", "access-nav-tab-label", "Aplikasi & File")
+      make("span", "access-nav-tab-label", "Applications & Files")
     );
     tabRegister.addEventListener("click", () => setActiveTab("register"));
 
@@ -3163,7 +3163,7 @@
     const ruleBadge = make("span", "access-nav-tab-badge", "0");
     ruleBadge.id = "access-tab-badge-rules";
     tabRules.append(
-      make("span", "access-nav-tab-label", "Aturan Aktif"),
+      make("span", "access-nav-tab-label", "Active Rules"),
       ruleBadge
     );
     tabRules.addEventListener("click", () => setActiveTab("rules"));
@@ -3179,9 +3179,9 @@
     const auditBadge = make("span", "access-nav-tab-badge", "0");
     auditBadge.id = "access-tab-badge-audit";
     tabAudit.setAttribute("aria-label", "Host access audit log");
-    tabAudit.title = "Audit rekaman akses aplikasi dan file host";
+    tabAudit.title = "Audit records for host application and file access";
     tabAudit.append(
-      make("span", "access-nav-tab-label", "Audit Host"),
+      make("span", "access-nav-tab-label", "Host Audit"),
       auditPulseDot,
       auditBadge
     );
@@ -3195,7 +3195,7 @@
     tabMcp.setAttribute("aria-controls", "access-pane-mcp");
     tabMcp.tabIndex = -1;
     tabMcp.append(
-      make("span", "access-nav-tab-label", "Akses Proyek")
+      make("span", "access-nav-tab-label", "Project Access")
     );
     tabMcp.addEventListener("click", () => setActiveTab("mcp"));
 
@@ -3208,7 +3208,7 @@
     tabConnections.tabIndex = -1;
     const connectionBadge = make("span", "access-nav-tab-badge zero", "0");
     connectionBadge.id = "access-tab-badge-connections";
-    tabConnections.append(make("span", "access-nav-tab-label", "Koneksi MCP"), connectionBadge);
+    tabConnections.append(make("span", "access-nav-tab-label", "MCP Connections"), connectionBadge);
     tabConnections.addEventListener("click", () => setActiveTab("connections"));
 
     navTabs.append(tabRequests, tabRegister, tabRules, tabConnections, tabMcp, tabAudit);
@@ -3236,27 +3236,27 @@
     const permitHead = make("div", "access-mcp-intro-head");
     const permitCopy = make("div", "access-mcp-intro-copy");
     permitCopy.append(
-      make("h3", "", "Request Permit Aturan Aktif"),
+      make("h3", "", "Request Permit for Active Rules"),
       make("p", "access-hint",
-        "Semua permohonan izin (request permit) untuk file/folder host atau aplikasi desktop masuk dan dikelola di Pusat Permintaan bersama permohonan proyek.")
+        "All permission requests (request permits) for host files/folders or desktop applications arrive and are managed in the Request Center together with project requests.")
     );
     const permitControls = make("div", "access-mcp-pending-controls");
-    const openPermitBtn = action("+ Ajukan Request Permit", "access-submit", () => {
+    const openPermitBtn = action("+ Submit Request Permit", "access-submit", () => {
       setActiveTab("requests");
       setRequestSubTab("rules");
       const form = $("access-req-rule-form");
       if (form) form.hidden = false;
       const toggle = $("access-req-new-rule-toggle");
-      if (toggle) toggle.textContent = "Tutup Form";
+      if (toggle) toggle.textContent = "Close Form";
     });
     openPermitBtn.id = "access-rules-open-permit-form";
 
-    const viewPendingPermitsBtn = action("Buka Pusat Permintaan", "access-audit-refresh", () => {
+    const viewPendingPermitsBtn = action("Open Request Center", "access-audit-refresh", () => {
       setActiveTab("requests");
       setRequestSubTab("rules");
     });
     viewPendingPermitsBtn.id = "access-rules-view-pending-permits";
-    const pendingPermitBadge = make("span", "access-nav-tab-badge zero", "0 permintaan");
+    const pendingPermitBadge = make("span", "access-nav-tab-badge zero", "0 requests");
     pendingPermitBadge.id = "access-rules-pending-permit-badge";
     viewPendingPermitsBtn.append(pendingPermitBadge);
     permitControls.append(openPermitBtn, viewPendingPermitsBtn);
@@ -3270,7 +3270,7 @@
     paneRules.hidden = true;
     paneRules.append(
       make("p", "access-hint",
-        "Aturan Aktif adalah kebijakan host untuk aplikasi, jendela, dan file/folder Core. Bukan daftar grant MCP per proyek. Untuk mengubah kemampuan agent, gunakan Akses Proyek."),
+        "Active Rules is the host policy for Core applications, windows, and files/folders. It is not a per-project MCP grant list. To change agent capabilities, use Project Access."),
       rulePermitBar,
       stored);
 
@@ -3281,7 +3281,7 @@
     paneAudit.hidden = true;
     paneAudit.append(auditPanel);
 
-    const footer = make("p", "access-status", "Memuat kebijakan native...");
+    const footer = make("p", "access-status", "Loading native policy...");
     footer.id = "access-status";
     footer.setAttribute("role", "status");
     footer.setAttribute("aria-live", "polite");
@@ -3298,12 +3298,12 @@
     // Permanent host ACL and attended desktop input sessions are different
     // approvals. Retain the full trusted-session controls on demand.
     const trustPanel = make("section", "access-editor access-trusted-session");
-    trustPanel.append(make("h3", "", "Sesi Desktop Input Sementara"),
-      make("p", "access-hint", "Persetujuan input native per jendela tetap terpisah dari izin permanen dan izin MCP."));
-    const toggleTrust = action("Buka pengaturan sesi Desktop Input", "access-audit-refresh", () => {
+    trustPanel.append(make("h3", "", "Temporary Desktop Input Sessions"),
+      make("p", "access-hint", "Native per-window input approvals remain separate from permanent permissions and MCP permissions."));
+    const toggleTrust = action("Open Desktop Input session settings", "access-audit-refresh", () => {
       old.hidden = !old.hidden;
       toggleTrust.textContent = old.hidden
-        ? "Buka pengaturan sesi Desktop Input" : "Tutup pengaturan sesi Desktop Input";
+        ? "Open Desktop Input session settings" : "Close Desktop Input session settings";
       toggleTrust.setAttribute("aria-expanded", old.hidden ? "false" : "true");
     });
     toggleTrust.id = "access-trusted-session-toggle";
@@ -3415,7 +3415,7 @@
         if (location.hash === "#security" || location.hash.startsWith("#security:") ||
             location.hash === "#settings" || location.hash.startsWith("#settings:")) {
           updateTabFromHash();
-          void refreshRegistry().catch(() => status("Registri native tidak tersedia.", "error"));
+          void refreshRegistry().catch(() => status("Native registry unavailable.", "error"));
           void refreshAuditLog().catch(() => {});
         }
       });

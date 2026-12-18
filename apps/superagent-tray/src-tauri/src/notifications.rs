@@ -201,10 +201,10 @@ pub fn notify_access_request(
 ) -> Result<(), String> {
     let title = match payload.category {
         RequestCategory::IncomingAccess => {
-            format!("Permintaan Akses Masuk · {}", payload.source_name)
+            format!("Incoming Access Requests · {}", payload.source_name)
         }
         RequestCategory::ActiveRule => {
-            format!("Permintaan Aturan Aktif · {}", payload.source_name)
+            format!("Active Rule Requests · {}", payload.source_name)
         }
     };
 
@@ -305,8 +305,8 @@ mod tests {
 
     #[test]
     fn windows_toast_xml_escapes_special_characters() {
-        let xml = build_windows_toast_xml("Permintaan <Akses> & \"Aturan\"", "Path 'C:\\a&b'");
-        assert!(xml.contains("&lt;Akses&gt; &amp; &quot;Aturan&quot;"));
+        let xml = build_windows_toast_xml("Access <Rules> & \"Requests\"", "Path 'C:\\a&b'");
+        assert!(xml.contains("&lt;Rules&gt; &amp; &quot;Requests&quot;"));
         assert!(xml.contains("Path &apos;C:\\a&amp;b&apos;"));
     }
 

@@ -897,7 +897,7 @@ export function evaluateActionCapability(
       blockers.push(`Missing project access capability: ${descriptor.projectCapability}`);
       effectiveReadiness = "approval_required";
       reasonCode = "project_grant_missing";
-      remediationMessage = `Grant project access capability '${descriptor.projectCapability}' in Akses Proyek.`;
+      remediationMessage = `Grant project access capability '${descriptor.projectCapability}' in Project Access.`;
     }
   }
 

@@ -248,7 +248,7 @@ function isCoreBootBlocked(message) {
 function openCoreBootReview(message) {
   if (typeof window.__superagentOpenCoreReview !== "function") return false;
   setBanner(
-    "Core tertahan chat yang belum selesai: " + message,
+    "Core is held by unfinished chat: " + message,
     "Review",
     () => window.__superagentOpenCoreReview(),
   );

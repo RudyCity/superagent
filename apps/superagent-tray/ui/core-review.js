@@ -77,8 +77,8 @@
       const empty = document.createElement("p");
       empty.className = "core-review-empty";
       empty.textContent = state.turns.length === 0
-        ? "Tidak ada chat yang menahan Core."
-        : "Tidak ada chat untuk sesi ini.";
+        ? "No chats are holding Core."
+        : "No chats for this session.";
       list.append(empty);
       return;
     }
@@ -100,25 +100,25 @@
 
       const meta = document.createElement("div");
       meta.className = "core-review-meta";
-      meta.textContent = `Dibuat ${formatTime(turn.createdAt)} · mulai ${turn.startedAt ? formatTime(turn.startedAt) : "tidak pernah"}`;
+      meta.textContent = `Created ${formatTime(turn.createdAt)} · started ${turn.startedAt ? formatTime(turn.startedAt) : "never"}`;
 
       const preview = document.createElement("p");
       preview.className = "core-review-preview";
-      preview.textContent = turn.preview || "(tanpa isi)";
+      preview.textContent = turn.preview || "(no content)";
 
       card.append(head, meta, preview);
 
       if (turn.error) {
         const errorLine = document.createElement("p");
         errorLine.className = "core-review-note";
-        errorLine.textContent = `Catatan Core: ${turn.error}`;
+        errorLine.textContent = `Core note: ${turn.error}`;
         card.append(errorLine);
       }
 
       if (turn.autoResolvable) {
         const note = document.createElement("p");
         note.className = "core-review-note";
-        note.textContent = "Belum pernah mulai. Akan ditutup otomatis saat Core dijalankan; tidak ada perintah yang diulang.";
+        note.textContent = "Never started. It closes automatically when Core starts; no command is replayed.";
         card.append(note);
       } else if (REVIEWABLE_TURN_STATES.has(turn.state)) {
         const actions = document.createElement("div");
@@ -126,16 +126,17 @@
         const resolveBtn = document.createElement("button");
         resolveBtn.type = "button";
         resolveBtn.className = "button primary sm";
-        resolveBtn.textContent = "Tutup & lanjutkan";
+        resolveBtn.textContent = "Close & continue";
         resolveBtn.addEventListener("click", () => void resolveTurn(turn));
         actions.append(resolveBtn);
         card.append(actions);
       } else {
         const note = document.createElement("p");
         note.className = "core-review-note";
-        note.textContent = `State "${turn.state}" belum bisa ditutup dari dialog ini. ` +
-          "Buktikan dulu tidak ada owner yang hidup, lalu jalankan: " +
-          `superagent core reclaim-orphan-turn --turn-id ${turn.turnId} --reason "..." --confirm`;
+        note.textContent = `State "${turn.state}" cannot be closed from this dialog. ` +
+          "First prove no owner is alive, then run: " +
+          `superagent core reclaim-orphan-turn --turn-id ${turn.turnId} --reason "..." --confirm` +
+          " — then reopen this dialog and click Close & continue.";
         card.append(note);
       }
 
@@ -152,7 +153,7 @@
     select.replaceChildren();
     const all = document.createElement("option");
     all.value = "";
-    all.textContent = "Semua sesi";
+    all.textContent = "All sessions";
     select.append(all);
     for (const sessionId of state.sessions) {
       const option = document.createElement("option");
@@ -168,30 +169,30 @@
     render();
     setBusy(state.busy);
     if (state.turns.length === 0) {
-      setStatus("Semua chat sudah ditinjau. Klik Mulai Core untuk melanjutkan.");
+      setStatus("All chats reviewed. Click Start Core to continue.");
     }
   };
 
   const load = async () => {
     setBusy(true);
-    setStatus("Memeriksa chat yang menahan Core...");
+    setStatus("Checking chats holding Core...");
     try {
       const report = await invoke("list_core_boot_blockers", { port: CORE_PORT });
       state.turns = Array.isArray(report?.turns) ? report.turns : [];
       state.loaded = true;
       if (report?.decision === "already_running") {
         close();
-        window.TrayFeedback?.notify?.({ kind: "info", message: "SuperAgent Core sudah aktif.", scope: "runtime" });
+        window.TrayFeedback?.notify?.({ kind: "info", message: "SuperAgent Core is already running.", scope: "runtime" });
         return;
       }
       if (report?.unresolvedTurns === null) {
-        setStatus("Database riwayat tidak terbaca. Periksa manual dengan: superagent core boot-audit");
+        setStatus("History database unreadable. Check manually with: superagent core boot-audit");
       } else {
         setStatus("");
       }
       syncControls();
     } catch (error) {
-      setStatus("Gagal membaca daftar chat: " + message(error));
+      setStatus("Failed to read chat list: " + message(error));
     } finally {
       setBusy(false);
       if (retryBtn()) retryBtn().disabled = state.busy || manualRemaining() > 0;
@@ -200,16 +201,16 @@
 
   const startCore = async () => {
     setBusy(true);
-    setStatus("Menjalankan Core...");
+    setStatus("Starting Core...");
     try {
       await invoke("start_core_server", { port: CORE_PORT });
       close();
       window.TrayFeedback?.notify?.({
-        kind: "success", message: "SuperAgent Core server aktif di port 7888.", scope: "runtime",
+        kind: "success", message: "SuperAgent Core server is running on port 7888.", scope: "runtime",
       });
       return true;
     } catch (error) {
-      setStatus("Core masih menolak start: " + message(error));
+      setStatus("Core still refuses to start: " + message(error));
       await load();
       return false;
     } finally {
@@ -220,20 +221,20 @@
   const resolveTurn = async (turn) => {
     if (state.busy) return;
     setBusy(true);
-    setStatus(`Meninjau chat ${turn.turnId}...`);
+    setStatus(`Reviewing chat ${turn.turnId}...`);
     try {
       await invoke("resolve_core_boot_turn", {
         turnId: turn.turnId, outcome: "failed", reason: DEFAULT_REASON,
       });
     } catch (error) {
-      setStatus("Gagal menutup chat: " + message(error));
+      setStatus("Failed to close chat: " + message(error));
       setBusy(false);
       return;
     }
     setBusy(false);
     await load();
     if (state.loaded && manualRemaining() === 0 && state.turns.length > 0) {
-      setStatus("Semua chat sudah ditinjau. Menjalankan Core...");
+      setStatus("All chats reviewed. Starting Core...");
       await startCore();
     }
   };

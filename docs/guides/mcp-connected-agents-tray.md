@@ -50,7 +50,7 @@ execution permissions.
   *requested* tool name (no arguments).
 - Raw MCP session IDs, bearer tokens, credential hashes, prompts, tool
   arguments and raw OAuth subjects are **not** sent to the Tray list.
-- **MCP Connections → Koneksi MCP Tercatat** maintains a separate bounded,
+- **MCP Connections → Recorded MCP Connections** maintains a separate bounded,
   metadata-only, 30-day history of opaque credential connection handles.
   It reconciles only after the native Tray makes a local authenticated Core
   request and the selected MCP owner's complete session inventory is verified.

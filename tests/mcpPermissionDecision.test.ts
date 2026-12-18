@@ -126,7 +126,7 @@ describe("bounded MCP permission trace never grants an action", () => {
     });
   });
 
-  it("routes missing project Execute to Akses Proyek without submitting a grant", () => {
+  it("routes missing project Execute to Project Access without submitting a grant", () => {
     const result = describeBoundedDesktopPermission({ ...allowed, projectDecision:"approval_required" });
     expect(result.remediationActions).toEqual([{
       kind:"open_tab",page:"security",tab:"mcp",route:"security:mcp",

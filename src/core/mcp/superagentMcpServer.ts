@@ -1483,7 +1483,7 @@ function extractMcpResultText(result: unknown): string {
             if (pending.code === "APPROVAL_PENDING") pendingId = pending.requestId;
           } catch { /* Request-store errors must fail closed. */ }
         }
-        const reason = "[PROJECT_GRANT_MISSING] Operation requires Execute on a registered local project in SuperAgent Tray > Akses Proyek. MCP OAuth connection approval does not grant operations." +
+        const reason = "[PROJECT_GRANT_MISSING] Operation requires Execute on a registered local project in SuperAgent Tray > Project Access. MCP OAuth connection approval does not grant operations." +
           (pendingId ? " Approval pending: " + pendingId + "." : "");
         auditContext.authorizationDecision = "denied";
         auditContext.errorCode = "capability_denied";
@@ -1496,7 +1496,7 @@ function extractMcpResultText(result: unknown): string {
     }
 
     // Default-deny for safe non-project tools:
-    // Sensitive/stateful safe tools require that the caller identity has at least one authorized project grant in Access Manager -> Akses Proyek.
+    // Sensitive/stateful safe tools require that the caller identity has at least one authorized project grant in Access Manager -> Project Access.
     // Discovery/request/diagnostic metadata tools remain accessible so unapproved clients can inspect and request access.
     const PURE_METADATA_SAFE_TOOLS = new Set([
       MCP_GATEWAY_TOOL_NAMES.search,
@@ -1527,7 +1527,7 @@ function extractMcpResultText(result: unknown): string {
         }
       }
       if (callerGrants.length === 0) {
-        const reason = "[PROJECT_GRANT_MISSING] Default MCP access is restricted. Operation requires an authorized project in SuperAgent Tray > Akses Proyek. No project access has been granted for this identity.";
+        const reason = "[PROJECT_GRANT_MISSING] Default MCP access is restricted. Operation requires an authorized project in SuperAgent Tray > Project Access. No project access has been granted for this identity.";
         auditContext.authorizationDecision = "denied";
         auditContext.errorCode = "capability_denied";
         emitAudit({ tool: toolName, args: {}, ok: false, error: reason, durationMs: 0 });

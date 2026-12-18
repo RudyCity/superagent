@@ -387,8 +387,8 @@
     actions.append(copyBtn);
     if (page) {
       const pending = pendingAccessTarget(item);
-      const label = pending?.subCategory === "rules" ? "Tinjau Permintaan Aturan Aktif"
-          : pending?.tab === "requests" ? "Buka Pusat Permintaan"
+      const label = pending?.subCategory === "rules" ? "Review Active Rule Requests"
+          : pending?.tab === "requests" ? "Open Request Center"
             : pending?.tab === "mcp" ? "Review MCP Project Access"
               : pending ? "Review pending access"
                 : item.source === "security" ? "Open Security Approval"

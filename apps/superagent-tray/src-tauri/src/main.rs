@@ -3993,7 +3993,7 @@ async fn mcp_project_access_action(
             let identity_handle = text_field("identityHandle", 96)?;
             let project_id = text_field("projectId", 63)?;
             if project_id == "mcp-connection" {
-                return Err("Koneksi MCP hanya untuk autentikasi OAuth; izin operasi harus diberikan pada proyek terdaftar".into());
+                return Err("MCP connections are for OAuth authentication only; operation permissions must be granted on a registered project".into());
             }
             core_request(Method::POST, "/api/desktop/access/direct-grant", Some(json!({
                 "identityHandle": identity_handle,
@@ -4269,8 +4269,8 @@ async fn poll_pending_security_requests(app: &tauri::AppHandle) -> Result<(), St
                     if id.is_empty() || id.len() > 150 || id.chars().any(char::is_control) { continue; }
                     // Identity and lifecycle are from authenticated Core inventory, not the
                     // notification body or a WebView-supplied approval result.
-                    // Operation access requests route to Pusat Permintaan (requests), while
-                    // historical virtual mcp-connection requests stay denial-only in Akses Proyek.
+                    // Operation access requests route to Request Center (requests), while
+                    // historical virtual mcp-connection requests stay denial-only in Project Access.
                     let tab = if request.get("projectId").and_then(Value::as_str) == Some("mcp-connection") {
                         "mcp"
                     } else {
@@ -4303,7 +4303,7 @@ async fn poll_pending_security_requests(app: &tauri::AppHandle) -> Result<(), St
                     };
                     if record_operational_incident(
                         app, "security", "critical", &key,
-                        "Permintaan Akses Masuk",
+                        "Incoming Access Requests",
                         &details,
                     )? {
                         requests_updated = true;
@@ -4326,13 +4326,13 @@ async fn poll_pending_security_requests(app: &tauri::AppHandle) -> Result<(), St
                     let source: String = item.source_name.chars().filter(|c| !c.is_control()).take(64).collect();
                     let target: String = item.target_path.chars().filter(|c| !c.is_control()).take(120).collect();
                     let details = if source.is_empty() {
-                        format!("Permintaan aturan aktif untuk {target} menunggu persetujuan.")
+                        format!("Active rule request for {target} is pending approval.")
                     } else {
-                        format!("{source} meminta aturan aktif untuk {target}.")
+                        format!("{source} requested an active rule for {target}.")
                     };
                     if record_operational_incident(
                         app, "security", "critical", &rule_key,
-                        "Permintaan Aturan Aktif",
+                        "Active Rule Requests",
                         &details,
                     )? {
                         requests_updated = true;
@@ -4363,7 +4363,7 @@ async fn poll_pending_security_requests(app: &tauri::AppHandle) -> Result<(), St
                                 ui_active.insert(key.clone());
                                 let created = record_operational_incident(
                                     app, "security", "critical", &key,
-                                    "Permintaan Desktop Live",
+                                    "Desktop Live Request",
                                     "A local Desktop UI session request is waiting for operator review in Request Center.",
                                 )?;
                                 if created { requests_updated = true; }

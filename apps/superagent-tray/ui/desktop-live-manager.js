@@ -222,7 +222,7 @@
           action: "screen",
           payload: { deviceId },
         });
-        if (!res?.success) throw Error(res?.error || "Gagal mengambil frame screen dari LAN client");
+        if (!res?.success) throw Error(res?.error || "Failed to capture a screen frame from the LAN client");
         frameData = {
           success: true,
           jpeg: res.frame?.data || res.data,
@@ -662,7 +662,7 @@
         const watch = node("button", "button " + (isCurrentStreaming ? "primary desktop-live-stream-active-btn" : "secondary") + " desktop-live-watch",
           isCurrentStreaming ? "Streaming…" : "Watch stream");
         watch.type = "button";
-        watch.title = isCurrentStreaming ? "Live stream aktif" : item.kind === "lan-device" ? "Mulai live stream layar perangkat LAN" : "Mulai live stream pratinjau jendela native";
+        watch.title = isCurrentStreaming ? "Live stream active" : item.kind === "lan-device" ? "Start live stream for the LAN device screen" : "Start live stream preview of the native window";
         if (isCurrentStreaming || (item.kind === "lan-device" && item.devicePlatform !== "android")) {
           watch.disabled = true;
           if (item.kind === "lan-device" && item.devicePlatform !== "android") {
@@ -969,7 +969,7 @@
           status("Device accepted one text input.");
         } catch (err) {
           if (generation === stream.generation)
-            status("Gagal mengirim teks ke perangkat LAN: " + (err?.message || "Koneksi terputus"), true);
+            status("Failed to send text to the LAN device: " + (err?.message || "Connection lost"), true);
         } finally {
           if (generation === stream.generation) {
             stream.inputPending = false;
@@ -1009,7 +1009,7 @@
               status("Device accepted one navigation action: " + androidKind);
             } catch (err) {
               if (generation === stream.generation)
-                status("Gagal kirim navigasi: " + (err?.message || "Error"), true);
+                status("Failed to send navigation: " + (err?.message || "Error"), true);
             } finally {
               if (generation === stream.generation) {
                 stream.inputPending = false;
@@ -1026,9 +1026,9 @@
       if(stream.lanUrl){
         try{
           await navigator.clipboard.writeText(stream.lanUrl);
-          status("Link LAN stream disalin ke clipboard!");
+          status("LAN stream link copied to clipboard!");
         }catch{
-          status("Gagal menyalin link LAN stream.",true);
+          status("Failed to copy the LAN stream link.",true);
         }
       }
     });

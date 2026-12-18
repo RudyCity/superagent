@@ -1,24 +1,24 @@
-# Integrasi Pusat Permintaan & Notifikasi Lintas OS (`apps/superagent-tray`)
+# Request Center & Cross-OS Notification Integration (`apps/superagent-tray`)
 
-File yang sudah terpasang di workspace `D:\backup from pc asus\Documents Development\superagent\apps\superagent-tray`:
+Files already installed in the `D:\backup from pc asus\Documents Development\superagent\apps\superagent-tray` workspace:
 
-- `src-tauri/src/notifications.rs` — Command Tauri `notify_access_request` & `open_request_center` dengan `tauri-plugin-notification` untuk **Windows**, **Linux**, dan **macOS** (plus fallback `notify-send` / `osascript` + event emitter `access-manager://new-request` & `access-manager://focus-request-center`).
-- `src/utils/osNotification.ts` — Helper izin & deduplikasi notifikasi native per `request_id`.
-- `src/components/RequestCenterPanel.tsx` — Panel UI **Pusat Permintaan** dengan sub-tab **Permintaan Akses Masuk** dan **Permintaan Aturan Aktif**.
-- `src/hooks/useRequestCenterState.ts` — Sinkronisasi polling & event real-time dari endpoint Access Manager (`/api/access-manager/requests/incoming` dan `/api/access-manager/requests/rules`).
-- `src/components/AccessManagerRequestCenterMount.tsx` — Wrapper tab siap-pasang di **Access Manager** lengkap dengan badge jumlah tertunda dan tombol **Tes Notif OS**.
-- `src/__tests__/osNotification.test.ts` — Unit test Vitest untuk deduplikasi dan pemanggilan notifikasi OS.
+- `src-tauri/src/notifications.rs` — Tauri commands `notify_access_request` & `open_request_center` with `tauri-plugin-notification` for **Windows**, **Linux**, and **macOS** (plus `notify-send` / `osascript` fallback + event emitters `access-manager://new-request` & `access-manager://focus-request-center`).
+- `src/utils/osNotification.ts` — Native notification permission & per-`request_id` deduplication helper.
+- `src/components/RequestCenterPanel.tsx` — **Request Center** UI panel with **Incoming Access Requests** and **Active Rule Requests** sub-tabs.
+- `src/hooks/useRequestCenterState.ts` — Polling & real-time event synchronization from the Access Manager endpoints (`/api/access-manager/requests/incoming` and `/api/access-manager/requests/rules`).
+- `src/components/AccessManagerRequestCenterMount.tsx` — Drop-in tab wrapper in **Access Manager** complete with a pending-count badge and a **Test OS Notification** button.
+- `src/__tests__/osNotification.test.ts` — Vitest unit test for deduplication and OS notification invocation.
 
-## Langkah Penyambungan Entrypoint
+## Entrypoint Wiring Steps
 
 1. **Cargo & Capabilities (`src-tauri/Cargo.toml` & `src-tauri/capabilities/default.json`):**
-   - Tambahkan `tauri-plugin-notification = "2"` di `[dependencies]`.
-   - Tambahkan `"notification:default"` di array `permissions`.
+   - Add `tauri-plugin-notification = "2"` under `[dependencies]`.
+   - Add `"notification:default"` to the `permissions` array.
 2. **Rust Entrypoint (`src-tauri/src/lib.rs`):**
-   - Deklarasikan `mod notifications;`.
-   - Daftarkan `.plugin(tauri_plugin_notification::init())`.
-   - Masukkan `notifications::notify_access_request, notifications::open_request_center` ke `tauri::generate_handler![...]`.
-   - Panggil `notifications::notify_access_request(...)` dari handler backend saat ada request `incoming_access` atau `active_rule` baru masuk.
-3. **Frontend Access Manager (`src/App.tsx` / komponen Access Manager):**
-   - Pasang `@tauri-apps/plugin-notification` (`bun add @tauri-apps/plugin-notification`).
-   - Pasang `<AccessManagerRequestCenterMount />` sebagai bagian utama Access Manager atau render `<RequestCenterPanel />` pada tab **Pusat Permintaan**.
+   - Declare `mod notifications;`.
+   - Register `.plugin(tauri_plugin_notification::init())`.
+   - Add `notifications::notify_access_request, notifications::open_request_center` to `tauri::generate_handler![...]`.
+   - Call `notifications::notify_access_request(...)` from the backend handler when a new `incoming_access` or `active_rule` request arrives.
+3. **Frontend Access Manager (`src/App.tsx` / Access Manager component):**
+   - Install `@tauri-apps/plugin-notification` (`bun add @tauri-apps/plugin-notification`).
+   - Mount `<AccessManagerRequestCenterMount />` as the main part of Access Manager, or render `<RequestCenterPanel />` on the **Request Center** tab.

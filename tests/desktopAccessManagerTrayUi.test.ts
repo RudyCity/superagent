@@ -325,7 +325,7 @@ describe("real permanent Access Manager Tray panel",()=>{
 
     search.value="nonexistent_app";
     search.input();
-    expect(ui.document.getElementById("access-rule-list")!.children[0].textContent).toContain("Tidak ada aturan");
+    expect(ui.document.getElementById("access-rule-list")!.children[0].textContent).toContain("No rules yet");
   });
   it("renders operation chip badges and kind badges for registered rules",async()=>{
     const ui=boot();await flush();
@@ -349,7 +349,7 @@ describe("real permanent Access Manager Tray panel",()=>{
     // Clear logs
     ui.document.getElementById("access-audit-clear")!.click();await flush();
     expect(ui.calls.some(c=>c.name==="clear_permanent_access_audit_log")).toBe(true);
-    expect(auditList.children[0].textContent).toContain("Belum ada rekaman audit");
+    expect(auditList.children[0].textContent).toContain("No access activity audit records yet");
   });
 });
 
@@ -360,7 +360,7 @@ describe("explicit desktop title policy choice",()=>{
     expect(selector).not.toBeNull();
     expect(selector.tagName).toBe("select");
     expect(selector.children.map((option:any)=>option.textContent)).toEqual([
-      "Seluruh aplikasi (judul volatil)","Judul jendela persis"]);
+      "Entire application (volatile title)","Exact window title"]);
     expect(selector.value).toBe("app");
     ui.document.getElementById("access-app-list")!.firstChild!.click();
     ui.document.getElementById("access-submit")!.click();await flush();
@@ -370,9 +370,9 @@ describe("explicit desktop title policy choice",()=>{
     const badge=ui.document.getElementById("access-rule-list")!.children[0]
       .children[1].children[0].children
       .find((child:any)=>child.className?.includes("access-title-policy-badge"));
-    expect(badge?.textContent).toBe("Judul volatil");
+    expect(badge?.textContent).toBe("Volatile title");
   });
-  it("passes an exact window title policy and labels the rule Judul persis",async()=>{
+  it("passes an exact window title policy and labels the rule Exact title",async()=>{
     const ui=boot();await flush();
     ui.document.getElementById("access-app-list")!.firstChild!.click();
     ui.document.getElementById("access-title-policy")!.value="exact";
@@ -383,9 +383,9 @@ describe("explicit desktop title policy choice",()=>{
     expect(ui.getPolicy().rules[0].titlePolicy).toBe("exact");
     expect(ui.getPolicy().rules[0].scope.windowTitle).toBe(discovered.title);
     expect(ui.document.getElementById("access-rule-list")!.children[0].textContent)
-      .toContain("Judul persis");
+      .toContain("Exact title");
   });
-  it("renders Legacy, Judul persis, and Judul volatil badges for existing rules",async()=>{
+  it("renders Legacy, Exact title, and Volatile title badges for existing rules",async()=>{
     const ui=boot(true,{registryRules:[
       {id:"legacy-desktop",kind:"desktop",effect:"allow",app,
         operations:["view"],scope:{windowTitle:"Antigravity editor"}},
@@ -398,7 +398,7 @@ describe("explicit desktop title policy choice",()=>{
     const badges=ui.document.getElementById("access-rule-list")!.children
       .map((row:any)=>row.children[1].children[0].children
         .find((child:any)=>child.className?.includes("access-title-policy-badge"))?.textContent);
-    expect(badges).toEqual(["Legacy","Judul persis","Judul volatil"]);
+    expect(badges).toEqual(["Legacy","Exact title","Volatile title"]);
   });
   it("styles title-policy badges with dedicated access-policy-chip variants",async()=>{
     const ui=boot(true,{registryRules:[
@@ -581,7 +581,7 @@ describe("Security Approval Manager tab navigation and grouping", () => {
     const ui = boot();
     await flush();
 
-    // Click Aturan Terdaftar
+    // Click Registered Rules
     ui.document.getElementById("access-nav-tab-rules")!.click();
     expect(ui.document.getElementById("access-pane-rules")?.hidden).toBe(false);
     expect(ui.document.getElementById("access-pane-register")?.hidden).toBe(true);
@@ -596,7 +596,7 @@ describe("Security Approval Manager tab navigation and grouping", () => {
     expect(ui.document.getElementById("access-pane-register")?.hidden).toBe(true);
     expect(ui.document.getElementById("access-nav-tab-audit")?.className).toContain("active");
 
-    // Click Daftarkan Izin
+    // Click Register Permission
     ui.document.getElementById("access-nav-tab-register")!.click();
     expect(ui.document.getElementById("access-pane-register")?.hidden).toBe(false);
     expect(ui.document.getElementById("access-pane-rules")?.hidden).toBe(true);
@@ -635,20 +635,20 @@ describe("host rules and MCP project access stay independent", () => {
       projects:[{projectId:"superagent",name:"SuperAgent",type:"local",enabled:true,target:"D:/superagent"}]});
     await flush();
     const host=ui.document.getElementById("access-host-boundary")!;
-    expect(host.textContent).toContain("Ini bukan izin agent atas proyek");
-    expect(ui.document.getElementById("access-host-file-rule-count")!.textContent).toContain("0 aturan aktif file/folder");
+    expect(host.textContent).toContain("This is not an agent permission for projects");
+    expect(ui.document.getElementById("access-host-file-rule-count")!.textContent).toContain("0 active file/folder rules");
 
     ui.document.getElementById("access-host-open-project")!.click(); await flush();
     expect(ui.document.getElementById("access-pane-mcp")!.hidden).toBe(false);
     expect(ui.document.getElementById("access-pane-register")!.hidden).toBe(true);
     const grant=ui.document.getElementById("access-mcp-direct-grant-form")!;
     expect(ui.document.getElementById("access-project-host-boundary")!.textContent)
-      .toContain("lapisan perlindungan kedua");
+      .toContain("second control layer");
     expect(ui.document.getElementById("access-mcp-project-grant")!.parentNode).toBe(grant);
     expect(ui.document.getElementById("access-project-host-file-rule-count")!.textContent)
-      .toContain("0 aturan aktif file/folder");
+      .toContain("0 active file/folder rules");
     expect(ui.document.getElementById("access-pane-mcp")!.textContent)
-      .toContain("Otorisasi koneksi OAuth saja tidak memberi izin operasi");
+      .toContain("Authorizing an OAuth connection alone does not grant");
 
     ui.document.getElementById("access-project-open-file-editor")!.click();
     expect(ui.document.getElementById("access-pane-register")!.hidden).toBe(false);
@@ -667,15 +667,15 @@ describe("host rules and MCP project access stay independent", () => {
     ui.document.getElementById("access-submit")!.click();await flush();
     expect(ui.getPolicy().rules).toHaveLength(1);
     expect(ui.document.getElementById("access-host-file-rule-count")!.textContent)
-      .toContain("1 aturan aktif file/folder tercatat (lapisan kontrol kedua).");
+      .toContain("1 active file/folder rule recorded (second control layer).");
     expect(ui.document.getElementById("access-project-host-file-rule-count")!.textContent)
-      .toContain("1 aturan aktif file/folder tercatat (lapisan kontrol kedua).");
+      .toContain("1 active file/folder rule recorded (second control layer).");
 
     ui.document.getElementById("access-host-open-file-rules")!.click();
     expect(ui.document.getElementById("access-pane-rules")!.hidden).toBe(false);
     expect(ui.document.getElementById("access-tab-file")!.className).toContain("active");
     expect(ui.document.getElementById("access-pane-rules")!.textContent)
-      .toContain("Bukan daftar grant MCP per proyek");
+      .toContain("not a per-project MCP grant list");
 
     ui.document.getElementById("access-nav-tab-mcp")!.click();await flush();
     ui.document.getElementById("access-project-open-file-rules")!.click();
@@ -735,7 +735,7 @@ describe("independent MCP Connections and Project Access UI", () => {
     expect(ui.document.getElementById("access-mcp-pending-list")).toBeNull();
     expect(ui.document.getElementById("access-req-center-incoming-list")!.children).toHaveLength(1);
     expect(ui.document.getElementById("access-mcp-connection-pending-list")).toBeNull();
-    expect(connection.textContent).toContain("alur OAuth MCP owner");
+    expect(connection.textContent).toContain("MCP owner OAuth flow");
   });
 
   it("loads both pending approval lists from their own Load buttons without granting access", async () => {
@@ -743,7 +743,7 @@ describe("independent MCP Connections and Project Access UI", () => {
     await flush();
     const project = ui.document.getElementById("access-mcp-projects-refresh")!;
     const connection = ui.document.getElementById("access-mcp-connection-pending-load")!;
-    expect(project.textContent).toBe("Muat ulang");
+    expect(project.textContent).toBe("Reload");
     expect(connection.textContent).toBe("Load");
     const requestCallCount = () => ui.calls.filter(c =>
       c.name === "mcp_project_access_action" && c.args.action === "requests").length;
@@ -753,12 +753,12 @@ describe("independent MCP Connections and Project Access UI", () => {
     await flush();
     expect(project.disabled).toBe(false);
     expect(connection.disabled).toBe(false);
-    expect(project.textContent).toBe("Muat ulang");
+    expect(project.textContent).toBe("Reload");
     expect(requestCallCount()).toBe(initialCalls + 1);
     connection.click();
     await flush();
     expect(requestCallCount()).toBe(initialCalls + 2);
-    expect(ui.document.getElementById("access-req-center-incoming-count")!.textContent).toBe("1 permintaan");
+    expect(ui.document.getElementById("access-req-center-incoming-count")!.textContent).toBe("1 request");
     expect(ui.document.getElementById("access-tab-badge-connections")!.textContent).toBe("0");
     expect(ui.calls.some(c => c.name === "mcp_project_access_action" &&
       ["approve", "deny", "direct_grant"].includes(c.args.action))).toBe(false);
@@ -777,7 +777,7 @@ describe("independent MCP Connections and Project Access UI", () => {
       c.args.action === "approve" && c.args.payload.requestId === "req_project")).toBe(true);
     expect(ui.notify).toHaveBeenCalledWith({
       kind: "success",
-      message: "Persetujuan SuperAgent berhasil.",
+      message: "Approval SuperAgent succeeded.",
       scope: "security",
       dedupeKey: "mcp-project-access:req_project:success",
     });
@@ -797,7 +797,7 @@ describe("independent MCP Connections and Project Access UI", () => {
 
     expect(ui.notify).toHaveBeenCalledWith({
       kind: "error",
-      message: "Persetujuan SuperAgent gagal. Lihat detail pada Access Manager.",
+      message: "Approval SuperAgent failed. See details in Access Manager.",
       scope: "security",
       dedupeKey: "mcp-project-access:req_project:error",
     });
@@ -814,7 +814,7 @@ describe("independent MCP Connections and Project Access UI", () => {
 
     expect(ui.notify).toHaveBeenCalledWith(expect.objectContaining({
       kind: "error",
-      message: "Persetujuan SuperAgent gagal. Lihat detail pada Access Manager.",
+      message: "Approval SuperAgent failed. See details in Access Manager.",
       scope: "security",
       dedupeKey: "mcp-project-access:req_project:error",
     }));
@@ -848,10 +848,10 @@ describe("independent MCP Connections and Project Access UI", () => {
     });await flush();
     ui.document.getElementById("access-nav-tab-connections")!.click();await flush();
     expect(ui.document.getElementById("access-mcp-live-summary")!.textContent)
-      .toContain("2 sesi · 1 identitas");
+      .toContain("2 sessions · 1 identity");
     const rows=ui.document.getElementById("access-mcp-live-list")!.children;
     expect(rows).toHaveLength(2);
-    expect(rows[0].textContent).toContain("ChatGPT (nama dari klien)");
+    expect(rows[0].textContent).toContain("ChatGPT (name from client)");
     expect(rows[0].textContent).toContain("OAuth");
     expect(rows[1].textContent).toContain("ses_bbbbbbbbbbbb");
     expect(ui.document.getElementById("access-mcp-connection-identity")).toBeNull();
@@ -894,13 +894,13 @@ describe("independent MCP Connections and Project Access UI", () => {
     await flush();
     ui.document.getElementById("access-nav-tab-connections")!.click(); await flush();
     expect(ui.document.getElementById("access-mcp-registered-summary")!.textContent)
-      .toContain("2 koneksi · 2 terhubung");
+      .toContain("2 connections · 2 connected");
     const cards = ui.document.getElementById("access-mcp-registered-list")!.children;
     expect(cards).toHaveLength(2);
     expect(cards[0].textContent).toContain("ChatGPT");
-    expect(cards[0].textContent).toContain("2 sesi");
+    expect(cards[0].textContent).toContain("2 sessions");
     expect(cards[1].textContent).toContain("Gemini");
-    expect(cards[1].textContent).toContain("1 sesi");
+    expect(cards[1].textContent).toContain("1 session");
     // A session sighting MUST NOT authorize a new MCP identity or direct grant.
     expect(ui.document.getElementById("access-mcp-connection-grant")).toBeNull();
     expect(ui.calls.some(c => c.name === "mcp_project_access_action" &&
@@ -928,10 +928,10 @@ describe("independent MCP Connections and Project Access UI", () => {
     expect(ui.document.getElementById("access-mcp-connection-pending-list")).toBeNull();
     const online=ui.document.getElementById("access-mcp-live-list")!;
     expect(online.textContent).toContain(label);
-    expect(online.textContent).toContain("Aplikasi melaporkan: A different client name");
+    expect(online.textContent).toContain("Application reports: A different client name");
     const registered=ui.document.getElementById("access-mcp-registered-list")!;
     expect(registered.textContent).toContain(label);
-    expect(registered.textContent).toContain("nama dari persetujuan OAuth");
+    expect(registered.textContent).toContain("name from OAuth approval");
     expect(ui.calls.some(c=>c.name==="mcp_project_access_action" &&
       c.args?.action==="approve")).toBe(false);
   });
@@ -950,17 +950,17 @@ describe("independent MCP Connections and Project Access UI", () => {
       },
     }); await flush();
     expect(ui.document.getElementById("access-mcp-registered-summary")!.textContent)
-      .toContain("status tidak terverifikasi");
+      .toContain("status unverified");
     expect(ui.document.getElementById("access-mcp-registered-list")!.textContent)
-      .not.toContain("Terhubung");
+      .not.toContain("Connected");
   });
 
   it("does not mistake unavailable or invalid session inventory for zero sessions", async () => {
     const unavailable=boot(true,{requests:[],identities:[],projects:[]});await flush();
     expect(unavailable.document.getElementById("access-mcp-live-summary")!.textContent)
-      .toBe("Tidak tersedia");
+      .toBe("Unavailable");
     expect(unavailable.document.getElementById("access-mcp-live-list")!.textContent)
-      .toContain("bukan bukti bahwa MCP terputus");
+      .toContain("not proof that MCP is disconnected");
 
     const invalid=boot(true,{connectedClients:{
       success:true,state:"verified",clients:[
@@ -968,7 +968,7 @@ describe("independent MCP Connections and Project Access UI", () => {
           authMode:"oauth",state:"active",inFlight:0,lastSeenAt:Date.now()}
       ]},requests:[],identities:[],projects:[]});await flush();
     expect(invalid.document.getElementById("access-mcp-live-summary")!.textContent)
-      .toBe("Data tidak valid");
+      .toBe("Invalid data");
     expect(invalid.document.getElementById("access-mcp-live-list")!.children)
       .toHaveLength(1);
   });
@@ -979,7 +979,7 @@ describe("independent MCP Connections and Project Access UI", () => {
     expect(alert.hidden).toBe(false);
     expect(alert.textContent).toContain("live");
     expect(ui.document.getElementById("access-mcp-live-summary")!.textContent)
-      .toBe("Tidak tersedia");
+      .toBe("Unavailable");
     expect(ui.document.getElementById("access-mcp-connection-grant")).toBeNull();
   });
 
@@ -1050,7 +1050,7 @@ describe("independent MCP Connections and Project Access UI", () => {
     const search=ui.document.getElementById("access-project-search")!;
     search.value="old";search.input();
     expect(list.children).toHaveLength(1);
-    expect(list.textContent).toContain("Nonaktif");
+    expect(list.textContent).toContain("Inactive");
     search.value="";search.input();
     const row=list.children[0];
     const actions=row.lastChild!;
@@ -1071,7 +1071,7 @@ describe("independent MCP Connections and Project Access UI", () => {
     expect(disable?.args.payload.projectId).toBe("superagent");
     expect(ui.document.getElementById("access-mcp-proj-select")!.children.map(c=>c.value))
       .not.toContain("superagent");
-    expect(list.textContent).toContain("Nonaktif");
+    expect(list.textContent).toContain("Inactive");
   });
 
   it("removes a registered project through a separate native confirmation action", async () => {
@@ -1083,7 +1083,7 @@ describe("independent MCP Connections and Project Access UI", () => {
     expect(removed?.args.payload).toEqual({
       projectId:"temporary",expectedUpdatedAt:777,
     });
-    expect(list.textContent).toContain("Belum ada proyek");
+    expect(list.textContent).toContain("No projects yet");
     expect(ui.calls.some(c=>c.args?.action==="direct_grant")).toBe(false);
   });
 
@@ -1121,7 +1121,7 @@ describe("independent MCP Connections and Project Access UI", () => {
     expect(grant?.args.payload).toEqual({identityHandle:handle,projectId:"superagent",capabilities:["read"]});
   });
 
-  it("grants Execute only from Akses Proyek, not Koneksi MCP", async () => {
+  it("grants Execute only from Project Access, not MCP Connections", async () => {
     const ui=boot(true,fixtures);await flush();
     expect(ui.document.getElementById("access-mcp-connection-grant")).toBeNull();
     ui.document.getElementById("access-mcp-ident-select")!.value=handle;
@@ -1152,7 +1152,7 @@ describe("independent MCP Connections and Project Access UI", () => {
     expect(alert.hidden).toBe(false);
     expect(alert.textContent).toContain("requests");
     expect(ui.document.getElementById("access-req-center-incoming-list")!.firstChild!.textContent)
-      .toContain("belum dapat dimuat");
+      .toContain("could not be loaded yet");
   });
 
   it("shows loading state on all MCP reload controls during the initial mounted refresh", async () => {
@@ -1215,7 +1215,7 @@ describe("independent MCP Connections and Project Access UI", () => {
     expect(ui.document.getElementById("access-req-center-incoming-list")!.children
       .some(card=>card.dataset.requestId==="req_late")).toBe(true);
     expect(button.disabled).toBe(false);
-    expect(button.textContent).toBe("Muat ulang");
+    expect(button.textContent).toBe("Reload");
     expect(button.attributes.get("aria-busy")).toBe("false");
   });
 
@@ -1238,7 +1238,7 @@ describe("independent MCP Connections and Project Access UI", () => {
     expect(ui.document.getElementById("access-req-center-rules-list")!.textContent)
       .toContain("Requests could not be loaded");
     expect(button.disabled).toBe(false);
-    expect(button.textContent).toBe("Muat ulang");
+    expect(button.textContent).toBe("Reload");
     expect(button.attributes.get("aria-busy")).toBe("false");
   });
 
@@ -1315,16 +1315,16 @@ describe("independent MCP Connections and Project Access UI", () => {
       grantState:i===0?"choose_identity_project":"not_required",
     }));
     const ui=boot(true,{...base,tools});await flush();
-    expect(ui.document.getElementById("access-mcp-tool-count")!.textContent).toContain("238 aktif");
+    expect(ui.document.getElementById("access-mcp-tool-count")!.textContent).toContain("238 active");
     const list=ui.document.getElementById("access-mcp-tool-list")!;
     expect(list.children).toHaveLength(25);
-    expect(ui.document.getElementById("access-mcp-tool-summary")!.textContent).toContain("238 dari 238");
+    expect(ui.document.getElementById("access-mcp-tool-summary")!.textContent).toContain("238 of 238");
     ui.document.getElementById("access-mcp-tool-more")!.click();
     expect(list.children).toHaveLength(50);
     const search=ui.document.getElementById("access-mcp-tool-search")!;
     search.value="terminal";search.input();
     expect(list.textContent).toContain("superagent_terminal_example");
-    expect(list.textContent).toContain("Tunduk pada Aturan Aktif / policy");
+    expect(list.textContent).toContain("Governed by Active Rules / policy");
     search.value="";search.input();
     const filter=ui.document.getElementById("access-mcp-tool-filter")!;
     filter.value="host_uncertified";filter.change();
@@ -1347,7 +1347,7 @@ describe("independent MCP Connections and Project Access UI", () => {
     expect(ui.document.getElementById("access-cap-git")!.checked).toBe(true);
     expect(ui.document.getElementById("access-cap-read")!.checked).toBe(false);
     expect(ui.document.getElementById("access-mcp-tool-selection-note")!.textContent)
-      .toContain("Tidak ada grant otomatis");
+      .toContain("No automatic grant");
     expect(ui.calls.some(c=>c.name==="mcp_project_access_action" &&
       ["direct_grant","approve"].includes(c.args.action))).toBe(false);
   });
@@ -1356,11 +1356,11 @@ describe("independent MCP Connections and Project Access UI", () => {
     const ui=boot(true,base);await flush();
     ui.document.getElementById("access-mcp-tool-review-superagent_exec_command")!.click();
     expect(ui.document.getElementById("access-status")!.textContent)
-      .toContain("Pilih Identitas MCP");
+      .toContain("Select an MCP Identity");
     ui.document.getElementById("access-mcp-tool-host-superagent_exec_command")!.click();
     expect(ui.document.getElementById("access-pane-rules")!.hidden).toBe(false);
     expect(ui.document.getElementById("access-status")!.textContent)
-      .toContain("membuat aturan Allow tidak otomatis memperbaikinya");
+      .toContain("does not fix them automatically");
     expect(ui.calls.some(c=>c.name==="mcp_project_access_action" &&
       ["direct_grant","approve"].includes(c.args.action))).toBe(false);
   });
@@ -1386,11 +1386,11 @@ describe("independent MCP Connections and Project Access UI", () => {
   it("fails closed when catalog loading fails; never displays stale grants", async () => {
     const ui=boot(true,{...base,failActions:["tools"]});await flush();
     expect(ui.document.getElementById("access-mcp-tool-list")!.textContent)
-      .toContain("Data belum terverifikasi");
+      .toContain("Data is not verified yet");
     expect(ui.document.getElementById("access-mcp-tool-summary")!.textContent)
-      .toContain("Inventaris tools gagal dimuat");
+      .toContain("Failed to load tool inventory");
     expect(ui.document.getElementById("access-mcp-tool-count")!.textContent)
-      .toContain("Tidak tersedia");
+      .toContain("Unavailable");
   });
 
   it("sends legacy mcp-connection approvals only to a native denial panel, not to OAuth grants", async () => {
@@ -1399,12 +1399,12 @@ describe("independent MCP Connections and Project Access UI", () => {
     const ui=boot(true,{...base,requests:[legacy]});await flush();
     const panel=ui.document.getElementById("access-mcp-legacy-requests")!;
     expect(panel.hidden).toBe(false);
-    expect(panel.textContent).toContain("tidak boleh disetujui");
+    expect(panel.textContent).toContain("must not be approved");
     expect(ui.document.getElementById("access-pane-connections")!.hidden).toBe(true);
     expect(ui.document.getElementById("access-req-center-incoming-list")!.textContent)
       .not.toContain("req_legacy");
     const deny = ui.document.getElementById("access-mcp-legacy-list")!.firstChild!.lastChild!;
-    expect(deny.textContent).toBe("Tolak permintaan lama");
+    expect(deny.textContent).toBe("Deny legacy request");
     deny.click(); await flush();
     expect(ui.calls.some(c => c.name === "mcp_project_access_action" && c.args.action === "deny" &&
       c.args.payload.requestId === "req_legacy")).toBe(true);
@@ -1424,7 +1424,7 @@ describe("bulk permanent access rule operations", () => {
     ui.document.getElementById("access-submit")!.click(); await flush();
 
     expect(bulkBar.hidden).toBe(false);
-    expect(ui.document.getElementById("access-rule-selected-count")?.textContent).toBe("0 dipilih");
+    expect(ui.document.getElementById("access-rule-selected-count")?.textContent).toBe("0 selected");
     expect(ui.document.getElementById("access-rule-bulk-revoke")?.disabled).toBe(true);
   });
 
@@ -1447,25 +1447,25 @@ describe("bulk permanent access rule operations", () => {
     checkbox1.checked = true;
     checkbox1.change();
 
-    expect(ui.document.getElementById("access-rule-selected-count")?.textContent).toBe("1 dipilih");
+    expect(ui.document.getElementById("access-rule-selected-count")?.textContent).toBe("1 selected");
     const bulkRevoke = ui.document.getElementById("access-rule-bulk-revoke")!;
     expect(bulkRevoke.disabled).toBe(false);
-    expect(bulkRevoke.textContent).toContain("Cabut (1) Terpilih");
+    expect(bulkRevoke.textContent).toContain("Revoke (1) Selected");
 
     // Select second rule
     const checkbox2 = rows[1].children[0].children[0];
     checkbox2.checked = true;
     checkbox2.change();
 
-    expect(ui.document.getElementById("access-rule-selected-count")?.textContent).toBe("2 dipilih");
-    expect(bulkRevoke.textContent).toContain("Cabut (2) Terpilih");
+    expect(ui.document.getElementById("access-rule-selected-count")?.textContent).toBe("2 selected");
+    expect(bulkRevoke.textContent).toContain("Revoke (2) Selected");
 
     // Click Batal
     const clearBtn = ui.document.getElementById("access-rule-bulk-clear")!;
     expect(clearBtn.hidden).toBe(false);
     clearBtn.click();
 
-    expect(ui.document.getElementById("access-rule-selected-count")?.textContent).toBe("0 dipilih");
+    expect(ui.document.getElementById("access-rule-selected-count")?.textContent).toBe("0 selected");
     expect(bulkRevoke.disabled).toBe(true);
   });
 
@@ -1488,7 +1488,7 @@ describe("bulk permanent access rule operations", () => {
     selectAll.checked = true;
     selectAll.change();
 
-    expect(ui.document.getElementById("access-rule-selected-count")?.textContent).toBe("2 dipilih");
+    expect(ui.document.getElementById("access-rule-selected-count")?.textContent).toBe("2 selected");
     const bulkRevoke = ui.document.getElementById("access-rule-bulk-revoke")!;
     expect(bulkRevoke.disabled).toBe(false);
 
@@ -1500,12 +1500,12 @@ describe("bulk permanent access rule operations", () => {
     expect(ui.getPolicy().rules).toHaveLength(0);
     const revokeCalls = ui.calls.filter(c => c.name === "revoke_permanent_access_rule");
     expect(revokeCalls).toHaveLength(2);
-    expect(ui.document.getElementById("access-rule-list")!.children[0].textContent).toContain("Belum ada aplikasi tepercaya");
+    expect(ui.document.getElementById("access-rule-list")!.children[0].textContent).toContain("No trusted applications yet");
   });
 });
 
-describe("Pusat Permintaan (Request Center)", () => {
-  it("renders Pusat Permintaan tab with incoming access requests and pending active rule requests", async () => {
+describe("Request Center", () => {
+  it("renders Request Center tab with incoming access requests and pending active rule requests", async () => {
     const incomingReq = {
       requestId: "req_incoming_1",
       projectId: "superagent",
@@ -1515,7 +1515,7 @@ describe("Pusat Permintaan (Request Center)", () => {
       subject: "Gemini MCP",
       mode: "oauth",
       capabilities: ["read", "write"],
-      reason: "Akses workspace",
+      reason: "Workspace access",
       createdAt: 1700000000000,
     };
     const ui = boot(true, { requests: [incomingReq] });
@@ -1523,7 +1523,7 @@ describe("Pusat Permintaan (Request Center)", () => {
 
     const tabBtn = ui.document.getElementById("access-nav-tab-requests")!;
     expect(tabBtn).not.toBeNull();
-    expect(tabBtn.textContent).toContain("Pusat Permintaan");
+    expect(tabBtn.textContent).toContain("Request Center");
     expect(ui.document.getElementById("access-tab-badge-requests")?.textContent).toBe("1");
 
     tabBtn.click();
@@ -1531,29 +1531,29 @@ describe("Pusat Permintaan (Request Center)", () => {
     expect(ui.document.getElementById("access-pane-requests")!.hidden).toBe(false);
     expect(ui.document.getElementById("access-req-center-incoming-list")!.textContent).toContain("Gemini MCP");
     expect(ui.document.getElementById("access-req-center-rules-list")!.textContent)
-      .toContain("Tidak ada permintaan aturan aktif");
+      .toContain("No active rule requests pending approval");
   });
 
-  it("ensures all requests stay in Pusat Permintaan, Akses Proyek has no request badge, and Aturan Aktif has Request Permit banner", async () => {
+  it("ensures all requests stay in Request Center, Project Access has no request badge, and Active Rules has Request Permit banner", async () => {
     const ui = boot(true, { requests: [] });
     await flush();
 
-    // 1. Tab Akses Proyek should NOT have request badge (clean tab)
+    // 1. Tab Project Access should NOT have request badge (clean tab)
     const tabMcp = ui.document.getElementById("access-nav-tab-mcp")!;
     expect(tabMcp).not.toBeNull();
     expect(ui.document.getElementById("access-tab-badge-mcp")).toBeNull();
-    expect(tabMcp.textContent.trim()).toBe("Akses Proyek");
+    expect(tabMcp.textContent.trim()).toBe("Project Access");
 
-    // 2. Tab Aturan Aktif has Request Permit banner
+    // 2. Tab Active Rules has Request Permit banner
     ui.document.getElementById("access-nav-tab-rules")!.click();
     await flush();
     expect(ui.document.getElementById("access-pane-rules")!.hidden).toBe(false);
     const permitBanner = ui.document.getElementById("access-rule-permit-banner")!;
     expect(permitBanner).not.toBeNull();
-    expect(permitBanner.textContent).toContain("Request Permit Aturan Aktif");
-    expect(permitBanner.textContent).toContain("Pusat Permintaan");
+    expect(permitBanner.textContent).toContain("Request Permit for Active Rules");
+    expect(permitBanner.textContent).toContain("Request Center");
 
-    // 3. Clicking "+ Ajukan Request Permit" navigates to Pusat Permintaan, rules sub-tab, and opens form
+    // 3. Clicking "+ Submit Request Permit" navigates to Request Center, rules sub-tab, and opens form
     const openPermitBtn = ui.document.getElementById("access-rules-open-permit-form")!;
     expect(openPermitBtn).not.toBeNull();
     openPermitBtn.click();
@@ -1621,7 +1621,7 @@ describe("Desktop Live session requests in Request Center", () => {
     expect(list.textContent).toContain("local-agent");
     expect(list.textContent).toContain("Viewer + Input");
     expect(list.textContent).toContain("Review and update the active workspace");
-    expect(list.textContent).toContain("hanya sekali");
+    expect(list.textContent).toContain("one-time");
   });
 
   it("runs approval only through the native Tray command and records the confirmed history", async () => {
@@ -1640,7 +1640,7 @@ describe("Desktop Live session requests in Request Center", () => {
     expect(ui.calls.some(call => call.name === "desktop_ui_session_requests_action" &&
       call.args.action === "approve" && call.args.requestId === request.requestId)).toBe(true);
     expect(ui.document.getElementById("access-req-center-desktop-history")!.textContent)
-      .toContain("Disetujui · menunggu dipakai");
+      .toContain("Approved · awaiting use");
     expect(ui.getPolicy().rules).toHaveLength(0);
     expect(ui.calls.some(call => call.name === "register_permanent_access_rule")).toBe(false);
     expect(ui.calls.some(call => call.name === "mcp_project_access_action" &&
@@ -1662,7 +1662,7 @@ describe("Desktop Live session requests in Request Center", () => {
 
     expect(ui.calls.some(call => call.name === "desktop_ui_session_requests_action" &&
       call.args.action === "deny" && call.args.requestId === request.requestId)).toBe(true);
-    expect(ui.document.getElementById("access-req-center-desktop-history")!.textContent).toContain("Ditolak");
+    expect(ui.document.getElementById("access-req-center-desktop-history")!.textContent).toContain("Denied");
     expect(ui.getPolicy().rules).toHaveLength(0);
   });
 
@@ -1730,9 +1730,9 @@ describe("Access history placement and responsive layout", () => {
     expect(ruleHistory.parentNode?.parentNode).toBe(rulesCard);
     expect(desktopHistory.parentNode?.parentNode).toBe(desktopCard);
     expect(projectHistory.textContent).toContain("Gemini MCP");
-    expect(projectHistory.textContent).toContain("Disetujui");
+    expect(projectHistory.textContent).toContain("Approved");
     expect(ruleHistory.textContent).toContain("G:/project/superagent");
-    expect(ruleHistory.textContent).toContain("Disetujui");
+    expect(ruleHistory.textContent).toContain("Approved");
     expect(projectHistoryCard.hidden).toBe(true);
     expect(ruleHistoryCard.hidden).toBe(true);
     expect(desktopHistoryCard.hidden).toBe(true);
@@ -1784,7 +1784,7 @@ describe("Access history placement and responsive layout", () => {
     expect(projectPane.hidden).toBe(false);
     expect(projectPane.children.some(child => child === projectHistory.parentNode)).toBe(false);
     expect(requestPane.hidden).toBe(true);
-    expect(ui.document.getElementById("access-nav-tab-audit")?.textContent).toContain("Audit Host");
+    expect(ui.document.getElementById("access-nav-tab-audit")?.textContent).toContain("Host Audit");
   });
 
   it("keeps Core Status visible at short heights and Request Center filters scrollable on mobile", () => {
@@ -1799,7 +1799,7 @@ describe("Access history placement and responsive layout", () => {
     const dynamicRules: any[] = [];
     const ui = boot(true, { pendingRuleRequests: dynamicRules });
     await flush();
-    expect(ui.document.getElementById("access-req-subtab-all")!.textContent).toBe("Semua (0)");
+    expect(ui.document.getElementById("access-req-subtab-all")!.textContent).toBe("All (0)");
 
     ui.mcpRequests.push({
       requestId: "req_live_incoming_1",
@@ -1828,7 +1828,7 @@ describe("Access history placement and responsive layout", () => {
 
     await ui.nativeEvents.get("access-manager://requests-updated")!();
     await flush();
-    expect(ui.document.getElementById("access-req-subtab-all")!.textContent).toBe("Semua (2)");
+    expect(ui.document.getElementById("access-req-subtab-all")!.textContent).toBe("All (2)");
     expect(ui.document.getElementById("access-req-center-incoming-list")!.textContent).toContain("yui");
     expect(ui.document.getElementById("access-req-center-rules-list")!.textContent).toContain("README.md");
 
@@ -1836,7 +1836,7 @@ describe("Access history placement and responsive layout", () => {
     dynamicRules.length = 0;
     ui.listeners.get("focus")!();
     await flush();
-    expect(ui.document.getElementById("access-req-subtab-all")!.textContent).toBe("Semua (0)");
+    expect(ui.document.getElementById("access-req-subtab-all")!.textContent).toBe("All (0)");
   });
 
   it("switches Request Center active-rule form to view/input and exe picker for desktop rules", async () => {
