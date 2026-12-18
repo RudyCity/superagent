@@ -384,7 +384,7 @@ A message the classifier marks as conversation with high confidence skips the ag
   `settings.guidelines.fastPathRulesLines` (default 40, `0` disables, clamped 0–300),
   addressed as `PROJECT-SCOPED RULES (condensed — read the full <path> before any file change)`.
   The full loop always injects the complete file.
-- **Mandatory skill headers**: `instruction-fidelity` and `karpathy-guidelines` are listed with their `SKILL.md` heading and absolute path —
+- **Mandatory skill headers**: `instruction-fidelity` is listed with its `SKILL.md` heading and absolute path —
   headers only, never the body.
 - **Design and persona inputs**: `design.md`/`DESIGN.md` (120-line cap) and
   `soul.md`/`SOUL.md` (80-line cap) become `PROJECT DESIGN SYSTEM` / `AGENT PERSONA`,
@@ -395,7 +395,6 @@ A message the classifier marks as conversation with high confidence skips the ag
   `superagent.log` with `chars`, `sections`, the active `rules budget` and the markers that
   were actually injected. Measured on this repository: 9,257 chars at budget 40, 43,085 at 300,
   2,301 at 0 — the default is a cost/awareness trade-off tuned from those numbers.
-
 
 
 

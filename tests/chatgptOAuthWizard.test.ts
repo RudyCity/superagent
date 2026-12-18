@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   loginWithAntigravity: vi.fn(),
   fetchAntigravityModels: vi.fn(),
   testCustomProviderMessage: vi.fn(),
+  runChatTurn: vi.fn(),
 }));
 
 vi.mock("../src/core/chatgptAuth.js", async (importOriginal) => {
@@ -50,6 +51,7 @@ import * as loginWizardLogic from "../src/core/loginWizardLogic.js";
 import { keyboardAgentRefStub } from "./helpers/keyboardAgentRefMock.js";
 import { ensureGlobalConfigDir } from "../src/core/config/paths.js";
 import { clearModelConfigCache, getProviders, addProvider } from "../src/core/config/jsonConfig.js";
+import { getActivePreset, setAllTierModels, switchActiveProvider } from "../src/core/config.js";
 import type { ChatLine } from "../src/core/slash-commands.js";
 
 describe("ChatGPT OAuth wizard flows never prompt for an API key", () => {
@@ -87,6 +89,7 @@ describe("ChatGPT OAuth wizard flows never prompt for an API key", () => {
         ...keyboardAgentRefStub(),
       },
     },
+    runChatTurn: mocks.runChatTurn,
   };
 
   beforeEach(() => {
@@ -125,6 +128,8 @@ describe("ChatGPT OAuth wizard flows never prompt for an API key", () => {
     mocks.fetchAntigravityModels.mockResolvedValue(["gemini-3-pro", "gemini-3-flash"]);
     mocks.testCustomProviderMessage.mockReset();
     mocks.testCustomProviderMessage.mockResolvedValue({ ok: true, text: "hi" });
+    mocks.runChatTurn.mockReset();
+    mocks.runChatTurn.mockResolvedValue({ ok: true });
 
     originalEnv = { ...process.env };
     tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "sa-chatgpt-wizard-"));
@@ -655,7 +660,7 @@ describe("ChatGPT OAuth wizard flows never prompt for an API key", () => {
     expect(resolveTestModel("chatgpt", "")).not.toBe("gpt-5-codex");
   });
 
-  it("step 9 test message for chatgpt uses the Responses path, never the custom /chat/completions probe", async () => {
+  it("step 9 test message for chatgpt runs as a real session turn", async () => {
     addProvider({
       id: "chatgpt",
       name: "ChatGPT",
@@ -674,34 +679,90 @@ describe("ChatGPT OAuth wizard flows never prompt for an API key", () => {
       selectedModel: "gpt-6-luna",
     });
 
-    // The Codex backend has no /chat/completions (404 there). The step-9
-    // handler must take the generateText/Responses path instead; in this
-    // sandbox that path fails fast on the missing OAuth session (no
-    // network), which still proves the custom probe was never called.
+    // The Codex backend has no /chat/completions (404 there), and the test must
+    // go through the real agent turn instead of any one-shot probe.
     expect(mocks.testCustomProviderMessage).not.toHaveBeenCalled();
-    const failure = addedLines.find((l) => l.content.includes("Failed to send message"));
-    expect(failure?.content).not.toContain("/chat/completions");
+    expect(mocks.runChatTurn).toHaveBeenCalledTimes(1);
+    expect(mocks.runChatTurn.mock.calls[0]).toEqual(["hai", "❯ [Test to gpt-6-luna]: hai"]);
+    expect(activeWizard).toBeNull();
   });
 
-  it("step 9 test message for custom-anthropic still uses the custom endpoint probe", async () => {
+  it("step 9 test message for custom endpoints applies the model and runs a real turn", async () => {
+    addProvider({
+      id: "custom-main",
+      name: "Custom Main",
+      provider: "custom",
+      apiKey: "sk-test",
+      baseUrl: "http://127.0.0.1:9/v1",
+    });
+    switchActiveProvider("custom-main");
+    setAllTierModels("single", "baseline-model", "custom-main");
     const handler = useLoginWizard(mockCtx as any);
 
     await handler("hai", 9, {
       providerId: "custom-main",
       providerName: "Custom Main",
-      providerType: "custom-anthropic",
+      providerType: "custom",
       providerApiKey: "sk-test",
-      providerBaseUrl: "http://localhost:9/v1",
+      providerBaseUrl: "http://127.0.0.1:9/v1",
       selectedModel: "claude-test",
     });
 
-    expect(mocks.testCustomProviderMessage).toHaveBeenCalledWith(
-      "http://localhost:9/v1",
-      "sk-test",
-      "claude-test",
-      "hai",
-    );
-    expect(addedLines.some((l) => l.type === "assistant" && l.content.includes("hi"))).toBe(true);
+    expect(mocks.testCustomProviderMessage).not.toHaveBeenCalled();
+    expect(mocks.runChatTurn).toHaveBeenCalledWith("hai", "❯ [Test to claude-test]: hai");
+    // The turn must run against the model under test, not the previous preset.
+    expect(getActivePreset<any>("single")?.models?.superagent?.model).toBe("claude-test");
+  });
+
+  it("step 9 restores the previous model when the real turn fails", async () => {
+    addProvider({
+      id: "custom-main",
+      name: "Custom Main",
+      provider: "custom",
+      apiKey: "sk-test",
+      baseUrl: "http://127.0.0.1:9/v1",
+    });
+    switchActiveProvider("custom-main");
+    setAllTierModels("single", "baseline-model", "custom-main");
+    mocks.runChatTurn.mockResolvedValue({ ok: false, error: "boom" });
+    const handler = useLoginWizard(mockCtx as any);
+
+    await handler("hai", 9, {
+      providerId: "custom-main",
+      providerName: "Custom Main",
+      providerType: "custom",
+      providerApiKey: "sk-test",
+      providerBaseUrl: "http://127.0.0.1:9/v1",
+      selectedModel: "claude-test",
+    });
+
+    expect(getActivePreset<any>("single")?.models?.superagent?.model).toBe("baseline-model");
+    expect(addedLines.some((l) => l.content.includes("previous model restored"))).toBe(true);
+  });
+
+  it("step 9 /skip still persists the selected model for real turns", async () => {
+    addProvider({
+      id: "custom-main",
+      name: "Custom Main",
+      provider: "custom",
+      apiKey: "sk-test",
+      baseUrl: "http://127.0.0.1:9/v1",
+    });
+    switchActiveProvider("custom-main");
+    setAllTierModels("single", "baseline-model", "custom-main");
+    const handler = useLoginWizard(mockCtx as any);
+
+    await handler("/skip", 9, {
+      providerId: "custom-main",
+      providerName: "Custom Main",
+      providerType: "custom",
+      providerApiKey: "sk-test",
+      providerBaseUrl: "http://127.0.0.1:9/v1",
+      selectedModel: "claude-test",
+    });
+
+    expect(mocks.runChatTurn).not.toHaveBeenCalled();
+    expect(getActivePreset<any>("single")?.models?.superagent?.model).toBe("claude-test");
   });
 
   it("/login step 3 for antigravity runs Antigravity OAuth and never shows step 5 (API key)", async () => {

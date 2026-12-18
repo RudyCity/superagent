@@ -87,20 +87,18 @@ graph TD
 ## 🔄 Real-time Codebase Sync Status
 
 <!-- RECENT_SYNC_LOG_START -->
-### 🕒 Last Sync Event: 2026-12-11 02:09:07 UTC (Multi-Workspace: superagent, t-line)
+### 🕒 Last Sync Event: 2026-12-17 20:46:19 UTC (Multi-Workspace: superagent, t-line)
 | Modified Source File | Impacted Wiki Section | Change Trigger |
 |:---|:---|:---|
-| `.agents/AGENTS.md` | [06-developer-onboarding.md](./06-developer-onboarding.md) | AI-agent instructions or contributor workflow modified |
-| `.agents/skills/r-rewrite/README.md` | [08-skills-catalog.md](./08-skills-catalog.md) | Skills library package or frontmatter modified |
-| `.agents/skills/r-rewrite/SKILL.md` | [08-skills-catalog.md](./08-skills-catalog.md) | Skills library package or frontmatter modified |
-| `.agents/skills/r-rewrite/evals/evals.json` | [08-skills-catalog.md](./08-skills-catalog.md) | Skills library package or frontmatter modified |
+| `.agents/skills/karpathy-guidelines/SKILL.md` | [08-skills-catalog.md](./08-skills-catalog.md) | Skills library package or frontmatter modified |
+| `README.md` | [00-index.md](./00-index.md) | Project README overview or usage guidance modified |
+| `apps/superagent-core/crates/sa-core/Cargo.toml` | [01-architecture-overview.md](./01-architecture-overview.md) | Module manifest or dependency graph modified |
+| `apps/superagent-core/crates/sa-core/src/tool_schemas.rs` | [02-domain-models-and-data.md](./02-domain-models-and-data.md) | Database Schema or Migration modified |
+| `apps/superagent-tray/src-tauri/Cargo.toml` | [01-architecture-overview.md](./01-architecture-overview.md) | Module manifest or dependency graph modified |
 | `package.json` | [01-architecture-overview.md](./01-architecture-overview.md) | Dependencies or Workspace Structure modified |
-| `src/core/agent/LoopIterationProcessor.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
-| `src/core/agent/parentApproval.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
-| `.agents/skills/r-rewrite/evals/fixture-multinode/` | [08-skills-catalog.md](./08-skills-catalog.md) | Skills library package or frontmatter modified |
-| `.agents/skills/r-rewrite/evals/iteration-11-results.md` | [08-skills-catalog.md](./08-skills-catalog.md) | Skills library package or frontmatter modified |
-| `.agents/skills/hundred-minds-collective/SKILL.md` | [08-skills-catalog.md](./08-skills-catalog.md) | Skills library package or frontmatter modified |
-| `.agents/skills/non-linear-debugging/SKILL.md` | [08-skills-catalog.md](./08-skills-catalog.md) | Skills library package or frontmatter modified |
-| `.agents/skills/pragmatic-minimalism/SKILL.md` | [08-skills-catalog.md](./08-skills-catalog.md) | Skills library package or frontmatter modified |
-| `.agents/skills/single-agent-cognitive-scaleup/SKILL.md` | [08-skills-catalog.md](./08-skills-catalog.md) | Skills library package or frontmatter modified |
+| `src/core/agent/GuidelineLoader.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
+| `src/core/agent/PromptDomainScope.ts` | [04-features-and-workflows.md](./04-features-and-workflows.md) | Business Domain Feature Logic modified |
+| `src/core/mcp/mcpAgentPrompt.ts` | [03-api-and-contracts.md](./03-api-and-contracts.md) | MCP tool schema, registry, or transport contract modified |
+| `src/core/mcp/resourcesAndPrompts.ts` | [03-api-and-contracts.md](./03-api-and-contracts.md) | MCP tool schema, registry, or transport contract modified |
+| `src/core/mcp/superagentMcpServer.ts` | [03-api-and-contracts.md](./03-api-and-contracts.md) | MCP tool schema, registry, or transport contract modified |
 <!-- RECENT_SYNC_LOG_END -->

@@ -11,6 +11,7 @@ import {
   getProviders,
   getCachedModelIds,
   getEffectiveMasterModel,
+  getActivePreset,
   getModelInstanceForString,
   getSettings,
   removeProvider,
@@ -21,7 +22,7 @@ import { loginWithChatGPT } from "../../core/chatgptAuth.js";
 import { loginWithAntigravity } from "../../core/antigravityAuth.js";
 import type { Agent } from "../../core/agent.js";
 import type { ChatLine } from "../../core/slash-commands.js";
-import { resolveProviderType, buildProviderOptions, getModelOptions, resolveTestModel, resolveTestModelAsync, fetchModelsFromEndpoint, checkEndpointCompatibility, testCustomProviderMessage, fetchModelsForProvider, getFallbackModels, PROVIDER_TEMPLATE_LABELS, PROVIDER_DEFAULT_BASE_URLS, providerUsesOAuthLogin, pickOAuthTestModel, oauthProviderLabel } from "../../core/loginWizardLogic.js";
+import { resolveProviderType, buildProviderOptions, getModelOptions, resolveTestModel, resolveTestModelAsync, fetchModelsFromEndpoint, checkEndpointCompatibility, fetchModelsForProvider, getFallbackModels, PROVIDER_TEMPLATE_LABELS, PROVIDER_DEFAULT_BASE_URLS, providerUsesOAuthLogin, pickOAuthTestModel, oauthProviderLabel } from "../../core/loginWizardLogic.js";
 import {
   handleDeleteProviderStep14,
   handleDeleteProviderStep15,
@@ -40,6 +41,8 @@ interface LoginWizardContext {
   setContextLimit: React.Dispatch<React.SetStateAction<number>>;
   setActiveModel: React.Dispatch<React.SetStateAction<string>>;
   agentRef: React.MutableRefObject<Agent | null>;
+  /** Run one real agent turn (the provider test message) through the chat pipeline. */
+  runChatTurn: (message: string, displayContent: string) => Promise<{ ok: boolean; error?: string }>;
   setWizardIsLoadingModels: React.Dispatch<React.SetStateAction<boolean>>;
 }
 
@@ -54,6 +57,7 @@ export function useLoginWizard(ctx: LoginWizardContext) {
     setContextLimit,
     setActiveModel,
     agentRef,
+    runChatTurn,
     setWizardIsLoadingModels,
   } = ctx;
 
@@ -850,16 +854,19 @@ Generate ONLY a raw markdown document that maps precisely to this structure:
       setWizardSelectedIndex(0);
       setInput("");
     } else if (step === 9) {
-      // Step 9: Send test message to selected model (also serves as connection test)
+      // Step 9: Send the test message as a real session turn so it uses the same
+      // engine, streaming, tools, token accounting and SQLite transcript as
+      // every later chat message.
       const message = value.trim();
       const providerProfileId = data.providerId || data.providerProfileId || "";
       if (!message || message === "/skip") {
-        // Skip test message — set active model for current session only (don't override preset tier models)
+        // Skipping the test still finishes setup: persist the selected model so
+        // the next real turn (and the Rust Core, which reads the preset) uses it.
         const selectedModel = data.selectedModel || "";
         if (selectedModel) {
-          const limit = getContextWindowLimit(selectedModel);
-          setContextLimit(limit);
-          setActiveModel(selectedModel);
+          setAllTierModels("single", selectedModel, providerProfileId || undefined);
+          setContextLimit(getContextWindowLimit(selectedModel));
+          setActiveModel(getEffectiveMasterModel("single") || selectedModel);
           addLine({ type: "system", content: `Setup complete. Active model: ${selectedModel}`, timestamp: now });
         }
         setActiveWizard(null);
@@ -875,77 +882,77 @@ Generate ONLY a raw markdown document that maps precisely to this structure:
         setWizardSelectedIndex(0);
         return;
       }
-      addLine({
-        type: "user",
-        content: `❯ [Test to ${selectedModel}]: ${message}`,
-        timestamp: now,
-      });
-      setIsProcessing(true);
-      // OAuth profiles (ChatGPT Codex / Antigravity Cloud Code) carry a
-      // backend baseUrl, but neither backend exposes /chat/completions —
-      // they must use the generateText path like other standard providers,
-      // never the custom-endpoint probe below.
-      const lowerBase = (data.providerBaseUrl || "").toLowerCase();
-      const isOAuthBackend = providerUsesOAuthLogin(data.providerType) || lowerBase.includes("chatgpt.com") || lowerBase.includes("cloudcode-pa.googleapis.com");
-      const isCustomProvider = !isOAuthBackend && (data.providerType === "custom" || !!data.providerBaseUrl);
-      try {
-        let responseText = "";
-        if (isCustomProvider && data.providerBaseUrl) {
-          const result = await testCustomProviderMessage(
-            data.providerBaseUrl,
-            data.providerApiKey || "",
-            selectedModel,
-            message
-          );
-          if (!result.ok) throw new Error(result.message || "custom provider test failed");
-          responseText = result.text || "";
-        } else {
-          const { generateText } = await import("ai");
-          const testModel = getModelInstanceForString(selectedModel);
-          const result = await generateText({
-            model: testModel,
-            prompt: message,
-            maxTokens: 512,
-          });
-          responseText = result.text;
-        }
-        const { cleanThinkingTags } = await import("../../core/agent/FastPath.js");
-        const cleaned = cleanThinkingTags(responseText);
-        const displayContent = cleaned.cleanText.trim()
-          ? (cleaned.reasoning.trim() ? `[Thinking]:\n${cleaned.reasoning.trim()}\n\n${cleaned.cleanText.trim()}` : cleaned.cleanText.trim())
-          : (cleaned.reasoning.trim() ? cleaned.reasoning.trim() : responseText);
 
+      if (!agentRef.current) {
         addLine({
-          type: "assistant",
-          content: displayContent,
-          timestamp: Date.now(),
+          type: "system",
+          content: "AI Core is still starting. Wait a moment, then press Enter again to send the test message.",
+          timestamp: now,
         });
-        // Persist the selected model after successful test
-        const providerProfileId = data.providerId || "";
+        return;
+      }
+      if (agentRef.current.isAgentRunning()) {
+        addLine({
+          type: "system",
+          content: "A turn is already running. Wait for it to finish, then press Enter again to send the test message.",
+          timestamp: now,
+        });
+        return;
+      }
+
+      // Snapshot the current selection so a failed test does not silently
+      // replace a working model with a broken one.
+      let previousRole: { model?: string; providerProfileId?: string } | undefined;
+      let previousEffective = "";
+      try {
+        const preset = getActivePreset<any>("single");
+        const role = preset?.models?.superagent;
+        previousRole = role
+          ? { model: role.model, providerProfileId: role.providerProfileId }
+          : undefined;
+        previousEffective = getEffectiveMasterModel("single") || "";
+      } catch {}
+
+      let outcome: { ok: boolean; error?: string };
+      try {
+        // The turn must use the model under test, so apply the selection first.
         setAllTierModels("single", selectedModel, providerProfileId || undefined);
-        const limit = getContextWindowLimit(selectedModel);
-        setContextLimit(limit);
-        const effectiveModel = getEffectiveMasterModel("single") || selectedModel;
-        setActiveModel(effectiveModel);
+        setContextLimit(getContextWindowLimit(selectedModel));
+        setActiveModel(getEffectiveMasterModel("single") || selectedModel);
+        // Close the setup dialog before the turn so the streamed reply, tools
+        // and permission prompts are visible in the normal transcript view.
+        setActiveWizard(null);
+        setWizardOptions([]);
+        setWizardSelectedIndex(0);
+        outcome = await runChatTurn(message, `❯ [Test to ${selectedModel}]: ${message}`);
       } catch (err: any) {
-        const errorMessage = err?.message || String(err);
+        outcome = { ok: false, error: err?.message || String(err) };
+      }
+
+      if (!outcome.ok) {
+        if (previousRole?.model) {
+          try {
+            setAllTierModels("single", previousRole.model, previousRole.providerProfileId);
+            setContextLimit(getContextWindowLimit(previousEffective));
+            setActiveModel(getEffectiveMasterModel("single") || previousEffective);
+          } catch {}
+        }
+        const errorMessage = outcome.error || "unknown error";
         const hints: string[] = [];
-        if (isCustomProvider) {
-          const baseUrl = data.providerBaseUrl || "custom endpoint";
-          if (/Invalid JSON response/i.test(errorMessage)) {
-            hints.push(`Endpoint ${baseUrl} did not return valid OpenAI-compatible JSON.`);
-            hints.push(`Check ${baseUrl.replace(/\/+$/, "")}/chat/completions for JSON response body.`);
-            hints.push(`Common causes: HTML error page, plain text error, SSE stream, empty body, or incompatible API schema.`);
-          }
+        const baseUrl = data.providerBaseUrl || "";
+        const isOAuthBackend = providerUsesOAuthLogin(data.providerType)
+          || /chatgpt\.com|cloudcode-pa\.googleapis\.com/i.test(baseUrl);
+        if (!isOAuthBackend && baseUrl && /Invalid JSON response/i.test(errorMessage)) {
+          hints.push(`Endpoint ${baseUrl} did not return valid OpenAI-compatible JSON.`);
+          hints.push(`Common causes: HTML error page, plain text error, SSE stream, empty body, or incompatible API schema.`);
         }
         addLine({
-          type: "error",
-          content: `❌ Failed to send message: ${errorMessage}${hints.length ? `\n${hints.join("\n")}` : ""}`,
+          type: "system",
+          content: `Test message failed: ${errorMessage}${previousRole?.model ? " — previous model restored." : ""}${hints.length ? `\n${hints.join("\n")}` : ""}`,
           timestamp: Date.now(),
         });
-      } finally {
-        setIsProcessing(false);
       }
+
       setActiveWizard(null);
       setWizardOptions([]);
       setWizardSelectedIndex(0);

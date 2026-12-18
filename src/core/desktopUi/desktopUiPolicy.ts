@@ -63,7 +63,7 @@ const READ_ONLY_DESKTOP_COMMANDS = new Set([
   "stats",
 ]);
 
-const ACTION_KINDS = new Set(["click", "type", "key", "scroll"]);
+const ACTION_KINDS = new Set(["click", "double_click", "right_click", "type", "key", "scroll", "drag", "paste"]);
 
 /** Resolve the command exactly like the dispatcher does, without executing. */
 export function resolveDesktopUiCommand(args: unknown): string {

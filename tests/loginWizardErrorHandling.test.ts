@@ -66,7 +66,8 @@ describe("Login Wizard Error Handling", () => {
       current: {
         isMultiAgent: true,
       }
-    }
+    },
+    runChatTurn: vi.fn(async () => ({ ok: true })),
   };
 
   beforeEach(() => {

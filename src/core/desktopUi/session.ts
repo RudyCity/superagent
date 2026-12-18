@@ -513,6 +513,78 @@ export class DesktopUiSession {
     });
   }
 
+  async doubleClick(input: { elementId: string; expectedRevision: number; expectedHash: string }): Promise<DesktopActionReceipt> {
+    return this.runExclusive(async () => {
+      const element = this.resolveElement(this.requireCurrentSchema(), input.elementId);
+      const state = await this.prepareInput(input.expectedRevision, input.expectedHash, element);
+      return this.dispatchAndVerify({
+        kind: "double_click",
+        target: this.currentTarget(),
+        point: element.center,
+        element,
+      }, state.schema.screenshot);
+    });
+  }
+
+  async rightClick(input: { elementId: string; expectedRevision: number; expectedHash: string }): Promise<DesktopActionReceipt> {
+    return this.runExclusive(async () => {
+      const element = this.resolveElement(this.requireCurrentSchema(), input.elementId);
+      const state = await this.prepareInput(input.expectedRevision, input.expectedHash, element);
+      return this.dispatchAndVerify({
+        kind: "right_click",
+        target: this.currentTarget(),
+        point: element.center,
+        element,
+      }, state.schema.screenshot);
+    });
+  }
+
+  async drag(input: {
+    elementId: string;
+    targetElementId: string;
+    expectedRevision: number;
+    expectedHash: string;
+  }): Promise<DesktopActionReceipt> {
+    return this.runExclusive(async () => {
+      const schema = this.requireCurrentSchema();
+      const element = this.resolveElement(schema, input.elementId);
+      const endElement = this.resolveElement(schema, input.targetElementId);
+      if (element.id === endElement.id) {
+        throw new DesktopUiError("INVALID_ACTION", "Drag requires two distinct semantic elements.");
+      }
+      const state = await this.prepareInput(input.expectedRevision, input.expectedHash, element);
+      return this.dispatchAndVerify({
+        kind: "drag",
+        target: this.currentTarget(),
+        point: element.center,
+        element,
+        endPoint: endElement.center,
+        endElement,
+      }, state.schema.screenshot);
+    });
+  }
+
+  async paste(input: {
+    elementId: string;
+    text: string;
+    expectedRevision: number;
+    expectedHash: string;
+  }): Promise<DesktopActionReceipt> {
+    return this.runExclusive(async () => {
+      if (typeof input.text !== "string" || input.text.length === 0 || input.text.length > 32_768) {
+        throw new DesktopUiError("INVALID_ACTION", "Paste text must be a non-empty string no longer than 32768 characters.");
+      }
+      const element = this.resolveElement(this.requireCurrentSchema(), input.elementId);
+      const state = await this.prepareInput(input.expectedRevision, input.expectedHash, element);
+      return this.dispatchAndVerify({
+        kind: "paste",
+        target: this.currentTarget(),
+        element,
+        text: input.text,
+      }, state.schema.screenshot);
+    });
+  }
+
   private resolveElement(schema: DesktopUiSchema, elementId: string): DesktopUiElement {
     const element = schema.elements.find((candidate) => candidate.id === elementId);
     if (!element) {

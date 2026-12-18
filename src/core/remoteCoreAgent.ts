@@ -20,6 +20,9 @@ import {
 } from "./conversation.js";
 import type { AgentEvent, PermissionHandler, QuestionHandler } from "./agent/AgentEvents.js";
 import { getEffectiveMasterModel, getGlobalConfigDir, getSettings } from "./config.js";
+import { getContextWindowLimit } from "./config/contextWindowLimit.js";
+import { computeCompactionThreshold } from "./context/compactionThreshold.js";
+import { recordPromptCacheUsage } from "./telemetry/promptCacheTelemetry.js";
 
 export interface CoreTarget {
   baseUrl: string;
@@ -107,27 +110,62 @@ function normalizeToolResult(raw: unknown, event: Record<string, unknown>): Tool
 }
 
 class RemoteCompatContextManager {
-  public threshold: number;
-  private workingLimit: number;
+  private windowLimit: number;
+  private workingOverride: number;
   private modelName: string;
+  private lastReportedPromptTokens = 0;
 
   constructor() {
     let settings: ReturnType<typeof getSettings> | null = null;
     try { settings = getSettings(); } catch {}
-    this.workingLimit = Number(settings?.contextWorkingLimit || 0);
-    this.threshold = Math.max(1000, this.workingLimit > 0 ? this.workingLimit : 160000);
+    this.workingOverride = Math.max(0, Number(settings?.contextWorkingLimit || 0));
     try { this.modelName = getEffectiveMasterModel("auto") || ""; } catch { this.modelName = ""; }
+    this.windowLimit = this.resolveWindowLimit();
+  }
+
+  /**
+   * The Core receives `modelLimit` from the persisted `contextWindowLimit`
+   * override; a zero override means it falls back to a 128k model window. Mirror
+   * the CLI's own configured/static window so the footer's denominator matches
+   * the engine that actually compacts.
+   */
+  private resolveWindowLimit(): number {
+    try {
+      const configured = Number(getSettings().contextWindowLimit || 0);
+      if (configured > 0) return Math.floor(configured);
+    } catch {}
+    try {
+      const resolved = getContextWindowLimit(this.modelName);
+      if (resolved > 0) return Math.floor(resolved);
+    } catch {}
+    return 128000;
   }
 
   setModel(model: string): void { this.modelName = model; }
   setThreshold(limit: number): void {
-    if (Number.isFinite(limit) && limit > 0) this.threshold = Math.floor(limit);
+    if (Number.isFinite(limit) && limit > 0) {
+      this.windowLimit = Math.floor(limit);
+    }
   }
   setWorkingLimit(limit: number): void {
-    this.workingLimit = Number.isFinite(limit) ? Math.floor(limit) : 0;
-    if (this.workingLimit > 0) this.threshold = this.workingLimit;
+    this.workingOverride = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 0;
   }
-  getAdaptiveThreshold(): number { return this.threshold; }
+  getAdaptiveThreshold(): number {
+    return computeCompactionThreshold({
+      modelLimit: this.windowLimit,
+      isAnthropic: this.modelName.toLowerCase().includes("claude"),
+      workingLimit: this.workingOverride,
+    });
+  }
+  /** Latest prompt total the Core reported; the footer's authoritative context. */
+  recordActualPromptUsage(promptTokens: number): void {
+    if (Number.isFinite(promptTokens) && promptTokens > 0) {
+      this.lastReportedPromptTokens = Math.floor(promptTokens);
+    }
+  }
+  getLastReportedPromptTokens(): number {
+    return this.lastReportedPromptTokens;
+  }
   getCalibrationRatio(): number { return 1; }
   getLastCompactionTelemetry(): null { return null; }
   getState(): string { return "IDLE"; }
@@ -143,7 +181,10 @@ class RemoteCompatContextManager {
       per.push(tokens);
       total += tokens;
     }
-    return { total, byMessage: per };
+    // The replica can lag the Core, so a reported prompt total is a floor, not
+    // a replacement: /context and the footer must never read below what the
+    // provider already billed.
+    return { total: Math.max(total, this.lastReportedPromptTokens), byMessage: per };
   }
   getPinnedMessages(): Map<string, string> { return new Map(); }
   getPinnedMessagesFull(): Map<string, { content: Message; tag?: string }> { return new Map(); }
@@ -310,9 +351,11 @@ export class RemoteCoreAgent {
   }
 
   private async refreshHistory(): Promise<void> {
-    if (!this.sessionId) return;
-    const res = await this.getJson(`/api/history?sessionId=${encodeURIComponent(this.sessionId)}&limit=500`);
-    if (!res.ok) return;
+    const sid = this.sessionId;
+    if (!sid) return;
+    const res = await this.getJson(`/api/history?sessionId=${encodeURIComponent(sid)}&limit=500`);
+    // A new session may have started while the request was in flight.
+    if (!res.ok || sid !== this.sessionId) return;
     const rawMessages: any[] = Array.isArray(res.body?.messages) ? res.body.messages : [];
     const messages: Message[] = [];
     for (const raw of rawMessages) {
@@ -430,11 +473,15 @@ export class RemoteCoreAgent {
   }
 
   private finishTurn(): void {
-    if (!this.turnDoneEmitted) {
+    const firstFinish = !this.turnDoneEmitted;
+    if (firstFinish) {
       this.turnDoneEmitted = true;
       this.emit({ type: "done" });
     }
     this.resolveActiveTurn();
+    // The replica drives /context and the local transcript estimate; converge it
+    // after every turn so a long session never reports an empty history.
+    if (firstFinish) void this.refreshHistory().catch(() => {});
   }
 
   private async ensurePumpReady(): Promise<void> {
@@ -459,7 +506,6 @@ export class RemoteCoreAgent {
           const content = String(inner.content ?? inner.message ?? "");
           if (content) this.emit({ type: "reasoning", content });
         } else if (innerType === "tool_start") {
-          this.stepCount++;
           const description = String(inner.description || "");
           const toolCall = normalizeToolCall(inner.toolCall, description);
           this.emit({ type: "tool_start", toolCall, description: description || toolCall.name });
@@ -474,15 +520,30 @@ export class RemoteCoreAgent {
             ...(toolCall ? { toolCall } : {}),
           });
         } else if (innerType === "token_usage") {
+          const promptTokens = Number(inner.promptTokens || 0);
+          const completionTokens = Number(inner.completionTokens || 0);
+          const cachedPromptTokens = inner.cachedPromptTokens !== undefined
+            ? Number(inner.cachedPromptTokens)
+            : undefined;
+          // One usage report per model round, which is exactly what the footer
+          // calls a step. Counting tool calls instead left a tool-less turn at
+          // Step: 0 and over-counted turns that called several tools at once.
+          this.stepCount++;
+          this.contextManager.recordActualPromptUsage(promptTokens);
+          // Same single-writer contract as the in-process Agent: only the root
+          // agent feeds the footer cache ratio, so subagent usage cannot skew it.
+          if (this.tier === "single") {
+            recordPromptCacheUsage(cachedPromptTokens);
+          }
           this.emit({
             type: "token_usage",
-            promptTokens: Number(inner.promptTokens || 0),
-            completionTokens: Number(inner.completionTokens || 0),
-            ...(inner.cachedPromptTokens !== undefined ? { cachedPromptTokens: Number(inner.cachedPromptTokens) } : {}),
+            promptTokens,
+            completionTokens,
+            ...(cachedPromptTokens !== undefined ? { cachedPromptTokens } : {}),
             ...(inner.durationMs !== undefined ? { durationMs: Number(inner.durationMs) } : {}),
           });
-          if (typeof inner.durationMs === "number" && inner.durationMs > 0 && Number(inner.completionTokens) > 0) {
-            this.lastSpeed = Number(inner.completionTokens) / (inner.durationMs / 1000);
+          if (typeof inner.durationMs === "number" && inner.durationMs > 0 && completionTokens > 0) {
+            this.lastSpeed = completionTokens / (inner.durationMs / 1000);
           }
         } else if (innerType === "done") {
           if (!this.turnDoneEmitted) {

@@ -29,7 +29,7 @@ describe("Senopati-backed general assistant routing", () => {
     const full = getSystemPrompt();
     const scoped = scopeSystemPromptForDomain(full, "writing");
     expect(scoped.length).toBeLessThan(full.length);
-    expect(scoped).not.toContain("- KARPATHY_GUIDELINES:");
+    expect(scoped).not.toContain("- ZERO_DEFECT:");
     expect(scoped).toContain("- SECURITY:");
     expect(scoped).toContain("INTENT_ROUTING");
     expect(scopeSystemPromptForDomain(full)).toBe(full);

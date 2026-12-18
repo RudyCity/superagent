@@ -2,7 +2,6 @@ import path from "path";
 import fs from "fs";
 import { getPackageRootDir } from "../config/paths.js";
 import { getSettings } from "../config/jsonConfig.js";
-import { inferAssistantDomain, isEngineeringIntent } from "../assistantRouting.js";
 import { discoverProjectDocs, type ProjectDoc } from "../projectDocs.js";
 
 export class GuidelineLoader {
@@ -15,11 +14,8 @@ export class GuidelineLoader {
   /** Skill names whose headers (not full bodies) are shown on the fast path. */
   private static readonly FASTPATH_SKILL_KEYS = [
     "instruction-fidelity",
-    "karpathy-guidelines",
   ];
-  private static readonly MANDATORY_SKILLS: Array<{ key: string; label: string }> = [
-    { key: "karpathy-guidelines",           label: "BEHAVIORAL CODING GUIDELINES (karpathy-guidelines)" },
-  ];
+  private static readonly MANDATORY_SKILLS: Array<{ key: string; label: string }> = [];
 
   public static compressTelegraphic(text: string): string {
     let cleaned = text.replace(/<!--[\s\S]*?-->/g, "");
@@ -291,16 +287,9 @@ export class GuidelineLoader {
       }
     }
 
-    const targetSkills: Array<{ key: string; label: string }> = [];
-    const query = opts.userQuery || "";
-    const domain = inferAssistantDomain(query);
-    const engineering = opts.tier === "subagent" || (domain === null && isEngineeringIntent(query));
-    const karpathy = this.MANDATORY_SKILLS.find(s => s.key === "karpathy-guidelines");
-    if (engineering && karpathy) targetSkills.push(karpathy);
-
     opts.preloadedSkillKeys.clear();
 
-    for (const skill of targetSkills) {
+    for (const skill of this.MANDATORY_SKILLS) {
       let trimmedContent = opts.skillContentCache.get(skill.key) || "";
       if (!trimmedContent) {
         const candidatePaths = [

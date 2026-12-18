@@ -6,64 +6,33 @@ This document describes the data persistence models, SQLite database schemas, co
 
 ## 1. Entity-Relationship Diagram (Mermaid ERD)
 
+<!-- DB_ERD_START -->
 ```mermaid
 erDiagram
-    SESSIONS ||--o{ MESSAGES : "contains"
-    SESSIONS ||--o{ ARTIFACTS : "generates"
-    MESSAGES ||--o{ TOOL_CALLS : "executes"
-    PROVIDERS ||--o{ PRESETS : "configures"
+    %% ── Smart Seller Core Relationships ──
+    TENANTS ||--o{ USERS : "has many"
+    TENANTS ||--o{ ORDERS : "owns"
+    TENANTS ||--o{ ASSISTANT_SESSIONS : "holds"
+    TENANTS ||--o{ AUDIT_LOGS : "logs"
+    ORDERS ||--|{ ORDER_ITEMS : "contains"
+    ASSISTANT_SESSIONS ||--o{ ASSISTANT_MESSAGES : "contains"
+    ASSISTANT_SESSIONS ||--o{ IMPLEMENTATION_PLANS : "proposes"
 
-    SESSIONS {
-        string id PK "Unique UUID session identifier"
-        string mode "Execution mode marker; new sessions are always single"
-        string title "Auto-generated session summary title"
-        timestamp created_at "Session initialization timestamp"
-        timestamp updated_at "Last interaction timestamp"
-        string working_dir "Target codebase working directory"
-        string git_branch "Target git branch at session creation"
-        string model_name "Effective primary-agent model identifier"
-        string provider_id "Active AI provider profile ID"
-        integer total_tokens "Aggregated token consumption"
+    TENANTS {
+        string id PK
+        string name
+        string plan_tier
+        string laris_user_id FK
+        timestamp created_at
     }
-
-    MESSAGES {
-        string id PK "Message UUID"
-        string session_id FK "References SESSIONS.id"
-        string role "user | assistant | system | tool"
-        string content "Textual prompt or completion content"
-        json tool_calls "Serialized tool invocation objects"
-        json tool_results "Serialized execution outputs"
-        integer token_count "Calculated tiktoken token count"
-        boolean is_pinned "Flag preventing compaction pruning"
-        boolean is_compacted "Flag indicating summary replacement"
-        timestamp created_at "Message creation timestamp"
-    }
-
-    ARTIFACTS {
-        string id PK "Artifact UUID"
-        string session_id FK "References SESSIONS.id"
-        string file_path "Absolute path to artifact markdown"
-        string artifact_type "scratch | evidence | document"
-        string content "Markdown body content"
-        timestamp updated_at "Last modified timestamp"
-    }
-
-    PROVIDERS {
-        string id PK "Provider profile identifier (e.g. anthropic-main)"
-        string name "Human readable provider label"
-        string type "anthropic | openai | google | openrouter | ollama | custom"
-        string api_key "Encrypted / local API key credential"
-        string base_url "Custom base endpoint URL"
-    }
-
-    PRESETS {
-        string id PK "Preset identifier"
-        json models "Primary and subagent model assignments (providerProfileId + model)"
-        string superagent_model "Model string for the primary agent"
-        string subagent_model "Default model string for ephemeral subagents"
-        json subagent_details "Per-subagent-type model overrides"
+    USERS {
+        string id PK
+        string tenant_id FK
+        string email UK
+        string role
     }
 ```
+<!-- DB_ERD_END -->
 
 ---
 

@@ -52,6 +52,7 @@ import { logCli, logInput, logDispatch, logHang } from "./core/utils/unifiedLogg
 
 // Hook & Component Baru
 import { StatusBar } from "./components/status-bar.js";
+import { resolveContextUsage } from "./core/context/footerContextUsage.js";
 // Wizard panels (login/model/permission/question dialogs) only render in
 // specific flows; defer their module graph until first use instead of paying
 // for it in every terminal at startup.
@@ -905,6 +906,50 @@ export function App({
     [pendingPermission, addLine]
   );
 
+  /**
+   * Run one real agent turn on behalf of a wizard (provider test message).
+   *
+   * The turn goes through the same engine as normal chat: streaming, tools,
+   * token accounting and the SQLite transcript. The agent's onEvent wrapper is
+   * chained, never replaced, so its own logging/telemetry still runs.
+   */
+  const runWizardChatTurn = useCallback(
+    async (message: string, displayContent: string): Promise<{ ok: boolean; error?: string }> => {
+      const agent = agentRef.current;
+      if (!agent) return { ok: false, error: "AI Core is not initialized yet." };
+      if (agent.isAgentRunning()) {
+        return { ok: false, error: "A turn is already running; wait for it to finish and retry." };
+      }
+
+      let failure: string | null = null;
+      const previousOnEvent = agent.onEvent;
+      agent.onEvent = (event: AgentEvent) => {
+        if (event.type === "error" && !failure) {
+          failure = String(event.message || "Agent error");
+        }
+        previousOnEvent(event);
+      };
+      try {
+        addLine({ type: "user", content: displayContent, timestamp: Date.now() });
+        setIsProcessing(true);
+        streamBufferRef.current = "";
+        reasoningBufferRef.current = "";
+        textStreamCleaner.reset();
+        reasoningStreamCleaner.reset();
+        setStreamDisplay("");
+        setReasoningDisplay("");
+        await agent.sendMessage(message);
+      } catch (error: any) {
+        if (!failure) failure = error?.message || String(error);
+      } finally {
+        agent.onEvent = previousOnEvent;
+        setIsProcessing(false);
+      }
+      return { ok: !failure, error: failure || undefined };
+    },
+    [addLine]
+  );
+
   // Bind useWizardSubmit Hook
   const handleWizardSubmit = useWizardSubmit({
     activeWizard,
@@ -923,6 +968,7 @@ export function App({
     setActiveModel: applyActiveModel,
     setGoalMode,
     agentRef,
+    runChatTurn: runWizardChatTurn,
     pendingPermission,
     setPendingPermission,
     pendingQuestion,
@@ -2790,10 +2836,18 @@ export function App({
         agent.initialPreferParallelReason = "user-toggle";
       }
       agentRef.current = agent as Agent;
-      if (usedFallback) {
+      if (usedFallback || backend === "ts") {
+        const reason = backend === "ts" ? "explicit-opt-in" : "core-unavailable";
+        logCli("deprecated TS in-process core in use", {
+          reason,
+          corePort: process.env.SUPERAGENT_CORE_PORT ?? null,
+        });
         addLine({
           type: "system",
-          content: "Native Core unavailable; using the in-process fallback engine.",
+          content:
+            reason === "explicit-opt-in"
+              ? "DEPRECATED: SUPERAGENT_TUI_BACKEND=ts runs the in-process TypeScript core. The Rust Core is the supported engine; this fallback is scheduled for removal."
+              : "Native Core unavailable; using the DEPRECATED in-process TypeScript fallback engine. Start the Rust Core (superagent-core) to use the supported engine.",
           timestamp: Date.now(),
         });
       }
@@ -3248,12 +3302,15 @@ export function App({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tokenRecountKey]);
-  let activeContextUsage = 0;
-  if (baseContextUsage !== null) {
-    activeContextUsage = baseContextUsage + liveStreamTokens;
-  } else if (lastPromptTokens > 0) {
-    activeContextUsage = lastPromptTokens + liveStreamTokens;
-  }
+  // The provider-reported prompt total is the honest context size: it includes
+  // the system prompt and tool schemas the local transcript estimate omits, and
+  // the Rust Core replica can read 0 between turns. Never let the estimate
+  // override a real reported total.
+  const activeContextUsage = resolveContextUsage(
+    baseContextUsage,
+    lastPromptTokens,
+    liveStreamTokens,
+  );
 
   // Below 500k windows the threshold is the normal 80% point, so the window
   // remains the honest denominator. Above that a working-set cap applies and

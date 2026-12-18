@@ -355,7 +355,7 @@ describe("Agent – tier-specific model resolution", () => {
     process.env.ACTIVE_PROVIDER = originalActiveProvider;
   });
 
-  it("should dynamically inject agents.md and karpathy-guidelines into systemPrompt", async () => {
+  it("should dynamically inject agents.md into guidelines", async () => {
     const { onEvent, onPermission, onQuestion } = makeHandlers();
     const testDir = path.join(process.cwd(), "scratch_test_agent");
     if (!fs.existsSync(testDir)) {
@@ -365,31 +365,17 @@ describe("Agent – tier-specific model resolution", () => {
     const originalCwd = process.cwd;
     process.cwd = () => testDir;
 
-    // Write mock agents.md, mock karpathy-guidelines, and mock superagent-planning
+    // Write mock agents.md
     fs.writeFileSync(path.join(testDir, "agents.md"), "MOCK_AGENTS_GUIDELINES");
-    
-    const skillDir = path.join(testDir, ".agents", "skills", "karpathy-guidelines");
-    fs.mkdirSync(skillDir, { recursive: true });
-    fs.writeFileSync(path.join(skillDir, "SKILL.md"), "MOCK_KARPATHY_GUIDELINES");
-
-    const planningSkillDir = path.join(testDir, ".agents", "skills", "superagent-planning");
-    fs.mkdirSync(planningSkillDir, { recursive: true });
-    fs.writeFileSync(path.join(planningSkillDir, "SKILL.md"), "MOCK_SUPERAGENT_PLANNING");
 
     const agent = new Agent(onEvent, onPermission, onQuestion, "Base Prompt", undefined, testDir);
-    
-    // Verify file loading works (access config.systemPrompt to trigger loading, should not throw)
-    const sysPrompt = (agent as any).config.systemPrompt;
+
+    const guidelines = agent.buildGuidelinesText();
+    expect(guidelines).toContain("MOCK_AGENTS_GUIDELINES");
     
     // Clean up files
     try {
       fs.unlinkSync(path.join(testDir, "agents.md"));
-      fs.unlinkSync(path.join(skillDir, "SKILL.md"));
-      fs.rmdirSync(skillDir);
-      fs.unlinkSync(path.join(planningSkillDir, "SKILL.md"));
-      fs.rmdirSync(planningSkillDir);
-      fs.rmdirSync(path.join(testDir, ".agents", "skills"));
-      fs.rmdirSync(path.join(testDir, ".agents"));
       fs.rmdirSync(testDir);
     } catch {}
 

@@ -559,7 +559,7 @@ const MULTI_ACTION_CAPABILITY_REGISTRY: Record<string, Record<string, Partial<Ac
       remediation: "Requires an approved permanent desktop view rule in Tray Active Rules via superagent_request_application_access (captures by exact PID/window ID even in background on Windows via PrintWindow and on macOS via screencapture -l <cgWindowId>).",
     },
     action: {
-      description: "Dispatch semantic click/type/key/scroll to an approved desktop window element.",
+      description: "Dispatch semantic click, double-click, right-click, type, key, scroll, semantic drag or clipboard paste to an approved desktop window element. The high-impact verbs (double-click, right-click, drag, paste) additionally require an operator-issued Agent Control Grant for that exact window.",
       oauthScopes: ["mcp:tools", "mcp:tools:write"],
       projectCapability: "execute",
       hostFilePolicy: "certified_write",

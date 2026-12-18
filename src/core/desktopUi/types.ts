@@ -161,6 +161,34 @@ export type NativeDesktopAction =
       element: DesktopUiElement;
       deltaX: number;
       deltaY: number;
+    }
+  | {
+      kind: "double_click";
+      target: DesktopWindowTarget;
+      point: DesktopPoint;
+      element: DesktopUiElement;
+    }
+  | {
+      kind: "right_click";
+      target: DesktopWindowTarget;
+      point: DesktopPoint;
+      element: DesktopUiElement;
+    }
+  | {
+      /** Semantic drag: both ends are verified accessibility elements. */
+      kind: "drag";
+      target: DesktopWindowTarget;
+      point: DesktopPoint;
+      element: DesktopUiElement;
+      endPoint: DesktopPoint;
+      endElement: DesktopUiElement;
+    }
+  | {
+      /** Paste into a verified focused element through the OS clipboard. */
+      kind: "paste";
+      target: DesktopWindowTarget;
+      element: DesktopUiElement;
+      text: string;
     };
 
 /** A native capture source that enforces approved target identity inside

@@ -295,7 +295,7 @@ function desktopCommandName(args: Args | undefined): string {
   const rawCmd = typeof args.command === "string" ? args.command.trim().toLowerCase() : "";
   if (rawCmd) return rawCmd;
   const rawAction = typeof args.action === "string" ? args.action.trim().toLowerCase() : "";
-  if (["click", "type", "key", "scroll"].includes(rawAction)) return "action";
+  if (["click", "double_click", "right_click", "type", "key", "scroll", "drag", "paste"].includes(rawAction)) return "action";
   return rawAction;
 }
 function certifiedDesktopSessionCleanup(args: Args | undefined): boolean {
@@ -349,8 +349,8 @@ function certifiedRegisteredDesktopCommand(
     if (!hasRule("input")) return false;
     const actionKind = typeof args.subAction === "string" ? args.subAction
       : typeof args.action === "string" && args.action !== "action" ? args.action : "";
-    if (!["click", "type", "key", "scroll"].includes(actionKind)) return false;
-    const allowed = new Set(["command", "action", "subAction", "sessionToken", "expectedRevision", "expectedHash", "elementId", "text", "key", "modifiers", "deltaX", "deltaY"]);
+    if (!["click", "double_click", "right_click", "type", "key", "scroll", "drag", "paste"].includes(actionKind)) return false;
+    const allowed = new Set(["command", "action", "subAction", "sessionToken", "expectedRevision", "expectedHash", "elementId", "targetElementId", "text", "key", "modifiers", "deltaX", "deltaY"]);
     return keys.every(k => allowed.has(k)) && validHex64(args.sessionToken) &&
       Number.isSafeInteger(args.expectedRevision) && Number(args.expectedRevision) >= 1 &&
       validHex64(args.expectedHash);

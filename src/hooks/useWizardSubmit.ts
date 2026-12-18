@@ -111,6 +111,8 @@ export interface WizardSubmitContext {
   setActiveModel: React.Dispatch<React.SetStateAction<string>>;
   setGoalMode: React.Dispatch<React.SetStateAction<any>>;
   agentRef: React.MutableRefObject<Agent | null>;
+  /** Run one real agent turn (wizard test message) through the chat pipeline. */
+  runChatTurn: (message: string, displayContent: string) => Promise<{ ok: boolean; error?: string }>;
   pendingPermission: {
     toolCall: ToolCall;
     description: string;

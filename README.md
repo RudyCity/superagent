@@ -6,7 +6,9 @@
   <a href="https://github.com/RudyCity/superagent/releases"><img alt="GitHub releases" src="https://img.shields.io/github/v/release/RudyCity/superagent?style=flat-square"></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/RudyCity/superagent?style=flat-square"></a>
   <a href="https://ko-fi.com/rudycity"><img alt="Support on Ko-fi" src="https://img.shields.io/badge/Support-Ko--fi-ff5e5b?style=flat-square"></a>
-  <a href="https://bun.sh"><img alt="Bun runtime" src="https://img.shields.io/badge/runtime-Bun%201.4.2-black?style=flat-square"></a>
+  <a href="https://www.rust-lang.org"><img alt="Rust Core host" src="https://img.shields.io/badge/core-Rust%202021-dea584?style=flat-square&logo=rust&logoColor=black"></a>
+  <a href="https://github.com/rune-rs/rune"><img alt="Rune application logic" src="https://img.shields.io/badge/logic-Rune%200.14-6D4AFF?style=flat-square"></a>
+  <a href="https://bun.sh"><img alt="Bun CLI shell" src="https://img.shields.io/badge/TUI%20shell-Bun%201.4.2-black?style=flat-square"></a>
   <a href="https://github.com/RudyCity/t-line"><img alt="Desktop companion" src="https://img.shields.io/badge/desktop-t--line-00D1B2?style=flat-square"></a>
 </p>
 
@@ -16,9 +18,33 @@
 
 SuperAgent combines a local CLI/Core runtime with authorized tools, multi-project MCP integration, Chrome CDP/Delegate coordination, plugin extensions, shared team coordination, optional desktop companions, and consent-based local-network support. Some features are experimental, available only in source, and not yet included in published installers.
 
+**Runtime, 1.30.x line:** the Core that serves every session is **native** — a Rust host executing request logic written in [Rune](https://github.com/rune-rs/rune). Bun/TypeScript no longer serves traffic; it now ships the Ink TUI/CLI shell, the build and release tooling, and the Chrome extensions. The split, the binaries and the measured footprint are in [Rust + Rune runtime](#rust--rune-runtime).
+
 **Release status (3 December 2026):** The latest published GitHub Release is **[v1.15.39-rc.1](https://github.com/RudyCity/superagent/releases/tag/v1.15.39-rc.1)**, a unified prerelease with multi-OS standalone installers, Chrome extensions, and portable LAN companion assets. All independent build jobs and the publication gate enforce SHA-256 checksum integrity; 15 assets include Windows, macOS, Linux, Chrome Delegate & SidePanel, Android, Windows LAN GUI/CLI (setup + portable), the Windows x64 MCP backend bundle, and `SHA256SUMS.txt`. Older prereleases remain available. **Downloading or installing this release does not automatically deploy, restart, or assume ownership of an existing Core, MCP, or Delegate session.**
 
-**Navigate:** [Downloads](#downloads-and-release-status) · [Quick start](#quick-start-from-source) · [Capabilities](#capabilities) · [Plugins & team](#plugins-and-team-coordination) · [Managed Chrome CDP](#managed-chrome-cdp-and-human-supervision) · [Security](#security-model) · [Development](#development-and-verification) · [Documentation](#documentation)
+**Navigate:** [Runtime](#rust--rune-runtime) · [Downloads](#downloads-and-release-status) · [Quick start](#quick-start-from-source) · [Capabilities](#capabilities) · [Plugins & team](#plugins-and-team-coordination) · [Managed Chrome CDP](#managed-chrome-cdp-and-human-supervision) · [Security](#security-model) · [Development](#development-and-verification) · [Documentation](#documentation)
+
+## Rust + Rune runtime
+
+The serving Core is a Rust binary with its application logic in Rune. Rust owns everything that touches the operating system; the Rune script owns the request decisions that used to live in `server.ts`/`serverRoutes.ts`.
+
+| Piece | Language | Owns |
+| --- | --- | --- |
+| `apps/superagent-core/crates/sa-core` | Rust 2021 | HTTP/SSE sockets, SQLite (`rusqlite`, bundled), TLS (`rustls`), WebSocket (`tungstenite`), AES-GCM secrets, ZIP/PDF handling, provider transports, tool executors, process spawning — 58 modules |
+| `apps/superagent-core/crates/sa-core/src/core.rn` | Rune | Routing, token/auth decisions, request validation, response shaping, session binding (409 `SESSION_BOUND_ELSEWHERE`), capabilities descriptor, prompt assembly, turn accept/dispatch |
+| `sa_*` natives (`rune_natives.rs`) | Rust → Rune | The bridge: each host capability is one native the script resolves at load |
+| `apps/superagent-mcp`, `-acp`, `-wizard` | Rust + Rune | MCP stdio/gateway, ACP server and setup wizard, each embedding its own script (`mcp.rn`, `acp.rn`, `wizard.rn`) |
+| `superagent-daemon` (`daemon_jobs.rs`, `daemon_exec.rs`) | Rust | Cron/job store, scheduled execution, skill gates and notify adapters |
+| `apps/superagent-tray` | Rust (Tauri) | Desktop tray, verified update manager, service lifecycle, LAN devices |
+| `src/` (TypeScript) | Bun | Ink TUI/CLI shell — a client of the native Core over HTTP/SSE — plus build/release scripts, plugins and Chrome extensions |
+
+`cargo build --release --manifest-path apps/superagent-core/Cargo.toml` produces `superagent-core`, `superagent-mcp`, `superagent-acp`, `superagent-daemon`, `superagent-wizard`, `mcp-tunnel-anchor` and `mcp-named-owner` (measured 21.4, 20.5, 20.2, 5.5, 20.0, 2.1 and 1.9 MB on Windows x64). The Windows installer embeds all seven; `bun scripts/install-superagent-tray.ts --build` stages Core/MCP/ACP/daemon/wizard into `~/.superagent-r/bin`, and the tunnel launchers are emitted with the pinned bundle manifest by `bun scripts/build-mcp-named-launchers.ts`.
+
+**Why the rewrite, in measured numbers.** The TypeScript Core paid a JSC startup floor before doing any work: 331k LOC across 1,138 files, 136.1 MB idle Working Set, a 1.43 GB `node_modules` tree, and per-module lazy-import patches on the attach path that only treated the symptom. Comparing like for like during the migration, the native Core measured 12.5 MB idle Working Set and 2,874 ms startup against 136.6 MB and 3,527 ms, stayed at 21–25 MB Working Set across a 60-turn release-binary soak and ~22 MB across six concurrent sessions, and the release profile is trimmed to a ≤50 MB binary gate. The native suite recorded 86 tests green. Every contract (C1–C80+), parity diff and slice evidence is in the [migration ledger](docs/plans/2026-12-12-core-rune-rust-rewrite.md) and the [native Core README](apps/superagent-core/README.md).
+
+TypeScript remains as an explicit fallback, not the default: the deprecated `SUPERAGENT_TUI_BACKEND=ts` opt-in and the Core-unavailable path can still run the old in-process agent, and the wizard's OAuth browser flow is still TypeScript. The separate Rune TUI from the earlier branch is archived at `archive/superagent-attach/`; the default terminal UI is Ink speaking to the native Core.
+
+**Published installers predate this.** The latest published tag recorded above (v1.15.39-rc.1, 3 December 2026) packages the Bun/TypeScript Core; the Rust+Rune binaries are built from source on `main` (1.30.7). A checksum-verified download is not automatically the native runtime described here — check which Core an installer bundles before assuming it.
 
 ## Downloads and release status
 
@@ -98,18 +124,21 @@ Pairing requires a network-segment name for discovery, TLS fingerprint verificat
 
 ## Quick start from source
 
-Requirements: [Bun](https://bun.sh) **1.4.2 or newer**, Git, and a supported operating system.
+Requirements: [Bun](https://bun.sh) **1.4.2 or newer** for the TUI/CLI shell and build scripts, a **Rust toolchain** (stable, edition 2021) plus a C toolchain for the native Core — `rusqlite` compiles its bundled SQLite, so Windows needs the MSVC C++ Build Tools — Git, and a supported operating system.
 
 ```bash
 git clone https://github.com/RudyCity/superagent.git
 cd superagent
 bun install --frozen-lockfile
-bun run build
+cargo build --release --manifest-path apps/superagent-core/Cargo.toml   # native Core + MCP/ACP/daemon/wizard
+bun run build                                                          # Ink TUI / CLI shell
 bun run runtime:smoke
 bun run start
 ```
 
-**Tray source is included in a fresh clone**, but the compiled Windows Tray executable is not tracked in Git. Installing Bun dependencies or building the TypeScript Core does **not** compile the Tauri desktop app. Normal Windows users need **neither Rust nor MSVC**: install a prebuilt standalone release from [GitHub Releases](https://github.com/RudyCity/superagent/releases), which includes Tray, Core, Bun and the CLI.
+`bun run start` serves nothing by itself. It resolves the native Core binary — `SUPERAGENT_CORE_BIN`, then `~/.superagent-r/bin/superagent-core(.exe)`, then `apps/superagent-core/target/release/` — boots it, and waits for `/api/ping`; with no binary present it stops and prints the exact `cargo build` command instead of quietly running an old in-process server. No TypeScript HTTP Core exists to fall back to any more.
+
+**Tray source is included in a fresh clone**, but the compiled Windows Tray executable is not tracked in Git. Installing Bun dependencies, building the CLI shell or building the native Core does **not** compile the Tauri desktop app. Normal Windows users need **neither Rust nor MSVC**: install a prebuilt standalone release from [GitHub Releases](https://github.com/RudyCity/superagent/releases), which includes Tray, Core, Bun and the CLI.
 
 On a Windows PC that has already cloned the source and installed Bun, the verified prebuilt-install workflow is:
 
@@ -128,6 +157,7 @@ For development or running the CLI from a source checkout:
 # In the SuperAgent repository root:
 git pull --ff-only origin main
 bun install --frozen-lockfile
+cargo build --release --manifest-path apps/superagent-core/Cargo.toml
 bun run build
 bun dist/cli.js --version
 bun run start
@@ -135,7 +165,7 @@ bun run start
 bun run dev
 ```
 
-These commands run from the source directory without installing a global package or compiling SQLite through MSVC. If you need `superagent` available **from any directory on Windows**, use the **verified standalone installer** above; it includes the Tray, Core, Bun runtime and launcher. Avoid `bun install -g .` for this local checkout: Bun versions can treat `.` as an invalid global package name or resolve dependencies independently of the checked-in lockfile. Use `bun run start` for source development rather than relying on a global package registration. Docker is **not required**. If a legacy launcher invokes Node unexpectedly, check `bun run doctor:launcher`.
+These commands run from the source directory without installing a global package, but the native Core build compiles bundled SQLite, so `cargo build` needs a working C toolchain (MSVC C++ Build Tools on Windows) — a prebuilt installer needs neither. If you need `superagent` available **from any directory on Windows**, use the **verified standalone installer** above; it includes the Tray, Core, Bun runtime and launcher. Avoid `bun install -g .` for this local checkout: Bun versions can treat `.` as an invalid global package name or resolve dependencies independently of the checked-in lockfile. Use `bun run start` for source development rather than relying on a global package registration. Docker is **not required**. If a legacy launcher invokes Node unexpectedly, check `bun run doctor:launcher`.
 
 **Windows / `better-sqlite3` troubleshooting:** On older checkouts, the `r-memory` dependency could pull native `better-sqlite3` and run `node-gyp rebuild`, which fails if a matching prebuilt binary or MSVC is absent (especially on newer Node versions). Current SuperAgent pins the Bun-native `r-memory` SQLite adapter; `better-sqlite3` is an **optional Node-only peer** and is absent from the root `bun.lock`. First update the checkout safely with `git pull --ff-only origin main` (do not overwrite local changes), then run `bun install --frozen-lockfile` and the source commands above. You should not need to install Visual Studio C++ Build Tools or delete the global Bun directory. For ordinary Windows usage, install the published `.exe` instead.
 
@@ -353,13 +383,17 @@ Run the relevant checks from the repository root:
 
 ```bash
 bun install --frozen-lockfile
-bun run build                # Build/type-check Core
+cargo build --release --manifest-path apps/superagent-core/Cargo.toml  # Native Core + companion binaries
+cargo test  --manifest-path apps/superagent-core/Cargo.toml           # Rust/Rune contract suite
+bun run build                # Build/type-check the TypeScript shell
 bun run verify:extension-js  # Validate Chrome extension scripts
-bun run test                 # Full Vitest test suite
+bun run test                 # Vitest suite for the shell, extensions and scripts
 bun run verify:delegate      # Delegate source/extension and forwarding checks
-bun run tray:check           # Rust/Tauri type-check (requires Rust toolchain)
-bun run tray:test            # Rust/Tauri tests (requires Rust toolchain)
+bun run tray:check           # Rust/Tauri type-check
+bun run tray:test            # Rust/Tauri tests
 ```
+
+The Core is verified with `cargo test` plus the live parity scripts; the migration ledger records 86 native tests green. `bun run test` still covers the parts that remain TypeScript — the Ink shell, the plugin/extension surface, the LAN companions and the release scripts — but it no longer exercises an HTTP server, because the TypeScript server is deleted.
 
 For focused managed-CDP changes, run the cursor, control, frame, replay and operator-endpoint suites as appropriate—for example: `bun --bun x vitest run tests/chromeCdpCursor.test.ts tests/chromeCdpTools.test.ts tests/chromeCdpVisualPreview.test.ts tests/chromeCdpWorkflowReplay.test.ts`. A headed Chrome smoke test validates overlays and cross-navigation behavior more directly than unit tests alone.
 
@@ -370,6 +404,8 @@ On Windows with the native build toolchain, `bun run installer:build` stages, ve
 | Guide | Contents |
 | --- | --- |
 | [Detailed technical README (preserved)](README_FULL.md) | Full pre-cleanup README: commands, architecture, experimental features, and historical evidence. This is a reference snapshot, **not** a release guarantee. |
+| [Native Core (Rust + Rune)](apps/superagent-core/README.md) | Crate layout, Rune/host split, served routes and per-slice evidence for the native Core |
+| [Core rewrite ledger](docs/plans/2026-12-12-core-rune-rust-rewrite.md) | Gate verdict, C1–C80+ parity contracts and the slice-by-slice migration record |
 | [Windows standalone installer](docs/guides/windows-standalone-installer.md) | Windows build, install, verification and caveats |
 | [Verified Update Manager](docs/guides/verified-update-system.md) | Per-component checksums, safe downloads and manual installation |
 | [Unified Release CI](https://github.com/RudyCity/superagent/actions/workflows/release-windows-standalone.yml) | Multi-OS package builds and publication gate |

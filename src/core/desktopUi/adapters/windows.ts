@@ -466,6 +466,33 @@ public static class DesktopUiNativeInput {
       throw;
     }
   }
+  public static void RightClick(IntPtr target) {
+    RequireForeground(target);
+    SendExact(new [] { MouseInput(0x0008, 0), MouseInput(0x0010, 0) });
+  }
+  public static void DoubleClick(IntPtr target) {
+    RequireForeground(target);
+    SendExact(new [] {
+      MouseInput(0x0002, 0), MouseInput(0x0004, 0),
+      MouseInput(0x0002, 0), MouseInput(0x0004, 0)
+    });
+  }
+  public static void Drag(IntPtr target, int startX, int startY, int endX, int endY) {
+    RequireForeground(target);
+    if (!SetCursorPos(startX, startY)) throw new InvalidOperationException("INPUT_UNAVAILABLE: SetCursorPos failed");
+    SendExact(new [] { MouseInput(0x0002, 0) });
+    try {
+      for (int step = 1; step <= 12; step++) {
+        int x = startX + (endX - startX) * step / 12;
+        int y = startY + (endY - startY) * step / 12;
+        if (!SetCursorPos(x, y)) throw new InvalidOperationException("INPUT_UNAVAILABLE: SetCursorPos failed");
+        System.Threading.Thread.Sleep(8);
+        RequireForeground(target);
+      }
+    } finally {
+      SendExact(new [] { MouseInput(0x0004, 0) });
+    }
+  }
 }
 "@
 if (-not $active) { throw "TARGET_NOT_ACTIVE: target window must already be foreground before input" }
@@ -519,6 +546,28 @@ switch ([string]$payload.kind) {
     if ([int]$payload.deltaX -ne 0) {
       [DesktopUiNativeInput]::Wheel($hwnd, [uint32]0x1000, ([int]$payload.deltaX * 120))
     }
+  }
+  "double_click" {
+    Move-Point ([int][math]::Round($payload.x)) ([int][math]::Round($payload.y))
+    [DesktopUiNativeInput]::DoubleClick($hwnd)
+  }
+  "right_click" {
+    Move-Point ([int][math]::Round($payload.x)) ([int][math]::Round($payload.y))
+    [DesktopUiNativeInput]::RightClick($hwnd)
+  }
+  "drag" {
+    $startX = [int][math]::Round($payload.x)
+    $startY = [int][math]::Round($payload.y)
+    $endX = [int][math]::Round($payload.endX)
+    $endY = [int][math]::Round($payload.endY)
+    Move-Point $startX $startY
+    Assert-Point $endX $endY
+    [DesktopUiNativeInput]::Drag($hwnd, $startX, $startY, $endX, $endY)
+  }
+  "paste" {
+    if ([string]::IsNullOrEmpty([string]$payload.text)) { throw "INVALID_ACTION: paste requires text" }
+    Set-Clipboard -Value ([string]$payload.text)
+    [DesktopUiNativeInput]::KeyChord($hwnd, [UInt16]0x56, [UInt16[]]@(0x11))
   }
   default { throw "INVALID_ACTION: unknown native action" }
 }
@@ -856,6 +905,11 @@ export function createWindowsDesktopUiAdapter(
         payload.deltaX = action.deltaX;
         payload.deltaY = action.deltaY;
       }
+      if (action.kind === "drag") {
+        payload.endX = action.endPoint.x;
+        payload.endY = action.endPoint.y;
+      }
+      if (action.kind === "paste") payload.text = action.text;
       try {
         await runPowerShell(INPUT_SCRIPT, payload);
       } catch (error) {

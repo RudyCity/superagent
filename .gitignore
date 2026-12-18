@@ -97,3 +97,6 @@ native/desktop-live-windows-input/*.sha256
 /pip-install-*/
 /nul
 /demo-studio-output/
+# Local ML model cache (133 MB Xenova/bge-small) and runtime data locks.
+/.fastembed_cache/
+/data/

@@ -5,7 +5,6 @@ import type { AssistantDomain } from "../assistantRouting.js";
  * Never removes permission, risk, memory trust, or process-safety instructions.
  */
 const ENGINEERING_ONLY = [
-  "- KARPATHY_GUIDELINES:",
   "- POST_CHANGE_INTEGRITY:",
   "- ZERO_DEFECT:",
   "- WORKTREE:",

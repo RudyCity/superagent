@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { Agent } from "../src/core/agent.js";
 import { streamText } from "ai";
 import * as configModule from "../src/core/config.js";
+import * as skillsModule from "../src/core/config/skills.js";
 import fs from "fs";
 
 // Mock ai SDK synchronously
@@ -24,7 +25,7 @@ describe("Skills Injection into Agent System Prompts", () => {
       workingDirectory: process.cwd(),
       systemPrompt: "Base Master Agent Prompt Content",
     } as any);
-    vi.spyOn(configModule, "loadAgentSkills" as any).mockReturnValue("\n\nINSTALLED AGENT SKILLS:\n- **test-skill**: A test skill\n  Instruction File: /path/to/test-skill/SKILL.md");
+    vi.spyOn(skillsModule, "loadAgentSkills").mockReturnValue("\n\nINSTALLED AGENT SKILLS:\n- **test-skill**: A test skill\n  Instruction File: /path/to/test-skill/SKILL.md");
   });
 
   it("should append skills to custom system prompts (Superagent/Subagent tiers)", async () => {
@@ -155,7 +156,7 @@ describe("Skill Preloading Enhancements", () => {
     vi.restoreAllMocks();
   });
 
-  it("should preload appropriate guidelines dynamically based on state and query for the single agent", async () => {
+  it("should not preload on-demand skill bodies into the system prompt", async () => {
     const onEvent = vi.fn();
     const onPermission = vi.fn().mockResolvedValue(true);
     const onQuestion = vi.fn();
@@ -163,8 +164,7 @@ describe("Skill Preloading Enhancements", () => {
     const masterAgent = new Agent(onEvent, onPermission, onQuestion);
     masterAgent.tier = "single";
 
-    const mandatoryKeys = [
-      "karpathy-guidelines",
+    const onDemandSkillKeys = [
       "systematic-debugging",
       "verification-before-completion",
       "subagent-driven-development",
@@ -172,16 +172,15 @@ describe("Skill Preloading Enhancements", () => {
 
     vi.spyOn(fs, "existsSync").mockImplementation((p: any) => {
       if (typeof p !== "string") return false;
-      return mandatoryKeys.some((k) => p.includes(k));
+      return onDemandSkillKeys.some((k) => p.includes(k));
     });
 
     vi.spyOn(fs, "readFileSync").mockImplementation((p: any) => {
       if (typeof p !== "string") return "";
-      const key = mandatoryKeys.find((k) => p.includes(k));
+      const key = onDemandSkillKeys.find((k) => p.includes(k));
       return key ? `MOCK_CONTENT_FOR_${key.toUpperCase().replace(/-/g, "_")}` : "";
     });
 
-    // 1. Implementation query: should load behavioral coding guidelines, never planning guidelines
     let capturedSystemPrompt = "";
     vi.mocked(streamText).mockImplementation((options) => {
       capturedSystemPrompt = options.system || "";
@@ -193,52 +192,9 @@ describe("Skill Preloading Enhancements", () => {
 
     await masterAgent.sendMessage("implement a TypeScript feature");
 
-    expect(capturedSystemPrompt).toContain("BEHAVIORAL CODING GUIDELINES (karpathy-guidelines):");
-    expect(capturedSystemPrompt).not.toContain("PLANNING AND TASK GUIDELINES (superagent-planning):");
-
-    // 2. Debug query: should load execution skills + debugging guidelines
-    (masterAgent as any).skillContentCache.clear();
-    await masterAgent.sendMessage("please debug this error");
-
-    expect(capturedSystemPrompt).toContain("BEHAVIORAL CODING GUIDELINES (karpathy-guidelines):");
-    expect(capturedSystemPrompt).not.toContain("MASTER AGENT ORCHESTRATION GUIDELINES (master-agent-orchestration):");
-  });
-
-  it("should cache guidelinesText and not re-read SKILL.md files on subsequent sendMessage calls", async () => {
-    const onEvent = vi.fn();
-    const onPermission = vi.fn().mockResolvedValue(true);
-    const onQuestion = vi.fn();
-
-    const agent = new Agent(onEvent, onPermission, onQuestion);
-    agent.tier = "superagent";
-
-    const readFileSpy = vi.spyOn(fs, "readFileSync").mockImplementation((p: any) => {
-      if (typeof p === "string" && p.includes("karpathy-guidelines")) return "MOCK_KARPATHY_CONTENT";
-      return "";
-    });
-    vi.spyOn(fs, "existsSync").mockImplementation((p: any) => {
-      return typeof p === "string" && p.includes("karpathy-guidelines");
-    });
-
-    vi.mocked(streamText).mockImplementation(() => {
-      return {
-        fullStream: (async function* () { yield { type: "text-delta", textDelta: "Payload limit handled?" }; })(),
-        usage: Promise.resolve({ promptTokens: 10, completionTokens: 10 }),
-      } as any;
-    });
-
-    await agent.sendMessage("implement a TypeScript feature");
-    const readCountAfterFirst = readFileSpy.mock.calls.filter(
-      (c) => typeof c[0] === "string" && (c[0] as string).includes("karpathy-guidelines")
-    ).length;
-
-    await agent.sendMessage("continue the TypeScript implementation");
-    const readCountAfterSecond = readFileSpy.mock.calls.filter(
-      (c) => typeof c[0] === "string" && (c[0] as string).includes("karpathy-guidelines")
-    ).length;
-
-    expect(readCountAfterFirst).toBe(1);
-    expect(readCountAfterSecond).toBe(1);
+    expect(capturedSystemPrompt).not.toContain("BEHAVIORAL CODING GUIDELINES");
+    expect(capturedSystemPrompt).not.toContain("MOCK_CONTENT_FOR_SYSTEMATIC_DEBUGGING");
+    expect(capturedSystemPrompt).not.toContain("MOCK_CONTENT_FOR_VERIFICATION_BEFORE_COMPLETION");
   });
 
   it("should inject dev hook notice when activeDevHook is set", async () => {
@@ -275,4 +231,3 @@ describe("Skill Preloading Enhancements", () => {
     }
   });
 });
-

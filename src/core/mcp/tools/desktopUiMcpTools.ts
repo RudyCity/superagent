@@ -31,7 +31,7 @@ export interface DesktopUiMcpContext {
   workspace: string;
 }
 
-const actionKinds = ["click", "type", "key", "scroll"] as const;
+const actionKinds = ["click", "double_click", "right_click", "type", "key", "scroll", "drag", "paste"] as const;
 const commands = ["probe", "stats", ...DESKTOP_UI_DISCOVERY_COMMANDS, ...DESKTOP_UI_APP_COMMANDS, "live_inventory", "live_stop", "open", "snapshot", "wait_ready", "action", "close"] as const;
 
 const inputSchema = {
@@ -113,6 +113,12 @@ const inputSchema = {
       minLength: 1,
       maxLength: 128,
       description: "Accessibility-backed semantic element ID. Raw coordinates are forbidden.",
+    },
+    targetElementId: {
+      type: "string",
+      minLength: 1,
+      maxLength: 128,
+      description: "Second semantic element ID for a drag drop target. Raw coordinates are forbidden.",
     },
     text: { type: "string", maxLength: 32768, description: "Text for semantic type action." },
     key: {
@@ -360,6 +366,7 @@ export async function dispatchDesktopUiMcpTool(
           expectedRevision: Number(rawArgs.expectedRevision),
           expectedHash: String(rawArgs.expectedHash ?? ""),
           elementId: typeof rawArgs.elementId === "string" ? rawArgs.elementId : undefined,
+          targetElementId: typeof rawArgs.targetElementId === "string" ? rawArgs.targetElementId : undefined,
           text: typeof rawArgs.text === "string" ? rawArgs.text : undefined,
           key: rawArgs.key as DesktopKey | undefined,
           modifiers: Array.isArray(rawArgs.modifiers) ? rawArgs.modifiers as DesktopModifier[] : undefined,

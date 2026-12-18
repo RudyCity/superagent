@@ -15,6 +15,8 @@
 
 import crypto from "node:crypto";
 import { DesktopUiError } from "../desktopUi/errors.js";
+import { authorizeAgentControl } from "../desktopUi/agentControlGrant.js";
+import { getRootConfigDir } from "../config/paths.js";
 import { findDiscoveredWindows, getDiscoveredActiveWindow, listDiscoveredWindows, MAX_WINDOW_DISCOVERY_LIMIT, requireFreshWindowTarget } from "../desktopUi/discovery.js";
 import { createLocalUiDetrVisionDetector } from "../desktopUi/vision.js";
 import type {
@@ -217,6 +219,18 @@ export const VALID_DESKTOP_MODIFIERS: ReadonlySet<DesktopModifier> = new Set<Des
   "ALT",
   "SHIFT",
   "META",
+]);
+
+/**
+ * Desktop verbs that exceed a plain semantic click and therefore require an
+ * operator-issued Agent Control Grant for the exact window, in addition to the
+ * normal per-session host consent.
+ */
+export const GRANTED_DESKTOP_ACTIONS: ReadonlySet<string> = new Set([
+  "double_click",
+  "right_click",
+  "drag",
+  "paste",
 ]);
 
 export interface DesktopUiConsentGrant {
@@ -450,10 +464,11 @@ export interface SnapshotParams {
 export interface ActionParams {
   sessionToken: string;
   ownerPrincipal?: string;
-  action: "click" | "type" | "key" | "scroll";
+  action: "click" | "double_click" | "right_click" | "type" | "key" | "scroll" | "drag" | "paste";
   expectedRevision: number;
   expectedHash: string;
   elementId?: string;
+  targetElementId?: string;
   text?: string;
   key?: DesktopKey;
   modifiers?: DesktopModifier[];
@@ -1194,6 +1209,22 @@ export class DesktopUiSessionManager {
     const expectedRevision = params.expectedRevision;
     const expectedHash = params.expectedHash.trim().toLowerCase();
 
+    // High-impact desktop verbs are gated by an operator-issued Agent Control
+    // Grant. Legacy click/type/key/scroll keep their existing per-session
+    // consent path unchanged; this only adds capability, never removes a gate.
+    if (GRANTED_DESKTOP_ACTIONS.has(params.action)) {
+      if (!session.target.nativeId) {
+        throw new DesktopUiError("INPUT_DISABLED", "Agent control requires an exact native window identity.");
+      }
+      const decision = authorizeAgentControl(getRootConfigDir(), {
+        target: { kind: "native", pid: session.target.pid, nativeId: session.target.nativeId },
+        action: params.action,
+      });
+      if (!decision.ok) {
+        throw new DesktopUiError("INPUT_DISABLED", `Agent control grant denied: ${decision.message}`);
+      }
+    }
+
     switch (params.action) {
       case "click": {
         if (typeof params.elementId !== "string" || !params.elementId.trim()) {
@@ -1253,10 +1284,48 @@ export class DesktopUiSessionManager {
           expectedHash,
         });
       }
+      case "double_click":
+      case "right_click": {
+        if (typeof params.elementId !== "string" || !params.elementId.trim()) {
+          throw new DesktopUiError("INVALID_ACTION", `elementId is required for ${params.action} action.`);
+        }
+        const elementId = params.elementId.trim();
+        return params.action === "double_click"
+          ? session.session.doubleClick({ elementId, expectedRevision, expectedHash })
+          : session.session.rightClick({ elementId, expectedRevision, expectedHash });
+      }
+      case "drag": {
+        if (typeof params.elementId !== "string" || !params.elementId.trim()) {
+          throw new DesktopUiError("INVALID_ACTION", "elementId is required for drag action.");
+        }
+        if (typeof params.targetElementId !== "string" || !params.targetElementId.trim()) {
+          throw new DesktopUiError("INVALID_ACTION", "targetElementId is required for drag action.");
+        }
+        return session.session.drag({
+          elementId: params.elementId.trim(),
+          targetElementId: params.targetElementId.trim(),
+          expectedRevision,
+          expectedHash,
+        });
+      }
+      case "paste": {
+        if (typeof params.elementId !== "string" || !params.elementId.trim()) {
+          throw new DesktopUiError("INVALID_ACTION", "elementId is required for paste action.");
+        }
+        if (typeof params.text !== "string" || params.text.length === 0 || params.text.length > 32_768) {
+          throw new DesktopUiError("INVALID_ACTION", "text must be a non-empty string no longer than 32768 characters for paste action.");
+        }
+        return session.session.paste({
+          elementId: params.elementId.trim(),
+          text: params.text,
+          expectedRevision,
+          expectedHash,
+        });
+      }
       default:
         throw new DesktopUiError(
           "INVALID_ACTION",
-          `Unsupported action '${String(params.action)}'. Valid actions are: click, type, key, scroll.`,
+          `Unsupported action '${String(params.action)}'. Valid actions are: click, double_click, right_click, type, key, scroll, drag, paste.`,
         );
     }
   }
@@ -1403,12 +1472,12 @@ export const desktopUiTool: Tool = {
       },
       action: {
         type: "string",
-        enum: ["probe", "stats", ...DESKTOP_UI_DISCOVERY_COMMANDS, ...DESKTOP_UI_APP_COMMANDS, "open", "snapshot", "wait_ready", "action", "close", "click", "type", "key", "scroll"],
+        enum: ["probe", "stats", ...DESKTOP_UI_DISCOVERY_COMMANDS, ...DESKTOP_UI_APP_COMMANDS, "open", "snapshot", "wait_ready", "action", "close", "click", "double_click", "right_click", "type", "key", "scroll", "drag", "paste"],
         description: "Alternative command name or action kind. command='action' with action='click' is supported.",
       },
       subAction: {
         type: "string",
-        enum: ["click", "type", "key", "scroll"],
+        enum: ["click", "double_click", "right_click", "type", "key", "scroll", "drag", "paste"],
         description: "Explicit action kind when command='action'.",
       },
       limit: { type: "integer", minimum: 1, maximum: MAX_WINDOW_DISCOVERY_LIMIT, description: "Bounded discovery result limit; default 50, hard cap 100." },
@@ -1478,7 +1547,13 @@ export const desktopUiTool: Tool = {
         maxLength: 128,
         description: "Accessibility-backed semantic element ID. Raw coordinates are forbidden.",
       },
-      text: { type: "string", maxLength: 32768, description: "Text for a semantic 'type' action." },
+      targetElementId: {
+        type: "string",
+        minLength: 1,
+        maxLength: 128,
+        description: "Second accessibility-backed semantic element ID for 'drag' (drop target). Raw coordinates are forbidden.",
+      },
+      text: { type: "string", maxLength: 32768, description: "Text for a semantic 'type' or 'paste' action." },
       key: {
         type: "string",
         enum: [
@@ -1513,7 +1588,7 @@ export const desktopUiTool: Tool = {
       if (!command) {
         command = ["probe", "stats", ...DESKTOP_UI_DISCOVERY_COMMANDS, ...DESKTOP_UI_APP_COMMANDS, "open", "snapshot", "wait_ready", "action", "close"].includes(rawAction as any)
           ? rawAction
-          : ["click", "type", "key", "scroll"].includes(rawAction)
+          : ["click", "double_click", "right_click", "type", "key", "scroll", "drag", "paste"].includes(rawAction)
             ? "action"
             : "";
       }
@@ -1637,7 +1712,7 @@ export const desktopUiTool: Tool = {
         }
         case "action": {
           const subAction = (
-            ["click", "type", "key", "scroll"].includes(rawAction)
+            ["click", "double_click", "right_click", "type", "key", "scroll", "drag", "paste"].includes(rawAction)
               ? rawAction
               : args.subAction
           ) as ActionParams["action"];

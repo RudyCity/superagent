@@ -86,6 +86,12 @@ export function parsePayloadLimitBytes(msg: string): number | null {
 // via goalMaxIterations when they want one.
 export const DEFAULT_GOAL_MAX_ITERATIONS = Number.POSITIVE_INFINITY;
 
+/**
+ * @deprecated In-process TypeScript core engine. The supported runtime is the
+ * native Rust/Rune Core (`apps/superagent-core`); this class is reachable only
+ * through the deprecated `SUPERAGENT_TUI_BACKEND=ts` opt-in or the
+ * Core-unavailable fallback and is scheduled for removal.
+ */
 export class Agent {
   public sessionId: string = "";
   public detectedPayloadLimitBytes?: number;
