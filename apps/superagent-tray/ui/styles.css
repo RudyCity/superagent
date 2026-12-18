@@ -3290,7 +3290,10 @@ tbody tr:hover {
   to { opacity: 1; transform: translateY(0); }
 }
 
-/* Footer Section (Fixed Status Bar across all pages, docked to main content) */
+/* Footer Section (Fixed Status Bar across all pages, docked to main content)
+   Stacking: page content < footer (90) < modal overlay (100) < toasts (1000)
+   < title bar (2000) < notifications (20000). The footer must stay below
+   .overlay so an open dialog dims and blurs it like the rest of the page. */
 .footer {
   position: fixed;
   bottom: 0;
@@ -3306,7 +3309,7 @@ tbody tr:hover {
   color: var(--text-muted);
   font-size: 11px;
   line-height: 1;
-  z-index: 1000;
+  z-index: 90;
   box-sizing: border-box;
   user-select: none;
   -webkit-user-select: none;
