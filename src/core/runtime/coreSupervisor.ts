@@ -1188,7 +1188,7 @@ export async function handleCoreCliCommand(argv: string[]): Promise<void> {
     console.log("superagent core boot-audit [--port 7888]  # read-only cold-reboot and unfinished chat-turn assessment");
     console.log("superagent core blockers [--port 7888]  # read-only list of chat turns blocking boot, with review hints");
     console.log("superagent core resolve-turn --turn-id ID --as failed|cancelled --reason TEXT --confirm  # operator review; backs up the row and audits the change");
-    console.log("superagent core reclaim-orphan-turn --turn-id ID --reason TEXT --confirm  # proves no owner is alive, then returns an orphaned running turn to interrupted");
+    console.log("superagent core reclaim-orphan-turn --turn-id ID --reason TEXT --confirm  # proves no owner is alive, then returns an orphaned accepted|queued|running turn to interrupted");
     console.log("superagent core evidence-snapshot [--port 7888]  # offline private backup; does NOT restart or clear state");
     console.log("superagent core reconcile --snapshot PATH  # offline read-only turn/receipt evidence; NEVER authorizes restart");
     console.log("superagent core lifecycle-plan  # inspect service separation without installing OS tasks");

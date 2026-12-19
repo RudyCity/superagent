@@ -1,3 +1,10 @@
+## [1.30.12] - 2026-12-18
+### Fix: orphaned `accepted` chat turns can be reclaimed instead of blocking Core forever
+- **`coreTurnReview.ts`**: `reclaim-orphan-turn` now accepts every pre-terminal state (`accepted`, `queued`, `running`) instead of only `running`. An `accepted` turn previously had no operator path at all: `resolve-turn` requires `interrupted`/`recoverable`, auto-cure requires `recoverable`, and the crash sweep (`recoverInterruptedChatTurns`) that maps `accepted` to `interrupted` has no production caller. A single orphan from a T-Line submit whose Core never picked it up therefore refused every boot with `UNRESOLVED_CHAT_TURNS`, and the review dialog's suggested command failed with `CORE_TURN_RECLAIM_STATE_NOT_RECLAIMABLE: accepted`. The owner-dead proof, `--confirm`, backup and audit are unchanged; the row still lands in `interrupted`, never a terminal state.
+- **`chatTurnStateContract.ts`**: `ACTIVE_CHAT_TURN_STATES` / `isActiveChatTurnState` make the reclaimable set explicit and shareable with the audit instead of an inline string check.
+- **Operator surfaces**: CLI help (`coreSupervisor.ts`, `coreRuntimeCommand.ts`) and the Tray review note now name the states that can actually be reclaimed and state the required second step (`resolve-turn`, or "Tutup & lanjutkan" after reopening the dialog).
+- **Verification**: `tests/coreTurnReview.test.ts` covers accepted/queued reclaim and terminal-state refusal; `bun run build` and the focused suite are the gates.
+
 ## [1.30.11] - 2026-12-18
 ### Removed: MCP agent knowledge prompt feature
 - **Tray Runtime > MCP**: deleted the "MCP agent knowledge prompt" card, its editor, template, preview/diff, history export and the per-owner session-prompt badge. The Tray no longer offers prompt authoring.

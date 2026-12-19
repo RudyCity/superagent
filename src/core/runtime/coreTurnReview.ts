@@ -10,7 +10,11 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { getGlobalConfigDir, getRootConfigDir } from "../config/paths.js";
 import { auditCoreColdStart } from "./coreColdStartAudit.js";
-import { RESOLVED_CHAT_TURN_SQL } from "./chatTurnStateContract.js";
+import {
+  RESOLVED_CHAT_TURN_SQL,
+  isActiveChatTurnState,
+  type ActiveChatTurnState,
+} from "./chatTurnStateContract.js";
 
 const require = createRequire(import.meta.url);
 const PREVIEW_LIMIT = 240;
@@ -103,7 +107,7 @@ export interface ReclaimOrphanedTurnInput {
 }
 export interface ReclaimedTurnReceipt {
   turnId: string;
-  previousState: "running";
+  previousState: ActiveChatTurnState;
   newState: "interrupted";
   backupFile: string;
   auditLog: string;
@@ -368,10 +372,13 @@ export function resolveBlockedTurn(input: ResolveBlockedTurnInput): ResolvedTurn
 }
 
 /**
- * Reclaims an orphaned `running` turn, but only once the read-only cold-start
- * audit proves that no verified owner, supervisor discovery or guardian lease is
- * alive on that port. The turn becomes `interrupted` — exactly the state the
- * crash sweep assigns — never a terminal result: the operator still has to
+ * Reclaims an orphaned pre-terminal turn (`accepted`, `queued` or `running`),
+ * but only once the read-only cold-start audit proves that no verified owner,
+ * supervisor discovery or guardian lease is alive on that port. An `accepted`
+ * turn has no owner path of its own: the crash sweep that maps it to
+ * `interrupted` has no production caller, so an orphaned one would otherwise
+ * block every boot forever. The turn becomes `interrupted` — exactly the state
+ * the crash sweep assigns — never a terminal result: the operator still has to
  * resolve it explicitly. The decision is backed up and audited before the row
  * changes, and nothing is replayed.
  */
@@ -432,7 +439,7 @@ export async function reclaimOrphanedRunningTurn(
       db.exec("ROLLBACK");
       throw new Error("CORE_TURN_REVIEW_NOT_FOUND: " + input.turnId);
     }
-    if (row.state !== "running") {
+    if (!isActiveChatTurnState(row.state)) {
       db.exec("ROLLBACK");
       throw new Error("CORE_TURN_RECLAIM_STATE_NOT_RECLAIMABLE: " + row.state);
     }
@@ -449,9 +456,9 @@ export async function reclaimOrphanedRunningTurn(
         .prepare(
           `UPDATE chat_turns SET state = 'interrupted', error = ?, updated_at = ?,
              finished_at = COALESCE(finished_at, ?)
-           WHERE turn_id = ? AND state = 'running'`,
+           WHERE turn_id = ? AND state = ?`,
         )
-        .run(errorNote, reviewedAt, reviewedAt, input.turnId).changes ?? 0,
+        .run(errorNote, reviewedAt, reviewedAt, input.turnId, row.state).changes ?? 0,
     );
     if (changes !== 1) throw new Error("CORE_TURN_REVIEW_RACE: turn state changed while reclaiming");
     db.exec("COMMIT");
@@ -461,7 +468,7 @@ export async function reclaimOrphanedRunningTurn(
       sessionId: row.session_id,
       workspace: row.workspace,
       clientMode: row.client_mode,
-      previousState: "running",
+      previousState: row.state,
       newState: "interrupted",
       reason,
       reviewedAt,
@@ -471,7 +478,7 @@ export async function reclaimOrphanedRunningTurn(
     });
     return {
       turnId: row.turn_id,
-      previousState: "running",
+      previousState: row.state,
       newState: "interrupted",
       backupFile,
       auditLog,

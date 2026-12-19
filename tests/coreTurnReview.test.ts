@@ -319,4 +319,50 @@ describe("Orphaned running turn reclaim", () => {
     expect(resolved.previousState).toBe("interrupted");
     expect(resolved.remainingUnresolvedTurns).toBe(0);
   });
+
+  it("reclaims never-started accepted and queued orphans but refuses terminal states", async () => {
+    const root = stage();
+    withDb(root, (db) => {
+      seed(db, { id: "turn-accepted-0001", state: "accepted", text: "non text payload" });
+      seed(db, { id: "turn-queued-00001", state: "queued" });
+      seed(db, { id: "turn-completed-02", state: "completed" });
+    });
+
+    await expect(reclaimOrphanedRunningTurn({
+      turnId: "turn-completed-02", port: 59743, reason: "already terminal", confirm: true,
+    })).rejects.toThrow(/STATE_NOT_RECLAIMABLE/);
+
+    const accepted = await reclaimOrphanedRunningTurn({
+      turnId: "turn-accepted-0001", port: 59743,
+      reason: "no owner alive: accepted turn never started", confirm: true,
+    });
+    expect(accepted.previousState).toBe("accepted");
+    expect(accepted.newState).toBe("interrupted");
+    expect(accepted.ownerEvidence.ownerOnline).toBe(false);
+    expect(fs.readFileSync(accepted.backupFile, "utf8"))
+      .toContain('"previousState": "accepted"');
+    const audit = fs.readFileSync(accepted.auditLog, "utf8");
+    expect(audit).toContain('"action":"reclaim_orphan_turn"');
+    expect(audit).toContain('"previousState":"accepted"');
+    expect(audit).not.toContain("non text payload");
+
+    const queued = await reclaimOrphanedRunningTurn({
+      turnId: "turn-queued-00001", port: 59743,
+      reason: "no owner alive: queued turn never started", confirm: true,
+    });
+    expect(queued.previousState).toBe("queued");
+
+    const blocked = Object.fromEntries(
+      listBlockingTurns().map((turn) => [turn.turnId, turn.state]),
+    );
+    expect(blocked["turn-accepted-0001"]).toBe("interrupted");
+    expect(blocked["turn-queued-00001"]).toBe("interrupted");
+
+    // Reclaim still never fabricates a terminal result: review closes it.
+    const resolved = resolveBlockedTurn({
+      turnId: "turn-accepted-0001", as: "cancelled",
+      reason: "reviewed after reclaim", confirm: true,
+    });
+    expect(resolved.previousState).toBe("interrupted");
+  });
 });
