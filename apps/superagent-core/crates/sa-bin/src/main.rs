@@ -607,3 +607,45 @@ fn main() {
     sa_core::remember_tools::shutdown_remember_runtime();
     std::process::exit(code);
 }
+
+#[cfg(test)]
+mod bootstrap_tests {
+    use super::ensure_token;
+    use serde_json::Value;
+
+    fn test_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "sa-core-bootstrap-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn bootstrap_generates_and_reuses_server_info_tokens() {
+        let dir = test_dir("per-port");
+        let generated = ensure_token(&dir, 19331);
+        assert_eq!(generated.len(), 64);
+        assert!(generated.chars().all(|c| c.is_ascii_hexdigit()));
+        let saved: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("server-info-19331.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved["port"], 19331);
+        assert_eq!(saved["authToken"], generated);
+        assert_eq!(ensure_token(&dir, 19331), generated);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let shared_dir = test_dir("shared");
+        std::fs::write(
+            shared_dir.join("server-info.json"),
+            serde_json::json!({"port": 19332, "authToken": "shared-token"}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(ensure_token(&shared_dir, 19332), "shared-token");
+        assert_ne!(ensure_token(&shared_dir, 19333), "shared-token");
+        let _ = std::fs::remove_dir_all(&shared_dir);
+    }
+}

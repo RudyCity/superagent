@@ -43,7 +43,15 @@ pub(crate) fn cdp_port(args: &Value) -> u16 {
 
 pub(crate) fn cdp_http_get_json(port: u16, path: &str) -> Result<Value, String> {
     let url = format!("http://127.0.0.1:{port}{path}");
-    match http_get_text(&url) {
+    let mut attempt = http_get_text(&url);
+    if let Err(error) = &attempt {
+        let refused = error.contains("10061")
+            || error.to_lowercase().contains("connection refused");
+        if refused && cdp_auto_launch(port) {
+            attempt = http_get_text(&url);
+        }
+    }
+    match attempt {
         Ok((status, body, _)) => {
             if status != 200 {
                 return Err(format!(
@@ -61,6 +69,87 @@ pub(crate) fn cdp_http_get_json(port: u16, path: &str) -> Result<Value, String> 
             }
         }
     }
+}
+
+fn cdp_auto_launch_allowed(port: u16) -> bool {
+    if port != 9222 || cfg!(test) {
+        return false;
+    }
+    if std::env::var("SUPERAGENT_CDP_AUTO_LAUNCH").ok().as_deref() == Some("0") {
+        return false;
+    }
+    let testing = std::env::var("NODE_ENV").ok().as_deref() == Some("test")
+        || std::env::var("VITEST").ok().as_deref() == Some("true");
+    !testing
+        || std::env::var("SUPERAGENT_ALLOW_TEST_BROWSER_LAUNCH").ok().as_deref() == Some("1")
+}
+
+/// TS `ensureCdpRunning` equivalent for the default 9222 port: launch the
+/// isolated debug-profile Chrome, then briefly wait for the CDP socket.
+fn cdp_auto_launch(port: u16) -> bool {
+    if !cdp_auto_launch_allowed(port) {
+        return false;
+    }
+    static LAST_ATTEMPT: OnceLock<Mutex<std::collections::HashMap<u16, i64>>> = OnceLock::new();
+    {
+        let now = now_ms_i64();
+        let cache = LAST_ATTEMPT.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+        if let Ok(mut guard) = cache.lock() {
+            if guard.get(&port).is_some_and(|last| now - *last < 10_000) {
+                return false;
+            }
+            guard.insert(port, now);
+        }
+    }
+    let Some(exe) = chrome_discover_executable() else {
+        return false;
+    };
+    let home_slashed = home_dir().to_string_lossy().replace('\\', "/");
+    let dir = format!("{home_slashed}/.superagent-r/chrome-debug-profile");
+    let _ = std::fs::create_dir_all(&dir);
+    let mut args: Vec<String> = vec![
+        format!("--remote-debugging-port={port}"),
+        "--remote-debugging-address=127.0.0.1".to_string(),
+        format!("--user-data-dir={dir}"),
+        "--profile-directory=Default".to_string(),
+        "--no-first-run".to_string(),
+        "--no-default-browser-check".to_string(),
+    ];
+    #[cfg(target_os = "linux")]
+    {
+        let has_display = std::env::var("DISPLAY").map(|v| !v.is_empty()).unwrap_or(false)
+            || std::env::var("WAYLAND_DISPLAY")
+                .map(|v| !v.is_empty())
+                .unwrap_or(false);
+        if !has_display {
+            args.push("--headless=new".to_string());
+            args.push("--disable-gpu".to_string());
+        }
+    }
+    let workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    if hidden_command(&exe)
+        .args(&args)
+        .current_dir(workspace)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .is_err()
+    {
+        return false;
+    }
+    for _ in 0..30 {
+        if std::net::TcpStream::connect_timeout(
+            &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            std::time::Duration::from_millis(200),
+        )
+        .is_ok()
+        {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    false
 }
 
 pub(crate) fn cdp_list_targets(port: u16) -> Result<Vec<Value>, String> {
@@ -926,6 +1015,33 @@ pub(crate) fn cdp_listening_pid(port: u16) -> Option<u32> {
     }
 }
 
+fn process_start_time_ms(pid: u32) -> Option<i64> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let script = format!(
+            "$p=Get-Process -Id {pid} -ErrorAction Stop; ([DateTimeOffset]$p.StartTime).ToUnixTimeMilliseconds()"
+        );
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        String::from_utf8_lossy(&out.stdout).trim().parse::<i64>().ok()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 pub(crate) fn execute_browser_runtime_status(args: &Value) -> (String, bool) {
     let port: u16 = args
         .get("port")
@@ -943,6 +1059,7 @@ pub(crate) fn execute_browser_runtime_status(args: &Value) -> (String, bool) {
     let mut browser_version: Option<String> = None;
     let mut target_count: Option<usize> = None;
     let mut error_note: Option<String> = None;
+    let mut listening_pid: Option<u32> = None;
     if listening {
         match cdp_http_get_json(port, "/json/version") {
             Ok(v) => {
@@ -975,7 +1092,8 @@ pub(crate) fn execute_browser_runtime_status(args: &Value) -> (String, bool) {
         },
     ];
     if listening {
-        if let Some(pid) = cdp_listening_pid(port) {
+        listening_pid = cdp_listening_pid(port);
+        if let Some(pid) = listening_pid {
             lines.push(format!("**PID**: {}", pid));
         }
         if let Some(bv) = &browser_version {
@@ -983,6 +1101,12 @@ pub(crate) fn execute_browser_runtime_status(args: &Value) -> (String, bool) {
         }
         if let Some(n) = target_count {
             lines.push(format!("**Open Targets**: {}", n));
+        }
+        if let Some(pid) = listening_pid {
+            if let Some(start_ms) = process_start_time_ms(pid) {
+                let uptime_s = (now_ms_i64() - start_ms).max(0) / 1000;
+                lines.push(format!("**Uptime**: {}s", uptime_s));
+            }
         }
         if let Some(e) = &error_note {
             lines.push(format!("**Error / Warning**: {}", e));
@@ -1938,35 +2062,42 @@ fn cdp_format_snapshot_diff(
     )
 }
 
-fn cdp_snapshot_store_set(target_id: &str, fresh: Vec<Value>) {
+fn cdp_snapshot_key(port: u16, target_id: &str) -> String {
+    format!("{port}:legacy:{target_id}:0")
+}
+
+fn cdp_snapshot_store_set(port: u16, target_id: &str, fresh: Vec<Value>) {
+    let key = cdp_snapshot_key(port, target_id);
     let mut guard = state().lock().unwrap();
     if let Some(entry) = guard
         .cdp_snapshots
         .iter_mut()
-        .find(|(t, _, _)| t == target_id)
+        .find(|(t, _, _)| t == &key)
     {
         entry.2 = std::mem::take(&mut entry.1);
         entry.1 = fresh;
     } else {
         guard
             .cdp_snapshots
-            .push((target_id.to_string(), fresh, Vec::new()));
+            .push((key, fresh, Vec::new()));
     }
 }
 
-fn cdp_snapshot_get(target_id: &str) -> Option<Vec<Value>> {
+fn cdp_snapshot_get(port: u16, target_id: &str) -> Option<Vec<Value>> {
+    let key = cdp_snapshot_key(port, target_id);
     state()
         .lock()
         .unwrap()
         .cdp_snapshots
         .iter()
-        .find(|(t, _, _)| t == target_id)
+        .find(|(t, _, _)| t == &key)
         .map(|(_, cur, _)| cur.clone())
 }
 
 fn cdp_resolve_action_selector(
     field: &dyn Fn(&str) -> Value,
     target_id: &str,
+    port: u16,
 ) -> Result<String, String> {
     let index_val = field("index");
     let index_int: Option<i64> = match &index_val {
@@ -1977,7 +2108,7 @@ fn cdp_resolve_action_selector(
         _ => None,
     };
     if let Some(idx) = index_int {
-        let Some(entries) = cdp_snapshot_get(target_id) else {
+        let Some(entries) = cdp_snapshot_get(port, target_id) else {
             return Err(
                 "control_chrome_cdp failed: no snapshot for this tab yet. Run command 'snapshot' first, then click/type with {\"index\": N}."
                     .to_string(),
@@ -2886,6 +3017,7 @@ fn cdp_resolve_drag_location(
     field: &dyn Fn(&str) -> Value,
     client: &mut CdpClient,
     tid: &str,
+    port: u16,
     role: &str,
     reference: Option<(f64, f64)>,
 ) -> Result<((f64, f64), String, Option<String>), String> {
@@ -2961,7 +3093,7 @@ fn cdp_resolve_drag_location(
         }
     }
     if let Some(idx) = raw_idx {
-        let Some(entries) = cdp_snapshot_get(tid) else {
+        let Some(entries) = cdp_snapshot_get(port, tid) else {
             return Err(format!(
                 "control_chrome_cdp failed: no snapshot for tab '{tid}'. Run 'snapshot' first before referencing index {idx}."
             ));
@@ -11925,11 +12057,12 @@ pub(crate) fn execute_control_chrome_cdp(
                     }
                 }
                 let prev: Vec<Value> = {
+                    let key = cdp_snapshot_key(port, &tid);
                     let mut guard = state().lock().unwrap();
                     match guard
                         .cdp_snapshots
                         .iter_mut()
-                        .find(|(t, _, _)| t == &tid)
+                        .find(|(t, _, _)| t == &key)
                     {
                         Some(entry) => {
                             let p = std::mem::take(&mut entry.1);
@@ -11939,7 +12072,7 @@ pub(crate) fn execute_control_chrome_cdp(
                         None => {
                             guard
                                 .cdp_snapshots
-                                .push((tid.clone(), fresh.clone(), Vec::new()));
+                                .push((key, fresh.clone(), Vec::new()));
                             Vec::new()
                         }
                     }
@@ -12156,7 +12289,7 @@ pub(crate) fn execute_control_chrome_cdp(
             "click" => {
                 let (mut client, tid, _title) =
                     cdp_page_client(port, target_id_opt.as_deref())?;
-                let resolved = match cdp_resolve_action_selector(&field, &tid) {
+                let resolved = match cdp_resolve_action_selector(&field, &tid, port) {
                     Ok(s) => s,
                     Err(e) => return Ok(e),
                 };
@@ -12219,7 +12352,7 @@ pub(crate) fn execute_control_chrome_cdp(
                 let mut client_pair = cdp_page_client(port, target_id_opt.as_deref())?;
                 let client = &mut client_pair.0;
                 let tid = client_pair.1.clone();
-                let resolved = match cdp_resolve_action_selector(&field, &tid) {
+                let resolved = match cdp_resolve_action_selector(&field, &tid, port) {
                     Ok(s) => s,
                     Err(e) => return Ok(e),
                 };
@@ -12758,7 +12891,7 @@ pub(crate) fn execute_control_chrome_cdp(
             "select_option" => {
                 let (mut client, tid, _title) =
                     cdp_page_client(port, target_id_opt.as_deref())?;
-                let resolved = match cdp_resolve_action_selector(&field, &tid) {
+                let resolved = match cdp_resolve_action_selector(&field, &tid, port) {
                     Ok(s) => s,
                     Err(e) => return Ok(e),
                 };
@@ -13964,7 +14097,7 @@ pub(crate) fn execute_control_chrome_cdp(
             "verify_action" => {
                 let (mut client, tid, target_title) =
                     cdp_page_client(port, target_id_opt.as_deref())?;
-                let resolved = match cdp_resolve_action_selector(&field, &tid) {
+                let resolved = match cdp_resolve_action_selector(&field, &tid, port) {
                     Ok(s) => s,
                     Err(e) => return Ok(e),
                 };
@@ -14166,10 +14299,10 @@ pub(crate) fn execute_control_chrome_cdp(
                         None => Vec::new(),
                     };
                     if !fresh.is_empty() {
-                        cdp_snapshot_store_set(&tid, fresh);
+                        cdp_snapshot_store_set(port, &tid, fresh);
                     }
                 }
-                let available = cdp_snapshot_get(&tid).map(|v| v.len()).unwrap_or(0);
+                let available = cdp_snapshot_get(port, &tid).map(|v| v.len()).unwrap_or(0);
                 let text_str = if parsed.text.is_empty() {
                     String::new()
                 } else {
@@ -14360,7 +14493,7 @@ pub(crate) fn execute_control_chrome_cdp(
                 let (mut client, tid, _title) =
                     cdp_page_client(port, target_id_opt.as_deref())?;
                 let (src_pt, src_desc, src_sel) =
-                    match cdp_resolve_drag_location(&field, &mut client, &tid, "source", None) {
+                    match cdp_resolve_drag_location(&field, &mut client, &tid, port, "source", None) {
                         Ok(v) => v,
                         Err(e) => return Ok(e),
                     };
@@ -14368,6 +14501,7 @@ pub(crate) fn execute_control_chrome_cdp(
                     &field,
                     &mut client,
                     &tid,
+                    port,
                     "target",
                     Some(src_pt),
                 ) {
@@ -18130,4 +18264,56 @@ pub(crate) fn execute_stop_browser_runtime(
         ),
         false,
     )
+}
+
+#[cfg(test)]
+mod cdp_auto_launch_tests {
+    use super::{
+        cdp_auto_launch_allowed, cdp_http_get_json, cdp_snapshot_get, cdp_snapshot_store_set,
+        process_start_time_ms, CDP_PORT_CLOSED_MSG,
+    };
+
+    #[test]
+    fn auto_launch_is_guarded_in_tests_and_not_used_for_other_ports() {
+        assert!(!cdp_auto_launch_allowed(9222));
+        assert!(!cdp_auto_launch_allowed(9223));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let error = cdp_http_get_json(port, "/json/version").unwrap_err();
+        assert_eq!(error, CDP_PORT_CLOSED_MSG);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn process_start_time_is_available_for_current_process() {
+        let start = process_start_time_ms(std::process::id())
+            .expect("current process start time should be queryable");
+        assert!(start > 0);
+        assert!(start <= crate::rune_natives::now_ms_i64() + 1000);
+    }
+
+    #[test]
+    fn snapshots_are_scoped_by_port() {
+        let target = format!("u135_scope_{}", std::process::id());
+        cdp_snapshot_store_set(9322, &target, vec![serde_json::json!({"marker": "port-a"})]);
+        cdp_snapshot_store_set(9323, &target, vec![serde_json::json!({"marker": "port-b"})]);
+        assert_eq!(
+            cdp_snapshot_get(9322, &target).unwrap()[0]["marker"],
+            "port-a"
+        );
+        assert_eq!(
+            cdp_snapshot_get(9323, &target).unwrap()[0]["marker"],
+            "port-b"
+        );
+        cdp_snapshot_store_set(9322, &target, vec![serde_json::json!({"marker": "port-a2"})]);
+        assert_eq!(
+            cdp_snapshot_get(9322, &target).unwrap()[0]["marker"],
+            "port-a2"
+        );
+        assert_eq!(
+            cdp_snapshot_get(9323, &target).unwrap()[0]["marker"],
+            "port-b"
+        );
+    }
 }

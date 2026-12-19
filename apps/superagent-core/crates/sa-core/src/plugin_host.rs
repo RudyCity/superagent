@@ -430,6 +430,7 @@ fn with_registry<T>(workspace: &str, f: impl FnOnce(&Registry) -> T) -> T {
 pub(crate) fn invalidate() {
     // A re-read must not keep a module loaded from the previous plugin folder.
     crate::plugin_sidecar::shutdown();
+    crate::skill_tools::clear_skills_cache();
     let mut guard = registry_cell().lock().unwrap_or_else(|e| e.into_inner());
     *guard = None;
 }

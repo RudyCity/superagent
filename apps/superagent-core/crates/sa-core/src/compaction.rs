@@ -1236,6 +1236,21 @@ pub(crate) fn maybe_compact(req: &TurnRequest, messages: &mut Vec<Value>, seqs: 
             ],
         );
     }
+    // TS eviction-time work-ledger persistence: write the compact summary
+    // next to the session placeholder so work state survives later compaction.
+    if req.subagent.is_none() {
+        if let Some(session_path) = session_file_path(req) {
+            let ledger = format!(
+                "# Work ledger\n\nUpdated: {}\n\n{}\n",
+                crate::browser_tools::ms_to_iso8601(now_ms_i64()),
+                summary
+            );
+            if let Some(parent) = std::path::Path::new(&session_path).parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(format!("{session_path}.ledger.md"), ledger);
+        }
+    }
     {
         let mut new_seqs: Vec<i64> = vec![0];
         new_seqs.extend(

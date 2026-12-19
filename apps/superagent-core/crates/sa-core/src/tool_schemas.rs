@@ -21,7 +21,8 @@ fn build_tool_schemas() -> Value {
                     "type": "object",
                     "properties": {
                         "command": {"type": "string"},
-                        "cwd": {"type": "string"}
+                        "cwd": {"type": "string"},
+                        "timeout": {"type": "number", "description": "Timeout in milliseconds (default 120000; max 3600000)"}
                     },
                     "required": ["command"]
                 }
@@ -2356,12 +2357,12 @@ fn build_tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "bash",
-                "description": "Execute a shell command. Use for git, npm, build tools, etc. Returns stdout+stderr.",
+                "description": "Execute a shell command with a 120s default timeout (max 1h). Use for git, npm, build tools, etc. Returns stdout+stderr.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "command": {"type": "string", "description": "The command to execute"},
-                        "timeout": {"type": "number", "description": "Timeout in ms (default 600000)"}
+                        "timeout": {"type": "number", "description": "Timeout in ms (default 120000)"}
                     },
                     "required": ["command"]
                 }

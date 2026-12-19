@@ -136,7 +136,12 @@ pub(crate) fn perform_log_grep(
             .build()
         {
             Ok(r) => Some(r),
-            Err(e) => return format!("Error invalid regular expression query \"{query}\": {e}"),
+            Err(e) => {
+                return format!(
+                    "Error invalid regular expression query \"{query}\": {}",
+                    js_regex_error_message(query, case_sensitive, &e)
+                )
+            }
         }
     } else {
         None
@@ -223,6 +228,21 @@ pub(crate) fn perform_log_grep(
         cmd_str,
         sections.join("\n  ---\n")
     )
+}
+
+fn js_regex_error_message(query: &str, case_sensitive: bool, error: &regex::Error) -> String {
+    let flags = if case_sensitive { "g" } else { "gi" };
+    let lower = error.to_string().to_lowercase();
+    let detail = if lower.contains("unclosed character class") {
+        "Unterminated character class".to_string()
+    } else if lower.contains("unclosed group") {
+        "Unterminated group".to_string()
+    } else if lower.contains("repetition operator missing expression") {
+        "Nothing to repeat".to_string()
+    } else {
+        error.to_string()
+    };
+    format!("Invalid regular expression: /{query}/{flags}: {detail}")
 }
 
 pub(crate) fn perform_log_slice(
@@ -406,4 +426,23 @@ pub(crate) fn perform_list_logs(
         "Background Task Log Files ({total} total in {log_dir_disp}):\n{}{more_notice}\n\nTip: Use manage_background_process(action: 'grep', processId: '<id>', query: '<term>') to search, or (action: 'tail', processId: '<id>') to view recent output.",
         items.join("\n")
     )
+}
+
+#[cfg(test)]
+mod regex_error_tests {
+    use super::js_regex_error_message;
+
+    #[test]
+    fn common_regex_errors_use_js_style_messages() {
+        let bad_class = regex::RegexBuilder::new("[").build().unwrap_err();
+        assert_eq!(
+            js_regex_error_message("[", false, &bad_class),
+            "Invalid regular expression: /[/gi: Unterminated character class"
+        );
+        let bad_group = regex::RegexBuilder::new("(abc").build().unwrap_err();
+        assert_eq!(
+            js_regex_error_message("(abc", true, &bad_group),
+            "Invalid regular expression: /(abc/g: Unterminated group"
+        );
+    }
 }

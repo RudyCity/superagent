@@ -43,6 +43,47 @@ pub(crate) fn http_get_full(
     extra_headers: &[(&str, &str)],
     user_agent: &str,
 ) -> Result<(u32, String, String, Vec<(String, String)>), String> {
+    http_get_full_with_timeout(url, extra_headers, user_agent, None)
+}
+
+struct DeadlineCancel(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for DeadlineCancel {
+    fn drop(&mut self) {
+        self.0
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn spawn_deadline_shutdown(
+    io: &crate::provider_pool::ProviderIo,
+    deadline: Option<std::time::Instant>,
+) -> Option<DeadlineCancel> {
+    let deadline = deadline?;
+    let sock = io.try_clone_stream().ok()?;
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done_for_thread = done.clone();
+    std::thread::spawn(move || {
+        while !done_for_thread.load(std::sync::atomic::Ordering::SeqCst) {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                let _ = sock.shutdown(std::net::Shutdown::Both);
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            std::thread::sleep(remaining.min(std::time::Duration::from_millis(25)));
+        }
+    });
+    Some(DeadlineCancel(done))
+}
+
+pub(crate) fn http_get_full_with_timeout(
+    url: &str,
+    extra_headers: &[(&str, &str)],
+    user_agent: &str,
+    timeout: Option<std::time::Duration>,
+) -> Result<(u32, String, String, Vec<(String, String)>), String> {
+    let deadline = timeout.map(|t| std::time::Instant::now() + t);
     let mut current = url.to_string();
     for _ in 0..=5 {
         let (https, host, port, prefix) = parse_provider_url(&current)?;
@@ -57,6 +98,14 @@ pub(crate) fn http_get_full(
             format!("{host}:{port}")
         };
         let mut io = connect_provider_io(https, &host, port)?;
+        let _deadline_guard = spawn_deadline_shutdown(&io, deadline);
+        if let Some(deadline) = deadline {
+            let remaining = deadline
+                .checked_duration_since(std::time::Instant::now())
+                .ok_or_else(|| "HTTP request timed out".to_string())?;
+            io.set_read_timeout(Some(remaining));
+            io.set_write_timeout(Some(remaining));
+        }
         let extra_lines: String = extra_headers
             .iter()
             .map(|(k, v)| format!("{k}: {v}\r\n"))
@@ -115,7 +164,15 @@ pub(crate) fn http_get_full(
         };
         let cap = content_length.map(|n| n.min(1_000_000)).unwrap_or(1_000_000);
         let mut bytes: Vec<u8> = Vec::new();
-        let _ = body_reader.by_ref().take(cap).read_to_end(&mut bytes);
+        let read_result = body_reader.by_ref().take(cap).read_to_end(&mut bytes);
+        if let Some(deadline) = deadline {
+            if std::time::Instant::now() >= deadline {
+                return Err("HTTP request timed out".to_string());
+            }
+            if let Err(e) = read_result {
+                return Err(format!("HTTP read failed: {e}"));
+            }
+        }
         return Ok((
             status,
             String::from_utf8_lossy(&bytes).into_owned(),
@@ -124,6 +181,82 @@ pub(crate) fn http_get_full(
         ));
     }
     Err("Too many redirects".to_string())
+}
+
+#[cfg(test)]
+mod http_timeout_tests {
+    use super::http_get_full_with_timeout;
+
+    #[test]
+    fn journal_http_timeout_errors_on_stalled_server() {
+        use std::io::Read;
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut one = [0u8; 1];
+                let _ = stream.read(&mut one);
+                std::thread::sleep(std::time::Duration::from_millis(400));
+            }
+        });
+        let started = std::time::Instant::now();
+        let result = http_get_full_with_timeout(
+            &format!("http://{addr}/"),
+            &[],
+            "test-agent",
+            Some(std::time::Duration::from_millis(150)),
+        );
+        let elapsed = started.elapsed();
+        assert!(result.is_err(), "stalled server must produce a timeout error");
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "timeout must bound the request, elapsed={elapsed:?}"
+        );
+        let _ = server.join();
+    }
+
+    #[test]
+    fn timeout_bounds_trickling_body_even_when_bytes_keep_arriving() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n",
+                );
+                for _ in 0..100 {
+                    if stream.write_all(b"x").is_err() || stream.flush().is_err() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                }
+            }
+        });
+        let started = std::time::Instant::now();
+        let result = http_get_full_with_timeout(
+            &format!("http://{addr}/"),
+            &[],
+            "test-agent",
+            Some(std::time::Duration::from_millis(300)),
+        );
+        let elapsed = started.elapsed();
+        assert!(
+            result.is_err(),
+            "a body still streaming at the deadline must be aborted"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(900),
+            "total deadline must bound trickling responses, elapsed={elapsed:?}"
+        );
+        let _ = server.join();
+    }
 }
 
 fn schedule_job_id() -> String {

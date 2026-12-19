@@ -88,7 +88,7 @@ pub(crate) fn mcp_metric_percentile(entry: &McpMetricEntry, fraction: f64) -> i6
     sorted[idx.min(sorted.len() - 1)]
 }
 
-fn save_model_config_json(cfg: &Value) -> Result<(), String> {
+pub(crate) fn save_model_config_json(cfg: &Value) -> Result<(), String> {
     let text = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
     std::fs::write(
         Path::new(&current_config().config_dir).join("model-config.json"),
@@ -108,6 +108,9 @@ pub(crate) fn mcp_disconnect(name: &str) {
             }
             !is_target
         });
+        guard
+            .mcp_errors
+            .retain(|(server, _)| !server.eq_ignore_ascii_case(name));
         removed
     };
     for arc in removed {
@@ -120,6 +123,7 @@ pub(crate) fn mcp_disconnect(name: &str) {
 pub(crate) fn mcp_disconnect_all() {
     let removed: Vec<Arc<Mutex<McpSession>>> = {
         let mut guard = state().lock().unwrap();
+        guard.mcp_errors.clear();
         std::mem::take(&mut guard.mcp_sessions)
     };
     for arc in removed {
@@ -143,6 +147,16 @@ pub(crate) fn mcp_session_status(name: &str) -> Option<(bool, Vec<String>)> {
         .filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(|n| n.to_string()))
         .collect();
     Some((alive, tools))
+}
+
+pub(crate) fn mcp_session_error(name: &str) -> Option<String> {
+    let guard = state().lock().unwrap();
+    guard
+        .mcp_errors
+        .iter()
+        .rev()
+        .find(|(server, _)| server.eq_ignore_ascii_case(name))
+        .map(|(_, error)| error.clone())
 }
 
 pub(crate) struct McpSession {
@@ -215,6 +229,22 @@ fn mcp_request_locked(session: &mut McpSession, method: &str, params: Value) -> 
 }
 
 fn mcp_ensure_session(
+    name: &str,
+    cfg: &Value,
+    workspace: &str,
+) -> Result<Arc<Mutex<McpSession>>, String> {
+    let result = mcp_ensure_session_inner(name, cfg, workspace);
+    let mut guard = state().lock().unwrap();
+    guard
+        .mcp_errors
+        .retain(|(server, _)| !server.eq_ignore_ascii_case(name));
+    if let Err(error) = &result {
+        guard.mcp_errors.push((name.to_string(), error.clone()));
+    }
+    result
+}
+
+fn mcp_ensure_session_inner(
     name: &str,
     cfg: &Value,
     workspace: &str,
@@ -371,11 +401,21 @@ pub(crate) fn execute_manage_mcp(req: &TurnRequest, args: &Value) -> (String, bo
                     .and_then(|s| s.get(srv_name))
                     .cloned()
                     .unwrap_or(Value::Null);
-                let status = match mcp_session_status(srv_name) {
-                    Some((true, _)) => "connected".to_string(),
-                    _ => "disconnected".to_string(),
+                let session_status = mcp_session_status(srv_name);
+                let error = mcp_session_error(srv_name);
+                let status = match session_status.as_ref() {
+                    Some((true, _)) => "connected",
+                    _ if error.is_some() => "error",
+                    _ => "disconnected",
                 };
-                result.push_str(&format!("- [{}] | Status: {}\n", srv_name, status));
+                let error_text = error
+                    .as_ref()
+                    .map(|e| format!(" (Error: {e})"))
+                    .unwrap_or_default();
+                result.push_str(&format!(
+                    "- [{}] | Status: {}{}\n",
+                    srv_name, status, error_text
+                ));
                 if !srv_config.as_object().map(|o| o.contains_key("command")).unwrap_or(false) {
                     let transport = srv_config
                         .get("transport")
@@ -410,7 +450,7 @@ pub(crate) fn execute_manage_mcp(req: &TurnRequest, args: &Value) -> (String, bo
                         cmd_args.join(" ")
                     ));
                 }
-                if let Some((_, tools)) = mcp_session_status(srv_name) {
+                if let Some((_, tools)) = session_status.as_ref() {
                     if !tools.is_empty() {
                         result.push_str(&format!("  Tools: {}\n", tools.join(", ")));
                     }
@@ -895,4 +935,25 @@ fn sa_mcp_status(server: &str) -> String {
 pub(crate) fn register(m: &mut rune::Module) -> Result<(), rune::ContextError> {
     m.function_meta(sa_mcp_status__meta)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod error_tests {
+    use super::{mcp_disconnect, mcp_ensure_session, mcp_session_error};
+    use serde_json::json;
+
+    #[test]
+    fn ensure_failure_records_and_disconnect_clears_error() {
+        let name = format!("missing-mcp-{}", std::process::id());
+        let cfg = json!({"command": "definitely-no-such-mcp-binary-xyz"});
+        let ws = std::env::temp_dir().to_string_lossy().replace('\\', "/");
+        let result = mcp_ensure_session(&name, &cfg, &ws);
+        assert!(result.is_err(), "missing binary must fail");
+        assert!(
+            mcp_session_error(&name).is_some(),
+            "failed session must retain an error for manage_mcp list"
+        );
+        mcp_disconnect(&name);
+        assert!(mcp_session_error(&name).is_none());
+    }
 }

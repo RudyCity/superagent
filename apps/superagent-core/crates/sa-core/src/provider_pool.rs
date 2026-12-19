@@ -60,6 +60,13 @@ impl ProviderIo {
             ProviderIo::Tls(stream) => stream.sock.set_write_timeout(timeout),
         };
     }
+
+    pub(crate) fn try_clone_stream(&self) -> std::io::Result<TcpStream> {
+        match self {
+            ProviderIo::Plain(sock) => sock.try_clone(),
+            ProviderIo::Tls(stream) => stream.sock.try_clone(),
+        }
+    }
 }
 
 impl Read for ProviderIo {

@@ -65,6 +65,69 @@ const SENSITIVE_TYPES: &[&str] = &[
     "chat_replay_gap",
 ];
 
+const REPLAY_MAX_EVENTS: usize = 128;
+const REPLAY_MAX_SESSIONS: usize = 64;
+const REPLAY_MAX_FRAME_BYTES: usize = 16 * 1024;
+
+/// Bounded in-memory replay used only when a DB journal write fails, matching
+/// TS SessionEventReplay: newest 128 frames per session, 64 sessions, 16 KiB
+/// frame cap, and a process-wide monotonically increasing id.
+pub(crate) fn memory_replay_publish(session_id: &str, event_json: &str) -> String {
+    let mut guard = state().lock().unwrap();
+    guard.event_replay_next_id += 1;
+    let id = guard.event_replay_next_id;
+    let frame = format!("id: {id}\ndata: {event_json}\n\n");
+    if session_id.is_empty() || frame.len() > REPLAY_MAX_FRAME_BYTES {
+        return frame;
+    }
+    if let Some(pos) = guard
+        .event_replay
+        .iter()
+        .position(|(sid, _)| sid == session_id)
+    {
+        let entry = guard.event_replay.remove(pos);
+        guard.event_replay.push(entry);
+    } else {
+        guard.event_replay.push((session_id.to_string(), Vec::new()));
+    }
+    if let Some((_, events)) = guard
+        .event_replay
+        .iter_mut()
+        .find(|(sid, _)| sid == session_id)
+    {
+        events.push((id, frame.clone()));
+        if events.len() > REPLAY_MAX_EVENTS {
+            events.remove(0);
+        }
+    }
+    while guard.event_replay.len() > REPLAY_MAX_SESSIONS {
+        guard.event_replay.remove(0);
+    }
+    frame
+}
+
+pub(crate) fn memory_replay_since(session_id: &str, cursor_text: &str) -> Vec<String> {
+    if session_id.is_empty() {
+        return Vec::new();
+    }
+    let Some(cursor) = parse_replay_cursor(cursor_text) else {
+        return Vec::new();
+    };
+    let guard = state().lock().unwrap();
+    guard
+        .event_replay
+        .iter()
+        .find(|(sid, _)| sid == session_id)
+        .map(|(_, events)| {
+            events
+                .iter()
+                .filter(|(id, _)| *id > cursor)
+                .map(|(_, frame)| frame.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub(crate) fn journal_insert(conn: &Connection, session_id: &str, event_json: &str, created_ms: i64) -> Option<i64> {
     if event_json.len() > 16 * 1024 {
         return None;
@@ -109,7 +172,7 @@ pub fn broadcast_event_json(event_json: &str) {
             .and_then(|conn| journal_insert(&conn, sid, event_json, created));
         match journaled {
             Some(id) => format!("id: {id}\ndata: {event_json}\n\n"),
-            None => format!("data: {event_json}\n\n"),
+            None => memory_replay_publish(sid, event_json),
         }
     } else {
         format!("data: {event_json}\n\n")
@@ -184,21 +247,24 @@ pub fn replay_frames(session_id: &str, cursor_text: &str) -> (Vec<String>, bool)
         OpenFlags::SQLITE_OPEN_READ_ONLY,
     ) {
         Ok(conn) => conn,
-        Err(_) => return (Vec::new(), true),
+        Err(_) => return (memory_replay_since(session_id, cursor_text), false),
     };
-    let oldest: Option<i64> = conn
+    let oldest: Option<i64> = match conn
         .query_row(
             "SELECT MIN(id) FROM chat_event_journal WHERE session_id = ?1",
             rusqlite::params![session_id],
             |row| row.get(0),
         )
-        .unwrap_or(None);
+    {
+        Ok(oldest) => oldest,
+        Err(_) => return (memory_replay_since(session_id, cursor_text), false),
+    };
     let mut frames = Vec::new();
     let mut stmt = match conn.prepare(
         "SELECT id,event_json FROM chat_event_journal WHERE session_id = ?1 AND id > ?2 ORDER BY id LIMIT 256",
     ) {
         Ok(stmt) => stmt,
-        Err(_) => return (Vec::new(), oldest.is_some() && cursor > 0 && cursor < oldest.unwrap() - 1),
+        Err(_) => return (memory_replay_since(session_id, cursor_text), false),
     };
     if let Ok(mut rows) = stmt.query(rusqlite::params![session_id, cursor]) {
         while let Ok(Some(row)) = rows.next() {

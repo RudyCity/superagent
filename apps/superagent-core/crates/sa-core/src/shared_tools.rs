@@ -301,266 +301,64 @@ fn shared_visible(
     }
 }
 
-/// Hand-rolled subset of TS redactMemorySecrets (memoryLifecycle.ts):
-/// private-key blocks, Bearer/Basic pairs, cookie lines, --flag values,
-/// connection strings, well-known token shapes, JWTs, and key=value
-/// secrets. No regex dependency in the slice host by design.
+/// Port of TS \`redactMemorySecrets\` (memoryLifecycle.ts): same regex order,
+/// markers, and writer cap; callers may apply a tighter cap.
 pub(crate) fn redact_memory_secrets(input: &str) -> String {
     redact_memory_secrets_cap(input, 4000)
 }
 
 pub(crate) fn redact_memory_secrets_cap(input: &str, cap: usize) -> String {
-    // 1) PEM private-key blocks.
-    let mut text = String::with_capacity(input.len());
-    let mut rest = input;
-    loop {
-        match rest.find("-----BEGIN") {
-            Some(start) => {
-                let after = &rest[start..];
-                if let Some(key_end) = after.find("PRIVATE KEY-----") {
-                    text.push_str(&rest[..start]);
-                    text.push_str("[REDACTED_PRIVATE_KEY]");
-                    let tail = &after[key_end + "PRIVATE KEY-----".len()..];
-                    match tail.find("-----END") {
-                        Some(end_rel) => {
-                            let after_end = &tail[end_rel..];
-                            match after_end.find("PRIVATE KEY-----") {
-                                Some(k2) => {
-                                    rest = &after_end[k2 + "PRIVATE KEY-----".len()..];
-                                }
-                                None => {
-                                    rest = "";
-                                    break;
-                                }
-                            }
-                        }
-                        None => {
-                            rest = "";
-                            break;
-                        }
-                    }
-                } else {
-                    text.push_str(rest);
-                    rest = "";
-                    break;
-                }
-            }
-            None => {
-                text.push_str(rest);
-                break;
-            }
-        }
-    }
-    // 2) Cookie header lines: `cookie: ...` / `set-cookie: ...` to end of line.
-    let mut text2 = String::with_capacity(text.len());
-    for (idx, line) in text.split('\n').enumerate() {
-        if idx > 0 {
-            text2.push('\n');
-        }
-        let lower = line.to_lowercase();
-        let mut replaced: Option<String> = None;
-        for key in ["set-cookie", "cookie"] {
-            if let Some(pos) = lower.find(key) {
-                let after_key = &line[pos + key.len()..];
-                let trimmed = after_key.trim_start_matches(['"', '\'', ' ', '\t']);
-                if trimmed.starts_with('=') || trimmed.starts_with(':') {
-                    replaced = Some(format!(
-                        "{}{} [REDACTED_COOKIE]",
-                        &line[..pos],
-                        &line[pos..pos + key.len()]
-                    ));
-                    break;
-                }
-            }
-        }
-        match replaced {
-            Some(r) => text2.push_str(&r),
-            None => text2.push_str(line),
-        }
-    }
-    // 3) Token scan. Iterate char boundaries: byte-wise slicing can split
-    // multi-byte UTF-8 (e.g. an emoji whose trailing byte reads as NEL
-    // whitespace) and panic.
-    let mut out = String::with_capacity(text2.len());
-    let mut prev_core_lower = String::new();
-    let mut token_start: Option<usize> = None;
-    for (idx, ch) in text2.char_indices() {
-        if ch.is_whitespace() {
-            if let Some(start) = token_start.take() {
-                let token = &text2[start..idx];
-                out.push_str(&redact_token(token, &prev_core_lower));
-                prev_core_lower = token_core(token).to_lowercase();
-            }
-            out.push(ch);
-        } else if token_start.is_none() {
-            token_start = Some(idx);
-        }
-    }
-    if let Some(start) = token_start {
-        let token = &text2[start..];
-        out.push_str(&redact_token(token, &prev_core_lower));
+    static PATTERNS: std::sync::OnceLock<Vec<(regex::Regex, &'static str)>> =
+        std::sync::OnceLock::new();
+    let patterns = PATTERNS.get_or_init(|| {
+        let raw: [(&str, &'static str); 8] = [
+            (
+                r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z]+ )?PRIVATE KEY-----|$)",
+                "[REDACTED_PRIVATE_KEY]",
+            ),
+            (
+                r"(?i)(?-u:\b)(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=:-]+",
+                "[REDACTED_AUTH]",
+            ),
+            (
+                r#"(?i)(?-u:\b)(cookie|set-cookie)(?-u:\b)["']?\s*[:=]\s*[^\r\n]*"#,
+                "$1 [REDACTED_COOKIE]",
+            ),
+            (
+                r"(?i)(--(?:api-key|token|password|secret|cookie|authorization))\s+\S+",
+                "$1 [REDACTED]",
+            ),
+            (
+                r"(?i)(?-u:\b)(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis)://[^:\s/@]+:[^@\s/]+@[^\s]+",
+                "[REDACTED_CONNECTION_STRING]",
+            ),
+            (
+                r"(?-u:\b)(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|AKIA[A-Z0-9]{16}|xox[baprs]-[A-Za-z0-9-]{8,})(?-u:\b)",
+                "[REDACTED]",
+            ),
+            (
+                r"(?-u:\b)eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?-u:\b)",
+                "[REDACTED_JWT]",
+            ),
+            (
+                r#"(?i)(?-u:\b)(api[_-]?key|access[_-]?token|token|secret|password|passwd|authorization)(["']?\s*[:=]\s*)(?:"[^"\n]*"|'[^'\n]*'|[^\s,;&}]+)"#,
+                "$1$2[REDACTED]",
+            ),
+        ];
+        raw.iter()
+            .map(|(pattern, replacement)| {
+                (
+                    regex::Regex::new(pattern).expect("redactMemorySecrets regex"),
+                    *replacement,
+                )
+            })
+            .collect()
+    });
+    let mut out = input.to_string();
+    for (re, replacement) in patterns {
+        out = re.replace_all(&out, *replacement).into_owned();
     }
     take_utf16(&out, cap)
-}
-
-fn token_core_bounds(token: &str) -> (usize, usize) {
-    let lead = |c: char| matches!(c, '"' | '\'' | '(' | '[' | '{' | '<');
-    let trail = |c: char| matches!(c, '"' | '\'' | '.' | ',' | ';' | ')' | ']' | '}' | '>');
-    let mut start = 0usize;
-    let mut end = token.len();
-    for (idx, ch) in token.char_indices() {
-        if lead(ch) {
-            start = idx + ch.len_utf8();
-        } else {
-            break;
-        }
-    }
-    for (idx, ch) in token.char_indices().rev() {
-        if idx < start {
-            break;
-        }
-        if trail(ch) {
-            end = idx;
-        } else {
-            break;
-        }
-    }
-    (start, end)
-}
-
-fn token_core(token: &str) -> &str {
-    let (s, e) = token_core_bounds(token);
-    &token[s..e]
-}
-
-fn redact_token(token: &str, prev_core_lower: &str) -> String {
-    let (cs, ce) = token_core_bounds(token);
-    let core = &token[cs..ce];
-    let prefix = &token[..cs];
-    let suffix = &token[ce..];
-    let replaced: Option<String> = token_replacement(core, prev_core_lower);
-    match replaced {
-        Some(r) => format!("{prefix}{r}{suffix}"),
-        None => token.to_string(),
-    }
-}
-
-fn token_replacement(core: &str, prev_core_lower: &str) -> Option<String> {
-    if core.is_empty() {
-        return None;
-    }
-    // Bearer/Basic credentials passed as the following token.
-    if prev_core_lower == "bearer" || prev_core_lower == "basic" {
-        return Some("[REDACTED_AUTH]".to_string());
-    }
-    // --flag value pairs.
-    if matches!(
-        prev_core_lower,
-        "--api-key" | "--token" | "--password" | "--secret" | "--cookie" | "--authorization"
-    ) {
-        return Some("[REDACTED]".to_string());
-    }
-    // Connection strings with embedded credentials.
-    if let Some(scheme_end) = core.find("://") {
-        let scheme = core[..scheme_end].to_lowercase();
-        if matches!(
-            scheme.as_str(),
-            "postgres" | "postgresql" | "mysql" | "mongodb" | "mongodb+srv" | "redis"
-        ) {
-            let rest = &core[scheme_end + 3..];
-            if let Some(at) = rest.find('@') {
-                if rest[..at].contains(':') {
-                    return Some("[REDACTED_CONNECTION_STRING]".to_string());
-                }
-            }
-        }
-    }
-    // JWTs.
-    if core.starts_with("eyJ") {
-        let segs: Vec<&str> = core.split('.').collect();
-        let b64 = |s: &str| {
-            !s.is_empty()
-                && s.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        };
-        if segs.len() == 3 && segs.iter().all(|s| b64(s)) {
-            return Some("[REDACTED_JWT]".to_string());
-        }
-    }
-    // Well-known token shapes.
-    let alnum_us = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-    let is_token = |body: &str, min: usize| body.len() >= min && alnum_us(body);
-    let sk_body = core
-        .strip_prefix("sk-proj-")
-        .or_else(|| core.strip_prefix("sk-ant-"))
-        .or_else(|| core.strip_prefix("sk-"));
-    if let Some(body) = sk_body {
-        if is_token(body, 8) {
-            return Some("[REDACTED]".to_string());
-        }
-    }
-    if core.starts_with("github_pat_") && is_token(&core["github_pat_".len()..], 8) {
-        return Some("[REDACTED]".to_string());
-    }
-    if core.len() > 4 && core.starts_with("gh") {
-        let kind = core.as_bytes()[2] as char;
-        if matches!(kind, 'p' | 'o' | 'u' | 's' | 'r') && core.as_bytes()[3] == b'_' {
-            if is_token(&core[4..], 8) {
-                return Some("[REDACTED]".to_string());
-            }
-        }
-    }
-    if core.len() == 20
-        && core.starts_with("AKIA")
-        && core[4..]
-            .chars()
-            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
-    {
-        return Some("[REDACTED]".to_string());
-    }
-    if core.len() > 4 && core.starts_with("xox") {
-        let kind = core.as_bytes()[3] as char;
-        if matches!(kind, 'b' | 'a' | 'p' | 'r' | 's') && core.as_bytes()[4] == b'-' {
-            if is_token(&core[5..], 8) {
-                return Some("[REDACTED]".to_string());
-            }
-        }
-    }
-    // key=value / key: value secrets inside one token.
-    if let Some(sep) = core.find(['=', ':']) {
-        let raw_key = &core[..sep];
-        let key_clean = raw_key
-            .trim_start_matches('-')
-            .trim_matches(['"', '\''])
-            .to_lowercase();
-        let key_norm: String = key_clean.chars().filter(|c| *c != '_' && *c != '-').collect();
-        if matches!(
-            key_norm.as_str(),
-            "apikey"
-                | "accesstoken"
-                | "token"
-                | "secret"
-                | "password"
-                | "passwd"
-                | "authorization"
-        ) {
-            let value_part = &core[sep + 1..];
-            if !value_part.is_empty() {
-                let term = value_part
-                    .find(['"', '\'', ',', ';', '&', '}'])
-                    .map(|idx| idx)
-                    .unwrap_or(value_part.len());
-                let preserved_tail = &value_part[term..];
-                return Some(format!(
-                    "{}{}{}",
-                    &core[..sep + 1],
-                    "[REDACTED]",
-                    preserved_tail
-                ));
-            }
-        }
-    }
-    None
 }
 
 fn cap_memory_notice(text: String, limit: usize) -> String {
@@ -577,6 +375,30 @@ fn cap_memory_notice(text: String, limit: usize) -> String {
     } else {
         take_utf16(&redacted, limit)
     }
+}
+
+fn estimate_prompt_tokens(text: &str) -> usize {
+    (text.len() + 3) / 4
+}
+
+fn truncate_to_token_budget(text: &str, token_budget: usize) -> String {
+    if token_budget == 0 || text.is_empty() {
+        return String::new();
+    }
+    let max_bytes = token_budget.saturating_mul(4);
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].trim_end().to_string()
+}
+
+fn cap_memory_notice_tokens(text: String, char_limit: usize, token_budget: usize) -> String {
+    let bounded = cap_memory_notice(text, char_limit);
+    truncate_to_token_budget(&bounded, token_budget)
 }
 
 /// Shared-memory prompt injection (ContextBuilder parity): discloses the
@@ -630,8 +452,19 @@ fn shared_memory_notice_raw(workspace: &str, session_id: &str) -> String {
 }
 
 #[rune::function(keep)]
-fn sa_shared_memory_notice(workspace: &str, session_id: &str) -> String {
-    cap_memory_notice(shared_memory_notice_raw(workspace, session_id), 800)
+fn sa_turn_is_simple_conversation(msg_json: &str) -> bool {
+    let current_value: Value =
+        serde_json::from_str(msg_json).unwrap_or(Value::String(String::new()));
+    let text = content_text_of(&serde_json::json!({"content": current_value}));
+    crate::policy::is_simple_conversation(&text)
+}
+
+#[rune::function(keep)]
+fn sa_shared_memory_notice(workspace: &str, session_id: &str, simple_turn: bool) -> String {
+    if simple_turn {
+        return String::new();
+    }
+    cap_memory_notice_tokens(shared_memory_notice_raw(workspace, session_id), 800, 250)
 }
 
 pub(crate) fn import_legacy_pinned(conn: &Connection) {
@@ -828,14 +661,14 @@ fn work_ledger_block(session_id: &str) -> String {
     }
     format!(
         "# WORK LEDGER (persisted work state)\n{}",
-        take_utf16(trimmed, 4000)
+        truncate_to_token_budget(&take_utf16(trimmed, 4000), 800)
     )
 }
 
 /// Combined pinned/selfdev/ledger prompt sections with the TS shared
 /// 2500-char memory budget across pinned (900) + shared (800) + selfdev.
 #[rune::function(keep)]
-fn sa_prompt_context_sections(workspace: &str, session_id: &str) -> String {
+fn sa_prompt_context_sections(workspace: &str, session_id: &str, simple_turn: bool) -> String {
     let mut pinned = String::new();
     let mut selfdev = String::new();
     let mut ledger = String::new();
@@ -844,19 +677,21 @@ fn sa_prompt_context_sections(workspace: &str, session_id: &str) -> String {
         import_legacy_pinned(&conn);
         let pinned_raw = pinned_knowledge_notice(&conn);
         if !pinned_raw.is_empty() {
-            pinned = cap_memory_notice(format!("\n\n{}", pinned_raw), 900);
+            pinned = cap_memory_notice_tokens(format!("\n\n{}", pinned_raw), 900, 250);
         }
-        let shared_len = utf16_len(&cap_memory_notice(
-            shared_memory_notice_raw(workspace, session_id),
-            800,
-        )) as i64;
+        let shared_notice = if simple_turn {
+            String::new()
+        } else {
+            cap_memory_notice_tokens(shared_memory_notice_raw(workspace, session_id), 800, 250)
+        };
+        let shared_len = utf16_len(&shared_notice) as i64;
         let remaining = (2500i64
             - utf16_len(&pinned) as i64
             - shared_len)
             .max(0) as usize;
-        let raw_block = selfdev_injection_block(workspace);
+        let raw_block = selfdev_injection_block(workspace, session_id);
         if !raw_block.is_empty() {
-            selfdev = cap_memory_notice(raw_block, remaining);
+            selfdev = cap_memory_notice_tokens(raw_block, remaining, 250);
         }
     }
     ledger = work_ledger_block(session_id);
@@ -892,7 +727,7 @@ fn brain_session_id_valid(session_id: &str) -> bool {
 /// scratchpad read (ContextBuilder brain block, tier single). Task-continuity
 /// provenance snippets are deferred (no slice brain-task writer exists).
 #[rune::function(keep)]
-fn sa_brain_context(session_id: &str) -> String {
+fn sa_brain_context(session_id: &str, simple_turn: bool) -> String {
     let empty = || {
         serde_json::json!({"workspaceNotice": "", "resumeNotice": "", "scratchpad": ""}).to_string()
     };
@@ -943,8 +778,9 @@ fn sa_brain_context(session_id: &str) -> String {
     );
     // Resume snippets from artifact-index.json (last 5 records).
     let mut resume_notice = String::new();
-    let index_path = dir.join("artifact-index.json");
-    if let Ok(text) = std::fs::read_to_string(&index_path) {
+    if !simple_turn {
+        let index_path = dir.join("artifact-index.json");
+        if let Ok(text) = std::fs::read_to_string(&index_path) {
         if text.len() <= 256 * 1024 {
             if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
                 if parsed.get("schemaVersion").and_then(|v| v.as_i64()) == Some(1) {
@@ -975,9 +811,13 @@ fn sa_brain_context(session_id: &str) -> String {
                 }
             }
         }
+        }
     }
-    let scratchpad = std::fs::read_to_string(scratch_path.join("scratchpad.md"))
-        .unwrap_or_default();
+    let scratchpad = if simple_turn {
+        String::new()
+    } else {
+        std::fs::read_to_string(scratch_path.join("scratchpad.md")).unwrap_or_default()
+    };
     serde_json::json!({
         "workspaceNotice": workspace_notice,
         "resumeNotice": resume_notice,
@@ -2122,6 +1962,7 @@ pub(crate) fn execute_generate_lock_report(req: &TurnRequest, args: &Value) -> (
 
 
 pub(crate) fn register(m: &mut rune::Module) -> Result<(), rune::ContextError> {
+    m.function_meta(sa_turn_is_simple_conversation__meta)?;
     m.function_meta(sa_shared_memory_notice__meta)?;
     m.function_meta(sa_prompt_context_sections__meta)?;
     m.function_meta(sa_brain_context__meta)?;
@@ -2140,6 +1981,20 @@ mod tests {
         let out = redact_memory_secrets_cap(input, 4000);
         assert!(out.contains('✅'), "emoji must survive: {out}");
         assert!(!out.contains("sk-abcdefgh12345678"), "secret must be redacted: {out}");
+    }
+
+    #[test]
+    fn redaction_matches_ts_memory_secret_regexes() {
+        let input = "Bearer abc.def.ghi\ncookie: sid=abc123\npostgres://user:pass@host/db\nkey=sk-abcdefgh12345678\nJWT eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig_123\napi_key=hello\npassword=\"two words\"\nflag --api-key topsecret\n";
+        let out = redact_memory_secrets_cap(input, 4000);
+        assert!(out.contains("[REDACTED_AUTH]"), "{out}");
+        assert!(out.contains("cookie [REDACTED_COOKIE]"), "{out}");
+        assert!(out.contains("[REDACTED_CONNECTION_STRING]"), "{out}");
+        assert!(out.contains("key=[REDACTED]"), "{out}");
+        assert!(out.contains("[REDACTED_JWT]"), "{out}");
+        assert!(out.contains("api_key=[REDACTED]"), "{out}");
+        assert!(out.contains("password=[REDACTED]"), "{out}");
+        assert!(out.contains("--api-key [REDACTED]"), "{out}");
     }
 }
 
@@ -2195,7 +2050,10 @@ mod semantic_dep_tests {
 
 #[cfg(test)]
 mod utf16_cap_tests {
-    use super::{cap_memory_notice, take_utf16, utf16_len};
+    use super::{
+        cap_memory_notice, cap_memory_notice_tokens, estimate_prompt_tokens,
+        take_utf16, truncate_to_token_budget, utf16_len,
+    };
 
     #[test]
     fn shared_caps_count_utf16_units() {
@@ -2207,5 +2065,21 @@ mod utf16_cap_tests {
             cap_memory_notice("abcdefghijklmnopqrstuvwxyz1234".to_string(), 20),
             "abcdefg… [truncated]"
         );
+    }
+
+    #[test]
+    fn token_budgets_use_ts_utf8_bytes_over_four() {
+        assert_eq!(estimate_prompt_tokens("abcd"), 1);
+        assert_eq!(estimate_prompt_tokens("abcde"), 2);
+        assert_eq!(estimate_prompt_tokens("😀"), 1);
+        assert_eq!(estimate_prompt_tokens("😀😀"), 2);
+        assert_eq!(
+            truncate_to_token_budget(&"😀".repeat(300), 250),
+            "😀".repeat(250)
+        );
+        let ascii = cap_memory_notice_tokens("a".repeat(900), 900, 250);
+        assert_eq!(ascii.len(), 900);
+        let emoji = cap_memory_notice_tokens("😀".repeat(300), 900, 250);
+        assert_eq!(utf16_len(&emoji), 500);
     }
 }

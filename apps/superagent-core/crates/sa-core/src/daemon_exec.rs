@@ -260,22 +260,7 @@ fn get_run(conn: &Connection, run_id: &str) -> Result<Option<RunRecord>, String>
 // ---------------------------------------------------------------------------
 
 pub fn redact_secrets(input: &str) -> String {
-    use regex::Regex;
-    let mut s = input.to_string();
-    let patterns: Vec<(Regex, &str)> = vec![
-        (Regex::new(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z]+ )?PRIVATE KEY|$)").unwrap(), "[REDACTED_PRIVATE_KEY]"),
-        (Regex::new(r"(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=:-]+").unwrap(), "[REDACTED_AUTH]"),
-        (Regex::new(r#"(?i)\b(cookie|set-cookie)\b["']?\s*[:=]\s*[^\r\n]*"#).unwrap(), "$1 [REDACTED_COOKIE]"),
-        (Regex::new(r"(?i)(--(?:api-key|token|password|secret|cookie|authorization))\s+\S+").unwrap(), "$1 [REDACTED]"),
-        (Regex::new(r"(?i)\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis)://[^:\s/@]+:[^@\s/]+@[^\s]+").unwrap(), "[REDACTED_CONNECTION_STRING]"),
-        (Regex::new(r"\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|AKIA[A-Z0-9]{16}|xox[baprs]-[A-Za-z0-9-]{8,})\b").unwrap(), "[REDACTED]"),
-        (Regex::new(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b").unwrap(), "[REDACTED_JWT]"),
-        (Regex::new(r#"(?i)\b(api[_-]?key|access[_-]?token|token|secret|password|passwd|authorization)(["']?\s*[:=]\s*)(?:"[^"\n]*"|'[^'\n]*'|[^\s,;&}]+)"#).unwrap(), "$1$2[REDACTED]"),
-    ];
-    for (re, replacement) in &patterns {
-        s = re.replace_all(&s, *replacement).to_string();
-    }
-    s.chars().take(4000).collect()
+    crate::shared_tools::redact_memory_secrets_cap(input, 4000)
 }
 
 fn unified_status(status: &str) -> &'static str {
@@ -529,6 +514,138 @@ fn is_uuid(s: &str) -> bool {
 /// TS `resolvePinnedSkill` port (slice 159): validate the candidate
 /// record + artifact under `<ws>/.superagent/skill-candidates`, all
 /// unattended-execution gates, and active-file equality.
+fn json_skip_ws(bytes: &[u8], mut index: usize) -> usize {
+    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+        index += 1;
+    }
+    index
+}
+
+fn json_string_end(bytes: &[u8], start: usize) -> Option<usize> {
+    if bytes.get(start) != Some(&b'"') {
+        return None;
+    }
+    let mut index = start + 1;
+    let mut escaped = false;
+    while index < bytes.len() {
+        if escaped {
+            escaped = false;
+            index += 1;
+            continue;
+        }
+        match bytes[index] {
+            b'\\' => escaped = true,
+            b'"' => return Some(index + 1),
+            _ => {}
+        }
+        index += 1;
+    }
+    None
+}
+
+fn json_value_end(bytes: &[u8], start: usize) -> Option<usize> {
+    match bytes.get(start)? {
+        b'"' => json_string_end(bytes, start),
+        b'{' | b'[' => {
+            let mut depth: i32 = 0;
+            let mut index = start;
+            while index < bytes.len() {
+                if bytes[index] == b'"' {
+                    index = json_string_end(bytes, index)?;
+                    continue;
+                }
+                match bytes[index] {
+                    b'{' | b'[' => depth += 1,
+                    b'}' | b']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(index + 1);
+                        }
+                    }
+                    _ => {}
+                }
+                index += 1;
+            }
+            None
+        }
+        _ => {
+            let mut index = start;
+            while index < bytes.len()
+                && !matches!(bytes[index], b',' | b'}' | b']')
+                && !bytes[index].is_ascii_whitespace()
+            {
+                index += 1;
+            }
+            Some(index)
+        }
+    }
+}
+
+fn json_strip_ws_outside_strings(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'"' {
+            let end = json_string_end(bytes, index).unwrap_or(bytes.len());
+            out.push_str(&text[index..end]);
+            index = end;
+        } else if bytes[index].is_ascii_whitespace() {
+            index += 1;
+        } else {
+            out.push(bytes[index] as char);
+            index += 1;
+        }
+    }
+    out
+}
+
+/// TS `metadataDigest` hashes compact `JSON.stringify(record minus digest)` in
+/// the record's original property order. Reconstruct that exact compact text
+/// from the already-JSON-stringified record so TS-created candidate records
+/// validate (Rust's serde map serialization is key-sorted).
+fn compact_record_without_metadata_sha(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut index = json_skip_ws(bytes, 0);
+    if bytes.get(index) != Some(&b'{') {
+        return None;
+    }
+    index += 1;
+    let mut members: Vec<String> = Vec::new();
+    let mut seen = 0usize;
+    loop {
+        index = json_skip_ws(bytes, index);
+        if bytes.get(index) == Some(&b'}') {
+            index += 1;
+            break;
+        }
+        if seen > 0 {
+            if bytes.get(index) != Some(&b',') {
+                return None;
+            }
+            index = json_skip_ws(bytes, index + 1);
+        }
+        let key_start = index;
+        let key_end = json_string_end(bytes, index)?;
+        let key = serde_json::from_str::<String>(&raw[key_start..key_end]).ok()?;
+        index = json_skip_ws(bytes, key_end);
+        if bytes.get(index) != Some(&b':') {
+            return None;
+        }
+        index = json_skip_ws(bytes, index + 1);
+        let value_end = json_value_end(bytes, index)?;
+        if key != "metadataSha256" {
+            members.push(json_strip_ws_outside_strings(&raw[key_start..value_end]));
+        }
+        seen += 1;
+        index = value_end;
+    }
+    if json_skip_ws(bytes, index) != bytes.len() {
+        return None;
+    }
+    Some(format!("{{{}}}", members.join(",")))
+}
+
 /// Load + integrity-check a skill candidate record/artifact
 /// (TS getSkillCandidate + readRecord gates, slices 159/169).
 fn load_candidate_record(
@@ -604,7 +721,24 @@ fn resolve_pinned_skill(
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        if !is_hex64(meta_sha) || computed != meta_sha {
+        let mut digest_matches = is_hex64(meta_sha) && computed == meta_sha;
+        if !digest_matches && is_hex64(meta_sha) {
+            // TS-created records hash JSON.stringify in original key order.
+            // Reconstruct that compact form from the persisted (pretty) file.
+            let record_path = format!(
+                "{root}/.superagent/skill-candidates/{name}/{version}/record.json"
+            );
+            if let Ok(raw) = std::fs::read_to_string(&record_path) {
+                if let Some(compact) = compact_record_without_metadata_sha(&raw) {
+                    let ordered: String = Sha256::digest(compact.as_bytes())
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect();
+                    digest_matches = ordered == meta_sha;
+                }
+            }
+        }
+        if !digest_matches {
             return Err("Skill candidate metadata integrity check failed; evaluation/replay evidence may be stale.".to_string());
         }
     }
@@ -855,6 +989,33 @@ fn record_skill_metrics(
         }
         apply_skill_context(metric, task_id);
     }
+    save_skill_stats(&path, &data);
+}
+
+/// TS `recordSkillSynthesized` port: best-effort `lastSynthesized` stamp and
+/// version metric creation in workspace skill-stats.json.
+pub(crate) fn record_skill_synthesized_stats(workspace: &str, skill_name: &str, version: &str) {
+    let normalized: String = skill_name.trim().to_lowercase().chars().take(120).collect();
+    if normalized.is_empty() {
+        return;
+    }
+    let path = skill_stats_path(workspace);
+    let mut data = load_skill_stats(&path);
+    let skills = data
+        .as_object_mut()
+        .expect("stats object")
+        .entry("skills")
+        .or_insert_with(|| json!({}));
+    let entry = skills
+        .as_object_mut()
+        .expect("skills object")
+        .entry(normalized)
+        .or_insert_with(|| json!({ "executionCount": 0 }));
+    entry
+        .as_object_mut()
+        .expect("entry object")
+        .insert("lastSynthesized".into(), json!(now_ms_i64()));
+    skill_version_metric(entry, version);
     save_skill_stats(&path, &data);
 }
 
@@ -6928,4 +7089,46 @@ fn inspect_run(args: &[String], cfg: &DaemonExecConfig) -> i32 {
     println!("Recovery: {}", redact_secrets(&run.recovery_action));
     println!("Execution policy: {}", redact_secrets(&policy_text));
     0
+}
+
+#[cfg(test)]
+mod metadata_digest_tests {
+    use super::compact_record_without_metadata_sha;
+
+    #[test]
+    fn compacts_ts_key_order_without_metadata_digest() {
+        let raw = r#"{
+  "schemaVersion": 1,
+  "name": "x",
+  "history": [],
+  "evaluations": [],
+  "metadataSha256": "abc"
+}"#;
+        assert_eq!(
+            compact_record_without_metadata_sha(raw).unwrap(),
+            r#"{"schemaVersion":1,"name":"x","history":[],"evaluations":[]}"#
+        );
+        let nested = r#"{"a": {"z": 1, "a": "x y"}, "metadataSha256": "d", "b": [1, {"c": 2}]}"#;
+        assert_eq!(
+            compact_record_without_metadata_sha(nested).unwrap(),
+            r#"{"a":{"z":1,"a":"x y"},"b":[1,{"c":2}]}"#
+        );
+    }
+}
+
+#[cfg(test)]
+mod redact_secrets_tests {
+    use super::redact_secrets;
+
+    #[test]
+    fn delegates_to_full_ts_redaction_regexes() {
+        let out = redact_secrets(
+            "cookie: sid=abc123\nJWT eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig_123\napi_key=hello\npostgres://user:pass@host/db\n",
+        );
+        assert!(out.contains("cookie [REDACTED_COOKIE]"), "{out}");
+        assert!(out.contains("[REDACTED_JWT]"), "{out}");
+        assert!(out.contains("api_key=[REDACTED]"), "{out}");
+        assert!(out.contains("[REDACTED_CONNECTION_STRING]"), "{out}");
+        assert_eq!(redact_secrets(&"x".repeat(5000)).chars().count(), 4000);
+    }
 }

@@ -3,7 +3,10 @@
 // stays in the host.
 use serde_json::Value;
 
-use crate::host::{http_get_full, http_get_text, load_model_config_json};
+use crate::host::{
+    http_get_full, http_get_full_with_timeout, http_get_text, load_model_config_json,
+    request_question, TurnRequest,
+};
 
 fn html_to_markdown(html: &str) -> String {
     let mut md = html.to_string();
@@ -240,6 +243,94 @@ fn ddg_iter_anchors(html: &str) -> Vec<(String, String)> {
     out
 }
 
+fn ddg_ts_results(html: &str) -> Vec<String> {
+    let block_re = regex::Regex::new(
+        r#"(?is)<div class="result[^"]*">([\s\S]*?)</div>\s*</div>"#,
+    )
+    .unwrap();
+    let snippet_a = regex::Regex::new(
+        r#"(?is)<a class="result__snippet"[^>]*>([\s\S]*?)</a>"#,
+    )
+    .unwrap();
+    let url_a = regex::Regex::new(r#"(?is)<a class="result__url"[^>]*>([\s\S]*?)</a>"#)
+        .unwrap();
+    let snippet_b = regex::Regex::new(
+        r#"(?is)<div class="result__snippet"[^>]*>([\s\S]*?)</div>"#,
+    )
+    .unwrap();
+    let url_href = regex::Regex::new(r#"(?i)<a class="result__url"[^>]*href="([^"]*)""#)
+        .unwrap();
+    let snippet_href = regex::Regex::new(
+        r#"(?i)<a class="result__snippet"[^>]*href="([^"]*)""#,
+    )
+    .unwrap();
+    let mut results: Vec<String> = Vec::new();
+    let mut count = 0usize;
+    for block_match in block_re.captures_iter(html) {
+        if count >= 5 {
+            break;
+        }
+        let block = &block_match[1];
+        let title = snippet_a
+            .captures(block)
+            .or_else(|| url_a.captures(block))
+            .and_then(|cap| cap.get(1).map(|m| m.as_str().to_string()))
+            .map(|raw| strip_tags_simple(&raw).trim().to_string())
+            .unwrap_or_default();
+        let snippet = snippet_a
+            .captures(block)
+            .or_else(|| snippet_b.captures(block))
+            .and_then(|cap| cap.get(1).map(|m| m.as_str().to_string()))
+            .map(|raw| strip_tags_simple(&raw).trim().to_string())
+            .unwrap_or_default();
+        let raw_url = url_href
+            .captures(block)
+            .or_else(|| snippet_href.captures(block))
+            .and_then(|cap| cap.get(1).map(|m| m.as_str().to_string()))
+            .unwrap_or_default();
+        let url = if let Some(rest) = raw_url.strip_prefix("//") {
+            format!("https:{rest}")
+        } else {
+            raw_url
+        };
+        let url = ddg_decode_uddg(&url);
+        if !title.is_empty() || !snippet.is_empty() {
+            results.push(format!("Title: {title}\nURL: {url}\nSnippet: {snippet}"));
+            count += 1;
+        }
+    }
+    if results.is_empty() {
+        let link_re = regex::Regex::new(
+            r#"(?i)<a href="([^"]+)"[^>]*class="result__url"[^>]*>([^<]+)</a>"#,
+        )
+        .unwrap();
+        for cap in link_re.captures_iter(html) {
+            if count >= 5 {
+                break;
+            }
+            let url = ddg_decode_uddg(&cap[1]);
+            results.push(format!("URL: {url}"));
+            count += 1;
+        }
+    }
+    if results.is_empty() {
+        let fallback_re = regex::Regex::new(
+            r#"(?is)<a[^>]*href="([^"]*)"[^>]*class="[^"]*result__url[^"]*"[^>]*>([\s\S]*?)</a>"#,
+        )
+        .unwrap();
+        for cap in fallback_re.captures_iter(html) {
+            if count >= 5 {
+                break;
+            }
+            let url = ddg_decode_uddg(&cap[1]);
+            let title = strip_tags_simple(&cap[2]).trim().to_string();
+            results.push(format!("Title: {title}\nURL: {url}"));
+            count += 1;
+        }
+    }
+    results
+}
+
 struct JournalResult {
     source: String,
     title: String,
@@ -296,7 +387,12 @@ fn journal_get_json(
     url: &str,
     extra_headers: &[(&str, &str)],
 ) -> Result<(u32, String, Vec<(String, String)>), String> {
-    match http_get_full(url, extra_headers, JOURNAL_UA) {
+    match http_get_full_with_timeout(
+        url,
+        extra_headers,
+        JOURNAL_UA,
+        Some(std::time::Duration::from_secs(8)),
+    ) {
         Ok((status, body, _, headers)) => Ok((status, body, headers)),
         Err(e) => Err(e),
     }
@@ -309,7 +405,54 @@ fn journal_header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a
         .map(|(_, v)| v.as_str())
 }
 
-pub(crate) fn execute_search_journal(args: &Value) -> (String, bool) {
+fn prompt_for_journal_key(
+    req: &TurnRequest,
+    key: &mut String,
+    prompt: &str,
+    skip_option: &str,
+    second_prompt: &str,
+    config_field: &str,
+) {
+    let options = vec![
+        skip_option.to_string(),
+        "Yes, enter key now".to_string(),
+    ];
+    let Some(answer) = request_question(
+        &req.session_id,
+        &req.workspace,
+        prompt,
+        &options,
+        false,
+        None,
+    ) else {
+        return;
+    };
+    if answer != "Yes, enter key now" {
+        return;
+    }
+    let Some(key_answer) = request_question(
+        &req.session_id,
+        &req.workspace,
+        second_prompt,
+        &[],
+        false,
+        Some("text"),
+    ) else {
+        return;
+    };
+    let trimmed = key_answer.trim().to_string();
+    *key = trimmed.clone();
+    let mut cfg = load_model_config_json();
+    if !cfg.is_object() {
+        cfg = serde_json::json!({});
+    }
+    if let Some(obj) = cfg.as_object_mut() {
+        obj.insert(config_field.to_string(), Value::String(trimmed));
+        let _ = crate::mcp_tools::save_model_config_json(&cfg);
+    }
+}
+
+pub(crate) fn execute_search_journal(req: &TurnRequest, args: &Value) -> (String, bool) {
     let query = match args.get("query") {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Null) | None => "undefined".to_string(),
@@ -325,16 +468,36 @@ pub(crate) fn execute_search_journal(args: &Value) -> (String, bool) {
         _ => 5,
     };
     let cfg = load_model_config_json();
-    let semantic_key = cfg
+    let mut semantic_key = cfg
         .get("semanticScholarKey")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let core_key = cfg
+    let mut core_key = cfg
         .get("coreKey")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    if provider == "semanticscholar" && semantic_key.is_empty() {
+        prompt_for_journal_key(
+            req,
+            &mut semantic_key,
+            "Semantic Scholar API Key is not configured. Would you like to provide one?",
+            "No, run without key (rate-limited)",
+            "Enter your Semantic Scholar API Key:",
+            "semanticScholarKey",
+        );
+    }
+    if provider == "core" && core_key.is_empty() {
+        prompt_for_journal_key(
+            req,
+            &mut core_key,
+            "CORE API Key is not configured. CORE requires an API key to search. Enter one?",
+            "No, skip CORE",
+            "Enter your CORE API Key:",
+            "coreKey",
+        );
+    }
     let query_enc = url_encode_component(&query);
 
     let fetch_openalex = |query_enc: &str, limit: i64| -> Result<Vec<JournalResult>, String> {
@@ -759,89 +922,7 @@ pub(crate) fn execute_web_search(args: &Value) -> (String, bool) {
     if !(200..300).contains(&status) {
         return (format!("Search failed with status {status}"), false);
     }
-    let mut results: Vec<String> = Vec::new();
-    let mut count = 0usize;
-    for block in ddg_result_blocks(&html) {
-        if count >= 5 {
-            break;
-        }
-        let title_inner = ddg_anchor_class_first(&block, "result__snippet")
-            .map(|(_, inner)| inner)
-            .or_else(|| ddg_anchor_class_first(&block, "result__url").map(|(_, inner)| inner));
-        let snippet_inner = ddg_anchor_class_first(&block, "result__snippet")
-            .map(|(_, inner)| inner)
-            .or_else(|| ddg_div_class_first(&block, "result__snippet"));
-        let url_raw = ddg_anchor_class_first(&block, "result__url")
-            .and_then(|(h, _)| h)
-            .or_else(|| ddg_anchor_class_first(&block, "result__snippet").and_then(|(h, _)| h))
-            .unwrap_or_default();
-        let url = if let Some(rest) = url_raw.strip_prefix("//") {
-            format!("https://{rest}")
-        } else {
-            url_raw
-        };
-        let url = ddg_decode_uddg(&url);
-        let title = title_inner
-            .as_deref()
-            .map(|s| strip_tags_simple(s).trim().to_string())
-            .unwrap_or_default();
-        let snippet = snippet_inner
-            .as_deref()
-            .map(|s| strip_tags_simple(s).trim().to_string())
-            .unwrap_or_default();
-        if !title.is_empty() || !snippet.is_empty() {
-            results.push(format!("Title: {title}\nURL: {url}\nSnippet: {snippet}"));
-            count += 1;
-        }
-    }
-    if results.is_empty() {
-        for (tag, _inner) in ddg_iter_anchors(&html) {
-            if count >= 5 {
-                break;
-            }
-            let lower_tag = tag.to_ascii_lowercase();
-            if !lower_tag.starts_with("<a href=\"") {
-                continue;
-            }
-            let Some(class_pos) = lower_tag.find("class=\"") else {
-                continue;
-            };
-            if !lower_tag[class_pos..].contains("result__url") {
-                continue;
-            }
-            let Some(href) = ddg_href_in_tag(&tag) else {
-                continue;
-            };
-            let url = ddg_decode_uddg(&href);
-            results.push(format!("URL: {url}"));
-            count += 1;
-        }
-    }
-    if results.is_empty() {
-        for (tag, inner) in ddg_iter_anchors(&html) {
-            if count >= 5 {
-                break;
-            }
-            let Some(href) = ddg_href_in_tag(&tag) else {
-                continue;
-            };
-            let lower_tag = tag.to_ascii_lowercase();
-            let Some(class_pos) = lower_tag.find("class=\"") else {
-                continue;
-            };
-            let class_rest = &lower_tag[class_pos + 7..];
-            let Some(class_end) = class_rest.find('"') else {
-                continue;
-            };
-            if !class_rest[..class_end].contains("result__url") {
-                continue;
-            }
-            let title = strip_tags_simple(&inner).trim().to_string();
-            let url = ddg_decode_uddg(&href);
-            results.push(format!("Title: {title}\nURL: {url}"));
-            count += 1;
-        }
-    }
+    let results = ddg_ts_results(&html);
     if results.is_empty() {
         ("No results found.".to_string(), false)
     } else {
@@ -851,7 +932,16 @@ pub(crate) fn execute_web_search(args: &Value) -> (String, bool) {
 
 #[cfg(test)]
 mod html_markdown_tests {
-    use super::html_to_markdown;
+    use super::{ddg_ts_results, html_to_markdown};
+
+    #[test]
+    fn ddg_parser_keeps_ts_url_fallback_and_decodes_uddg() {
+        let html = r#"<a href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa%26b&x=1" class="result__url">Example</a>"#;
+        assert_eq!(
+            ddg_ts_results(html),
+            vec!["URL: https://example.com/a&b".to_string()]
+        );
+    }
 
     #[test]
     fn converts_headings_links_lists_paragraphs_and_entities() {

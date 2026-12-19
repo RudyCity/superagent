@@ -104,6 +104,52 @@ pub(crate) fn sa_ssh_configure(target: &str) -> String {
     }
 }
 
+fn mixed_ssh_paths_match(ssh_path: &str, plain_path: &str) -> bool {
+    let s = ssh_path.trim_end_matches('/');
+    let s = if s.is_empty() { "/" } else { s };
+    let p = plain_path.replace('\\', "/");
+    let p = p.trim_end_matches('/');
+    let p = if p.is_empty() { "/" } else { p };
+    s == p || s.starts_with(&format!("{p}/"))
+}
+
+#[rune::function(keep)]
+pub(crate) fn sa_mixed_ssh_subpath(ssh_path: &str, plain_path: &str) -> bool {
+    crate::ssh_proxy::current_any().is_some() && mixed_ssh_paths_match(ssh_path, plain_path)
+}
+
+#[rune::function(keep)]
+pub(crate) fn sa_chain_node_matches(chain_ref: &str, phys_path: &str) -> bool {
+    let chain_id = chain_ref.strip_prefix("chain:").unwrap_or(chain_ref);
+    let cfg = crate::misc_tools::load_model_config_json();
+    let Some(chains) = cfg.get("workspaceChains").and_then(|v| v.as_array()) else {
+        return false;
+    };
+    let Some(chain) = chains
+        .iter()
+        .find(|c| c.get("id").and_then(|v| v.as_str()) == Some(chain_id))
+    else {
+        return false;
+    };
+    let Some(nodes) = chain.get("nodes").and_then(|v| v.as_array()) else {
+        return false;
+    };
+    let phys = sa_resolve_path(phys_path)
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_lowercase();
+    nodes.iter().any(|node| {
+        let Some(path) = node.get("path").and_then(|v| v.as_str()) else {
+            return false;
+        };
+        let resolved = sa_resolve_path(path)
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_lowercase();
+        phys == resolved || phys.starts_with(&format!("{resolved}/"))
+    })
+}
+
 /// TS addProvider + switchActiveProvider port (slice 171): upsert a
 /// provider profile into model-config.json (atomic, .bak snapshot)
 /// and activate it on all preset tiers. Returns "ok" or an error.
@@ -299,6 +345,14 @@ pub(crate) fn sa_file_exists(path: &str) -> bool {
 #[rune::function(keep)]
 pub(crate) fn sa_utf8_byte_len(text: &str) -> i64 {
     text.len() as i64
+}
+
+/// Visual content contract v1: validated chart/card/diagram/svg blocks for a
+/// markdown string, serialized as a JSON array (empty when none are valid).
+#[rune::function(keep)]
+pub(crate) fn sa_visual_blocks(text: &str) -> String {
+    serde_json::to_string(&crate::visual_blocks::extract_visual_blocks(text))
+        .unwrap_or_else(|_| "[]".to_string())
 }
 
 #[rune::function(keep)]
@@ -1084,6 +1138,66 @@ pub(crate) fn grant_session(session_id: &str) {
     if !guard.session_grants.iter().any(|s| s == session_id) {
         guard.session_grants.push(session_id.to_string());
     }
+}
+
+fn session_flag_granted(flags: &[String], session_id: &str) -> bool {
+    flags.iter().any(|s| s == session_id)
+}
+
+fn grant_session_flag(flags: &mut Vec<String>, session_id: &str) {
+    if !flags.iter().any(|s| s == session_id) {
+        flags.push(session_id.to_string());
+    }
+}
+
+pub(crate) fn session_env_granted(session_id: &str) -> bool {
+    session_flag_granted(&state().lock().unwrap().session_env_grants, session_id)
+}
+
+pub(crate) fn grant_session_env(session_id: &str) {
+    grant_session_flag(&mut state().lock().unwrap().session_env_grants, session_id);
+}
+
+pub(crate) fn session_file_write_granted(session_id: &str) -> bool {
+    session_flag_granted(
+        &state().lock().unwrap().session_file_write_grants,
+        session_id,
+    )
+}
+
+pub(crate) fn grant_session_file_write(session_id: &str) {
+    grant_session_flag(
+        &mut state().lock().unwrap().session_file_write_grants,
+        session_id,
+    );
+}
+
+pub(crate) fn session_out_of_bounds_granted(session_id: &str) -> bool {
+    session_flag_granted(
+        &state().lock().unwrap().session_out_of_bounds_grants,
+        session_id,
+    )
+}
+
+pub(crate) fn grant_session_out_of_bounds(session_id: &str) {
+    grant_session_flag(
+        &mut state().lock().unwrap().session_out_of_bounds_grants,
+        session_id,
+    );
+}
+
+pub(crate) fn session_dangerous_granted(session_id: &str) -> bool {
+    session_flag_granted(
+        &state().lock().unwrap().session_dangerous_grants,
+        session_id,
+    )
+}
+
+pub(crate) fn grant_session_dangerous(session_id: &str) {
+    grant_session_flag(
+        &mut state().lock().unwrap().session_dangerous_grants,
+        session_id,
+    );
 }
 
 /// Broadcast permission_required and wait for the owning session's decision.
@@ -1921,6 +2035,8 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_upsert_provider__meta)?;
     m.function_meta(sa_ssh_canonical_workspace__meta)?;
     m.function_meta(sa_ssh_configure__meta)?;
+    m.function_meta(sa_mixed_ssh_subpath__meta)?;
+    m.function_meta(sa_chain_node_matches__meta)?;
     m.function_meta(sa_read_line__meta)?;
     m.function_meta(sa_read_line_secret__meta)?;
     m.function_meta(sa_db_path__meta)?;
@@ -1984,6 +2100,7 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(jf__meta)?;
     m.function_meta(jparse_any__meta)?;
     m.function_meta(jparse_obj__meta)?;
+    m.function_meta(sa_visual_blocks__meta)?;
     m.function_meta(s_len__meta)?;
     m.function_meta(s_slice__meta)?;
     m.function_meta(s_byte__meta)?;
@@ -2072,5 +2189,20 @@ mod utf16_string_helpers_tests {
         assert_eq!(s_slice("😀ab", 2, 2), "ab");
         assert_eq!(s_slice("a😀b", 1, 2), "😀");
         assert_eq!(s_slice("a😀b", 2, 3), "b");
+    }
+}
+
+#[cfg(test)]
+mod mixed_ssh_path_tests {
+    use super::mixed_ssh_paths_match;
+
+    #[test]
+    fn mixed_ssh_comparison_normalizes_plain_separators_like_ts() {
+        assert!(mixed_ssh_paths_match("/work/a", "/work/a"));
+        assert!(mixed_ssh_paths_match("/work/a/b/", "/work/a"));
+        assert!(mixed_ssh_paths_match("/work/a/b", "/work/a/"));
+        assert!(!mixed_ssh_paths_match("/work/ab", "/work/a"));
+        assert!(mixed_ssh_paths_match("/work/a", "/work"));
+        assert!(!mixed_ssh_paths_match("/work", "/work/a"));
     }
 }

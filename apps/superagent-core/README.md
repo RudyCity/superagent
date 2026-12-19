@@ -24,7 +24,7 @@
 |:---|:---|
 | `GET /api/ping` | `{status:"ok", version, timestamp}` (matches TS Core) |
 | `GET /api/history/sessions` | `{success, sessions, totalCount, hasMore}` with workspace subpath filtering, `mode=single`, `crossSession`, `limit`/`offset`, `firstChat`/`lastChat` fallbacks — ported from `listHistorySessionsPaginated`/`listSessionsFromDb` |
-| `GET /api/history` | `{success, messages, totalCount, hasMore}` — stored-content decoding (`parseStoredHistoryContent` semantics), toolCalls/toolResults JSON decoding, workspace guard 403. No active-session fallback yet (U9) |
+| `GET /api/history` | `{success, messages, totalCount, hasMore}` — stored-content decoding (`parseStoredHistoryContent` semantics), toolCalls/toolResults JSON decoding, workspace guard 403, active-session fallback by workspace/client mode when sessionId is absent, and validated visual `blocks` attached from chart/card/diagram/svg fences (U8/U9) |
 | `GET /api/history/search` | `{success, results}` — FTS5 prefix search with LIKE fallback, then workspace filtering — ported from `searchMessagesInDb` + route filter |
 | `GET /api/config` | `{settings, superagentVersion, providers, presets, activePresetId, activeProviderProfileId, trustedDirectories}` — `getSettings` defaults/derivations ported; providers masked after `enc:v1:` AES-256-GCM decryption (`sa_decrypt_secret` native) |
 | `POST /api/init` | Session binding per `decideSessionBinding` (409 `SESSION_BOUND_ELSEWHERE`), capabilities descriptor deep-equal to TS |
@@ -37,8 +37,9 @@ Auth: `Authorization: Bearer <token>` or `x-auth-token`, token read from
 Ping is unauthenticated in this slice (unknown U2 in the handoff artifact).
 
 Known slice limits: loopback HTTP/1.1 only, `content-length` request bodies
-only (chunked → 411), local workspace paths only (ssh/chain identifiers are
-not resolved — U5), unknown routes return `{error:"not found"}` (U1).
+only (chunked → 411), workspace matching covers local paths and same-prefix
+`ssh://` identifiers (active-chain nodes and mixed ssh/local matching remain
+U5), unknown routes return `{error:"not found"}`.
 
 ## Run / test
 

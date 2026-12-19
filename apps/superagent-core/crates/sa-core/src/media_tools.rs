@@ -23,6 +23,8 @@ struct MediaFail {
 
 type MediaResult<T> = Result<T, MediaFail>;
 
+const JPEG_ALPHA_FLATTEN_WHITE: &str = "format=rgba,split[fg][bg];[bg]drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill[bgw];[bgw][fg]overlay=format=auto,format=yuvj420p";
+
 fn media_fail(code: &str, message: String) -> MediaFail {
     MediaFail {
         code: code.to_string(),
@@ -1216,7 +1218,11 @@ fn media_transform_inner(
     let quality = media_number_option(args.get("quality"), 85.0, 1.0, 100.0, "quality")?.floor() as i64;
     let encode_args = media_ffmpeg_encoder_args(&target, quality)?;
     if target == ".jpg" || target == ".jpeg" {
-        vf_parts.push("format=yuvj420p".to_string());
+        if probe.has_alpha {
+            vf_parts.push(JPEG_ALPHA_FLATTEN_WHITE.to_string());
+        } else {
+            vf_parts.push("format=yuvj420p".to_string());
+        }
     }
     let stage = media_stage_path(&output);
     let mut cmd_args: Vec<String> = vec![
@@ -1361,7 +1367,7 @@ fn media_compress_raster(
         .len() as i64;
     let mut warnings: Vec<String> = Vec::new();
     if format == "jpeg" && probe.has_alpha {
-        warnings.push("JPEG flattens transparency (ffmpeg yuvj420p).".to_string());
+        warnings.push("JPEG flattens transparency onto white.".to_string());
     }
     if format == "png" && args.get("quality").is_some() {
         warnings.push("PNG is lossless; quality is ignored.".to_string());
@@ -1390,7 +1396,11 @@ fn media_compress_raster(
             vf.push(format!("select='eq(n\\,{})'", frame));
         }
         if format == "jpeg" {
-            vf.push("format=yuvj420p".to_string());
+            if probe.has_alpha {
+                vf.push(JPEG_ALPHA_FLATTEN_WHITE.to_string());
+            } else {
+                vf.push("format=yuvj420p".to_string());
+            }
         }
         if !vf.is_empty() {
             cmd_args.push("-vf".to_string());
@@ -2857,4 +2867,3 @@ pub(crate) fn execute_media_batch(
         false,
     )
 }
-

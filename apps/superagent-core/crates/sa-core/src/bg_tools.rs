@@ -46,6 +46,10 @@ pub(crate) fn session_working_dir_public(session_id: &str) -> String {
     .unwrap_or_default()
 }
 
+fn background_started_message(id: &str) -> String {
+    format!("Started background process. Process ID: {id}")
+}
+
 pub(crate) fn execute_run_background(
     req: &TurnRequest,
     tc: &ToolCallAccum,
@@ -141,10 +145,7 @@ pub(crate) fn execute_run_background(
                 exit_code: None,
                 has_exited: false,
             });
-            (
-                format!("Background process started: {id} (pid {pid})\nLog: {log_display}"),
-                false,
-            )
+            (background_started_message(&id), false)
         }
         Err(e) => (format!("Failed to start background process: {e}"), true),
     }
@@ -1018,6 +1019,19 @@ mod kill_process_pid_tests {
         assert_eq!(
             out,
             "Error: Invalid process ID \"undefined\". Please provide a valid positive integer PID."
+        );
+    }
+}
+
+#[cfg(test)]
+mod spawn_text_tests {
+    use super::background_started_message;
+
+    #[test]
+    fn background_started_message_matches_ts_text() {
+        assert_eq!(
+            background_started_message("abc123"),
+            "Started background process. Process ID: abc123"
         );
     }
 }

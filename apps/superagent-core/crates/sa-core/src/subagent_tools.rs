@@ -393,7 +393,10 @@ pub(crate) fn execute_invoke_subagent(
                 report_to_team,
             );
         });
-        return (format!("Subagent \"{type_name}\" spawned as {sub_id}."), false);
+        return (
+            background_spawn_message(&type_name, &role, &sub_id),
+            false,
+        );
     }
     let timeout_ms: Option<u64> = args
         .get("timeoutMs")
@@ -455,6 +458,12 @@ pub(crate) fn execute_invoke_subagent(
             ("Subagent thread disconnected".to_string(), true)
         }
     }
+}
+
+fn background_spawn_message(type_name: &str, role: &str, sub_id: &str) -> String {
+    format!(
+        "Invoked subagent \"{type_name}\" (Role: {role}) in background. Conversation ID: {sub_id}"
+    )
 }
 
 pub(crate) fn execute_manage_subagents(req: &TurnRequest, args: &Value) -> (String, bool) {
@@ -667,4 +676,17 @@ pub(crate) fn execute_send_message(req: &TurnRequest, args: &Value) -> (String, 
         return (format!("Message queued for {name}."), false);
     }
     (format!("Error: subagent '{target}' not found"), true)
+}
+
+#[cfg(test)]
+mod spawn_message_tests {
+    use super::background_spawn_message;
+
+    #[test]
+    fn background_spawn_message_matches_ts_text() {
+        assert_eq!(
+            background_spawn_message("researcher", "researcher", "sub_abc123"),
+            "Invoked subagent \"researcher\" (Role: researcher) in background. Conversation ID: sub_abc123"
+        );
+    }
 }

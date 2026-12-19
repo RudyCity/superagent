@@ -83,12 +83,29 @@ fn tray_active_release_binary(config_dir: &str) -> Result<Option<String>, String
 }
 
 fn tray_project_root() -> String {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    manifest_dir
-        .parent()
-        .and_then(|p| p.parent())
-        .map(|p| p.to_string_lossy().replace('\\', "/"))
-        .unwrap_or_default()
+    if let Ok(explicit) = std::env::var("SUPERAGENT_PACKAGE_ROOT") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() && Path::new(trimmed).is_absolute() {
+            return trimmed.replace('\\', "/");
+        }
+    }
+    let manifest_root = crate::rune_natives::sa_package_root();
+    let looks_like_root = |candidate: &Path| -> bool {
+        candidate.join("apps/superagent-tray").exists()
+            || (candidate.join("package.json").exists()
+                && candidate.join("apps").exists())
+    };
+    if looks_like_root(Path::new(&manifest_root)) {
+        return manifest_root;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        for ancestor in exe.ancestors().skip(1) {
+            if looks_like_root(ancestor) {
+                return ancestor.to_string_lossy().replace('\\', "/");
+            }
+        }
+    }
+    manifest_root
 }
 
 fn tray_executable_candidates(config_dir: &str) -> Vec<String> {
@@ -324,7 +341,71 @@ fn tray_platform_name() -> &'static str {
     }
 }
 
-fn tray_runtime_status(config_dir: &str) -> Value {
+#[derive(serde::Serialize)]
+struct TrayOwnerStatus {
+    pid: i64,
+    alive: bool,
+    #[serde(rename = "executablePath")]
+    executable_path: String,
+}
+
+#[derive(serde::Serialize)]
+struct TrayAutostartStatus {
+    allowed: bool,
+    #[serde(rename = "blockedBy")]
+    blocked_by: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+struct TrayRuntimeStatus {
+    platform: &'static str,
+    supported: bool,
+    executable: Option<String>,
+    #[serde(rename = "installedReleases")]
+    installed_releases: usize,
+    #[serde(rename = "activeDigest")]
+    active_digest: Option<String>,
+    owner: Option<TrayOwnerStatus>,
+    autostart: TrayAutostartStatus,
+}
+
+#[derive(serde::Serialize)]
+struct TrayStatusResponse {
+    action: &'static str,
+    #[serde(flatten)]
+    status: TrayRuntimeStatus,
+}
+
+#[derive(serde::Serialize)]
+struct TrayStartSuccess {
+    action: &'static str,
+    launched: bool,
+    manual: bool,
+    executable: String,
+    pid: u32,
+    detail: String,
+}
+
+#[derive(serde::Serialize)]
+struct TrayStartFailure {
+    action: &'static str,
+    launched: bool,
+    manual: bool,
+    reason: &'static str,
+    detail: String,
+}
+
+#[derive(serde::Serialize)]
+struct TrayErrorResponse {
+    error: &'static str,
+    action: String,
+}
+
+fn tray_pretty<T: serde::Serialize>(value: &T) -> String {
+    serde_json::to_string_pretty(value).unwrap_or_else(|_| "{}".to_string())
+}
+
+fn tray_runtime_status(config_dir: &str) -> TrayStatusResponse {
     let owner_obj = tray_read_json_object(&Path::new(config_dir).join("tray-lifecycle-owner.json"));
     let release_state = tray_read_json_object(&Path::new(config_dir).join("tray-release-state.json"));
     let installed_releases: usize = std::fs::read_dir(Path::new(config_dir).join("bin/tray-releases"))
@@ -341,26 +422,35 @@ fn tray_runtime_status(config_dir: &str) -> Value {
         .unwrap_or(0);
     let blocked_by = tray_autostart_blocked_by(config_dir);
     let owner = owner_obj.and_then(|o| {
-        o.get("pid").and_then(|v| v.as_i64()).map(|pid| {
-            serde_json::json!({
-                "pid": pid,
-                "alive": tray_is_process_alive(pid),
-                "executablePath": o.get("executablePath").and_then(|v| v.as_str()).unwrap_or(""),
-            })
+        o.get("pid").and_then(|v| v.as_i64()).map(|pid| TrayOwnerStatus {
+            pid,
+            alive: tray_is_process_alive(pid),
+            executable_path: o
+                .get("executablePath")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
         })
     });
-    serde_json::json!({
-        "platform": tray_platform_name(),
-        "supported": cfg!(windows),
-        "executable": tray_resolve_executable(config_dir),
-        "installedReleases": installed_releases,
-        "activeDigest": release_state.as_ref().and_then(|s| s.get("activeDigest")).and_then(|v| v.as_str()).map(|s| s.to_string()),
-        "owner": owner,
-        "autostart": {
-            "allowed": blocked_by.is_none(),
-            "blockedBy": blocked_by,
+    TrayStatusResponse {
+        action: "status",
+        status: TrayRuntimeStatus {
+            platform: tray_platform_name(),
+            supported: cfg!(windows),
+            executable: tray_resolve_executable(config_dir),
+            installed_releases,
+            active_digest: release_state
+                .as_ref()
+                .and_then(|s| s.get("activeDigest"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+            owner,
+            autostart: TrayAutostartStatus {
+                allowed: blocked_by.is_none(),
+                blocked_by,
+            },
         },
-    })
+    }
 }
 
 pub(crate) fn execute_control_superagent_tray(args: &Value) -> (String, bool) {
@@ -372,22 +462,22 @@ pub(crate) fn execute_control_superagent_tray(args: &Value) -> (String, bool) {
     let action = action_owned.to_lowercase();
     let config_dir = current_config().config_dir.trim_end_matches('/').to_string();
     if action == "start" || action == "launch" || action == "open" {
-        let result: Value = if !cfg!(windows) {
-            serde_json::json!({
-                "action": "start",
-                "launched": false,
-                "manual": true,
-                "reason": "unsupported_platform",
-                "detail": "SuperAgent Tray is a Windows companion app.",
+        let result = if !cfg!(windows) {
+            tray_pretty(&TrayStartFailure {
+                action: "start",
+                launched: false,
+                manual: true,
+                reason: "unsupported_platform",
+                detail: "SuperAgent Tray is a Windows companion app.".to_string(),
             })
         } else {
             match tray_resolve_executable(&config_dir) {
-                None => serde_json::json!({
-                    "action": "start",
-                    "launched": false,
-                    "manual": true,
-                    "reason": "executable_missing",
-                    "detail": "No tray executable is installed; run bun scripts/install-superagent-tray.ts.",
+                None => tray_pretty(&TrayStartFailure {
+                    action: "start",
+                    launched: false,
+                    manual: true,
+                    reason: "executable_missing",
+                    detail: "No tray executable is installed; run bun scripts/install-superagent-tray.ts.".to_string(),
                 }),
                 Some(executable) => {
                     let exe_dir = Path::new(&executable)
@@ -405,53 +495,36 @@ pub(crate) fn execute_control_superagent_tray(args: &Value) -> (String, bool) {
                         Ok(child) => {
                             let pid = child.id();
                             drop(child);
-                            serde_json::json!({
-                                "action": "start",
-                                "launched": true,
-                                "manual": true,
-                                "executable": executable,
-                                "pid": pid,
-                                "detail": "Tray launch requested by an explicit operator or agent action.",
+                            tray_pretty(&TrayStartSuccess {
+                                action: "start",
+                                launched: true,
+                                manual: true,
+                                executable,
+                                pid,
+                                detail: "Tray launch requested by an explicit operator or agent action.".to_string(),
                             })
                         }
-                        Err(e) => serde_json::json!({
-                            "action": "start",
-                            "launched": false,
-                            "manual": true,
-                            "reason": "spawn_failed",
-                            "detail": format!("Tray launch failed: {e}"),
+                        Err(e) => tray_pretty(&TrayStartFailure {
+                            action: "start",
+                            launched: false,
+                            manual: true,
+                            reason: "spawn_failed",
+                            detail: format!("Tray launch failed: {e}"),
                         }),
                     }
                 }
             }
         };
-        return (
-            serde_json::to_string_pretty(&result).unwrap_or_else(|_| result.to_string()),
-            false,
-        );
+        return (result, false);
     }
     if action == "status" {
-        let mut report = serde_json::json!({"action": "status"});
-        if let Value::Object(map) = tray_runtime_status(&config_dir) {
-            if let Value::Object(out) = &mut report {
-                for (k, v) in map {
-                    out.insert(k, v);
-                }
-            }
-        }
-        return (
-            serde_json::to_string_pretty(&report).unwrap_or_else(|_| report.to_string()),
-            false,
-        );
+        return (tray_pretty(&tray_runtime_status(&config_dir)), false);
     }
-    let report = serde_json::json!({
-        "error": "Unsupported action. Use 'status' or 'start'.",
-        "action": action,
-    });
-    (
-        serde_json::to_string_pretty(&report).unwrap_or_else(|_| report.to_string()),
-        false,
-    )
+    let report = TrayErrorResponse {
+        error: "Unsupported action. Use 'status' or 'start'.",
+        action,
+    };
+    (tray_pretty(&report), false)
 }
 
 pub(crate) fn core_validate_operation_id(id: &str) -> Result<&str, String> {
@@ -939,3 +1012,93 @@ pub(crate) fn execute_manage_core(args: &Value) -> (String, bool) {
     }
 }
 
+#[cfg(test)]
+mod tray_json_order_tests {
+    use super::*;
+
+    #[test]
+    fn status_and_error_json_follow_ts_key_order() {
+        let dir = std::env::temp_dir().join(format!("sa-tray-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin/tray-releases")).unwrap();
+        std::fs::write(dir.join("bin/tray-releases/a.exe"), b"fake").unwrap();
+        std::fs::write(
+            dir.join("tray-release-state.json"),
+            serde_json::json!({"activeDigest": "abc"}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("tray-lifecycle-owner.json"),
+            serde_json::json!({
+                "pid": std::process::id(),
+                "executablePath": "C:/fake/superagent-tray.exe",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let dir_s = dir.to_string_lossy().replace('\\', "/");
+        let status = tray_pretty(&tray_runtime_status(&dir_s));
+        let keys = [
+            "\"action\": \"status\"",
+            "\"platform\"",
+            "\"supported\"",
+            "\"executable\"",
+            "\"installedReleases\"",
+            "\"activeDigest\"",
+            "\"owner\"",
+            "\"autostart\"",
+        ];
+        let mut last = 0usize;
+        for key in keys {
+            let pos = status
+                .find(key)
+                .unwrap_or_else(|| panic!("missing status key {key}: {status}"));
+            assert!(pos >= last, "status key {key} out of TS insertion order");
+            last = pos;
+        }
+        let owner_start = status.find("\"owner\"").unwrap();
+        let owner_section = &status[owner_start..];
+        let owner_keys = ["\"pid\"", "\"alive\"", "\"executablePath\""];
+        let mut last = 0usize;
+        for key in owner_keys {
+            let pos = owner_section
+                .find(key)
+                .unwrap_or_else(|| panic!("missing owner key {key}: {status}"));
+            assert!(pos >= last, "owner key {key} out of TS insertion order");
+            last = pos;
+        }
+        let autostart_start = status.find("\"autostart\"").unwrap();
+        let autostart_section = &status[autostart_start..];
+        assert!(
+            autostart_section.find("\"allowed\"").unwrap()
+                < autostart_section.find("\"blockedBy\"").unwrap(),
+            "autostart keys must follow TS order: {autostart_section}"
+        );
+
+        let (error_out, is_error) =
+            execute_control_superagent_tray(&serde_json::json!({"action": "bogus"}));
+        assert!(!is_error, "{error_out}");
+        assert!(
+            error_out.find("\"error\"").unwrap() < error_out.find("\"action\"").unwrap(),
+            "error response must put error before action: {error_out}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tray_project_root_resolves_repo_root_not_crate_dir() {
+        let root = tray_project_root();
+        assert!(
+            Path::new(&root).join("apps/superagent-tray").exists(),
+            "tray project root must be the repo root, got {root}"
+        );
+        assert!(
+            Path::new(&root).join("package.json").exists(),
+            "tray project root must contain package.json, got {root}"
+        );
+        assert!(
+            !root.ends_with("/apps/superagent-core"),
+            "tray project root must not be the Core crate directory: {root}"
+        );
+    }
+}

@@ -47,19 +47,18 @@ fn tail_utf16(text: &str, max_units: usize) -> String {
 }
 
 fn extract_session_token(raw: &str) -> String {
-    if let Some(start) = raw.find("sess_") {
-        let token: String = raw[start..]
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-            .collect();
-        if !token.is_empty() {
-            return token;
-        }
+    static SESSION_ID_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = SESSION_ID_RE
+        .get_or_init(|| regex::Regex::new(r"(?i)sess_\d+_[A-Za-z0-9]+").expect("session id regex"));
+    if let Some(found) = re.find(raw) {
+        return found.as_str().to_string();
     }
-    raw.trim().to_string()
+    raw.trim()
+        .trim_matches(|c| matches!(c, '`' | '"' | '\''))
+        .to_string()
 }
 
-pub(crate) fn execute_inspect_session(args: &Value) -> (String, bool) {
+pub(crate) fn execute_inspect_session(req: &TurnRequest, args: &Value) -> (String, bool) {
     let raw = args
         .get("session")
         .and_then(|v| v.as_str())
@@ -86,23 +85,113 @@ pub(crate) fn execute_inspect_session(args: &Value) -> (String, bool) {
         OpenFlags::SQLITE_OPEN_READ_ONLY,
     ) {
         Ok(c) => c,
-        Err(e) => return (format!("Error reading history database: {e}"), true),
+        Err(e) => {
+            return (
+                format!("Error inspecting session \"{raw}\": {e}"),
+                true,
+            )
+        }
     };
-    let row = conn.query_row(
-        "SELECT display_name, working_directory, message_count, strftime('%Y-%m-%dT%H:%M:%fZ', last_modified/1000.0, 'unixepoch') FROM sessions WHERE id = ?1",
-        rusqlite::params![session_id],
-        |row| {
-            Ok((
-                row.get::<_, String>(0).unwrap_or_default(),
-                row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                row.get::<_, i64>(2).unwrap_or(0),
-                row.get::<_, String>(3).unwrap_or_default(),
-            ))
-        },
-    );
-    let (display_name, working_directory, message_count, last_modified_iso) = match row {
-        Ok(r) => r,
-        Err(_) => return (format!("Session not found: {session_id}"), true),
+    let workspace = &req.workspace;
+    let target_lower = session_id.to_lowercase();
+    let is_generic_recent = session_id.is_empty()
+        || matches!(
+            target_lower.as_str(),
+            "recent" | "latest" | "cek sesi" | "check session" | "inspect session" | "lihat sesi"
+        );
+    let mut resolved_id: Option<String> = None;
+    if is_generic_recent {
+        resolved_id = conn
+            .query_row(
+                "SELECT id FROM sessions WHERE working_directory = ?1 ORDER BY last_modified DESC LIMIT 1",
+                rusqlite::params![workspace],
+                |r| r.get::<_, String>(0),
+            )
+            .ok();
+    }
+    if resolved_id.is_none() && !session_id.is_empty() {
+        resolved_id = conn
+            .query_row(
+                "SELECT id FROM sessions WHERE id = ?1",
+                rusqlite::params![session_id],
+                |r| r.get::<_, String>(0),
+            )
+            .ok();
+    }
+    if resolved_id.is_none() {
+        let query = if session_id.is_empty() {
+            raw.trim().to_string()
+        } else {
+            session_id.clone()
+        };
+        let like = format!("%{query}%");
+        resolved_id = conn
+            .query_row(
+                "SELECT id FROM sessions WHERE working_directory = ?1 AND (id = ?2 OR id LIKE ?3 OR display_name LIKE ?3 OR file_path LIKE ?3) ORDER BY last_modified DESC LIMIT 1",
+                rusqlite::params![workspace, query, like],
+                |r| r.get::<_, String>(0),
+            )
+            .ok();
+    }
+    let (session_id, display_name, working_directory, message_count, last_modified_iso) = match resolved_id {
+        Some(id) => {
+            let row = conn.query_row(
+                "SELECT display_name, working_directory, message_count, strftime('%Y-%m-%dT%H:%M:%fZ', last_modified/1000.0, 'unixepoch') FROM sessions WHERE id = ?1",
+                rusqlite::params![id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0).unwrap_or_default(),
+                        row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                        row.get::<_, i64>(2).unwrap_or(0),
+                        row.get::<_, String>(3).unwrap_or_default(),
+                    ))
+                },
+            );
+            match row {
+                Ok((display_name, working_directory, message_count, last_modified_iso)) => (
+                    id,
+                    display_name,
+                    working_directory,
+                    message_count,
+                    last_modified_iso,
+                ),
+                Err(e) => {
+                    return (
+                        format!("Error inspecting session \"{raw}\": {e}"),
+                        true,
+                    )
+                }
+            }
+        }
+        None => {
+            let mut recent_lines: Vec<String> = Vec::new();
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT id, display_name, working_directory FROM sessions WHERE working_directory = ?1 ORDER BY last_modified DESC LIMIT 5",
+            ) {
+                if let Ok(mut rows) = stmt.query(rusqlite::params![workspace]) {
+                    while let Ok(Some(r)) = rows.next() {
+                        let id: String = r.get(0).unwrap_or_default();
+                        let name: String = r.get(1).unwrap_or_default();
+                        let wd: String = r.get(2).unwrap_or_default();
+                        recent_lines.push(format!(
+                            "- {} ({} | {})",
+                            id,
+                            if name.is_empty() { "Untitled" } else { &name },
+                            if wd.is_empty() { "N/A" } else { &wd }
+                        ));
+                    }
+                }
+            }
+            let mut msg = format!(
+                "Session \"{}\" could not be found in history database or local storage.",
+                raw
+            );
+            if !recent_lines.is_empty() {
+                msg.push_str("\n\nRecent active sessions available:\n");
+                msg.push_str(&recent_lines.join("\n"));
+            }
+            return (msg, false);
+        }
     };
     let mut lines: Vec<String> = vec![
         format!("Session: {session_id}"),
@@ -116,7 +205,12 @@ pub(crate) fn execute_inspect_session(args: &Value) -> (String, bool) {
             "SELECT role, content FROM messages WHERE session_id = ?1 ORDER BY sequence_order DESC LIMIT ?2",
         ) {
             Ok(s) => s,
-            Err(e) => return (format!("Error reading messages: {e}"), true),
+            Err(e) => {
+                return (
+                    format!("Error inspecting session \"{raw}\": {e}"),
+                    true,
+                )
+            }
         };
         let mut recent: Vec<String> = Vec::new();
         if let Ok(mut rows) = stmt.query(rusqlite::params![session_id, limit]) {
@@ -198,6 +292,18 @@ fn history_search_rows(query: &str, limit: usize) -> Vec<(String, String, String
     out
 }
 
+fn history_search_debug_prefix(
+    query: &str,
+    cross: bool,
+    terms: &[&str],
+    matched_rows: usize,
+) -> String {
+    let terms_json = serde_json::to_string(terms).unwrap_or_else(|_| "[]".to_string());
+    format!(
+        "[DEBUG LOGS]\n[DEBUG] Starting history search for query: \"{query}\" (isMulti: false, crossSession: {cross})\n[DEBUG] Tokenized query terms: {terms_json}\n[DEBUG] Native FTS keyword search matched {matched_rows} message row(s).\n[DEBUG] Ranking: message timestamp DESC (semantic hybrid scoring is not ported)."
+    )
+}
+
 pub(crate) fn execute_search_history(req: &TurnRequest, args: &Value) -> (String, bool) {
     let query = args
         .get("query")
@@ -210,6 +316,10 @@ pub(crate) fn execute_search_history(req: &TurnRequest, args: &Value) -> (String
     }
     let cross = args
         .get("cross_session")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let debug = args
+        .get("debug")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let rows = history_search_rows(&query, 150);
@@ -227,11 +337,27 @@ pub(crate) fn execute_search_history(req: &TurnRequest, args: &Value) -> (String
             break;
         }
     }
-    if lines.is_empty() {
+    let result = if lines.is_empty() {
         ("No results found.".to_string(), false)
     } else {
         (lines.join("\n"), false)
+    };
+    if debug {
+        let clean: String = query
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c.is_whitespace() {
+                    c
+                } else {
+                    ' '
+                }
+            })
+            .collect();
+        let terms: Vec<&str> = clean.split_whitespace().collect();
+        let prefix = history_search_debug_prefix(&query, cross, &terms, rows.len());
+        return (format!("{prefix}\n\n{}", result.0), result.1);
     }
+    result
 }
 
 struct PinnedEntryRow {
@@ -637,7 +763,20 @@ pub(crate) fn execute_load_pinned_session(args: &Value) -> (String, bool) {
 
 #[cfg(test)]
 mod utf16_length_tests {
-    use super::{tail_utf16, take_utf16, utf16_len};
+    use super::{pinned_bm25_score, tail_utf16, take_utf16, utf16_len, PinnedEntryRow};
+
+    fn pinned_entry(content: &str) -> PinnedEntryRow {
+        PinnedEntryRow {
+            content: content.to_string(),
+            role: "user".to_string(),
+            agent_tag: None,
+            tag: None,
+            source_session_path: String::new(),
+            working_directory: "/workspace".to_string(),
+            preview: String::new(),
+            pinned_at: 0,
+        }
+    }
 
     #[test]
     fn utf16_caps_count_code_units() {
@@ -648,5 +787,50 @@ mod utf16_length_tests {
         assert_eq!(take_utf16("😀ab", 1), "");
         assert_eq!(tail_utf16("a😀b", 3), "😀b");
         assert_eq!(tail_utf16("a😀b", 2), "b");
+    }
+
+    #[test]
+    fn non_ascii_bm25_counts_repeated_terms_despite_byte_offsets() {
+        let terms = vec!["数据".to_string()];
+        let mut df = std::collections::HashMap::new();
+        df.insert("数据".to_string(), 1usize);
+        let once = pinned_bm25_score(&pinned_entry("数据"), &terms, &df, 1, 1.0, 1.0);
+        let twice = pinned_bm25_score(&pinned_entry("数据 数据"), &terms, &df, 1, 2.0, 2.0);
+        assert!(once > 0.0);
+        assert!(twice > once, "tf must count both non-ASCII occurrences: {once} vs {twice}");
+    }
+}
+
+#[cfg(test)]
+mod session_query_tests {
+    use super::{extract_session_token, history_search_debug_prefix};
+
+    #[test]
+    fn extracts_ts_session_ids_and_strips_wrapping_quotes() {
+        assert_eq!(
+            extract_session_token("Session: `sess_1788744193171_qdfllz`"),
+            "sess_1788744193171_qdfllz"
+        );
+        assert_eq!(
+            extract_session_token("path/to/sess_1788744193171_qdfllz.json"),
+            "sess_1788744193171_qdfllz"
+        );
+        assert_eq!(extract_session_token("`sess_seed01`"), "sess_seed01");
+        assert_eq!(extract_session_token("  \"recent\"  "), "recent");
+        assert_eq!(
+            extract_session_token("sess_abc_not_numeric"),
+            "sess_abc_not_numeric"
+        );
+    }
+
+    #[test]
+    fn debug_prefix_exposes_ts_debug_wrapper_and_terms() {
+        let prefix = history_search_debug_prefix("needle", true, &["needle"], 3);
+        assert!(prefix.starts_with("[DEBUG LOGS]\n"));
+        assert!(prefix.contains("Starting history search for query: \"needle\""));
+        assert!(prefix.contains("crossSession: true"));
+        assert!(prefix.contains("Tokenized query terms: [\"needle\"]"));
+        assert!(prefix.contains("matched 3 message row(s)"));
+        assert!(prefix.contains("timestamp DESC"));
     }
 }

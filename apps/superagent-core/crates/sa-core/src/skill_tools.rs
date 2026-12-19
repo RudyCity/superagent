@@ -8,12 +8,43 @@ use crate::host::{
 };
 use crate::selfdev_tools::skill_to_kebab;
 
+#[derive(Clone)]
 struct InstalledSkillRow {
     name: String,
     description: String,
     path: String,
     author: String,
     mode: String,
+}
+
+struct InstalledSkillsCacheEntry {
+    fetched_at_ms: i64,
+    rows: Vec<InstalledSkillRow>,
+}
+
+const INSTALLED_SKILLS_CACHE_TTL_MS: i64 = 5 * 60 * 1000;
+
+static INSTALLED_SKILLS_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, InstalledSkillsCacheEntry>>,
+> = std::sync::OnceLock::new();
+
+struct SkillLockMapCacheEntry {
+    fetched_at_ms: i64,
+    map: std::collections::HashMap<String, String>,
+}
+
+const SKILL_LOCKMAP_CACHE_TTL_MS: i64 = 60 * 1000;
+
+static SKILL_LOCKMAP_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, SkillLockMapCacheEntry>>,
+> = std::sync::OnceLock::new();
+
+pub(crate) fn clear_skills_cache() {
+    if let Some(cache) = INSTALLED_SKILLS_CACHE.get() {
+        if let Ok(mut guard) = cache.lock() {
+            guard.clear();
+        }
+    }
 }
 
 const SKILL_MULTI_NAMES: &[&str] = &[
@@ -97,6 +128,32 @@ fn skill_is_multi(name: &str, path: Option<&str>, mode: &str) -> bool {
 }
 
 fn skill_lock_author_map(workspace: &str) -> std::collections::HashMap<String, String> {
+    let key = workspace.trim_end_matches('/').to_string();
+    let now = crate::rune_natives::now_ms_i64();
+    let cache = SKILL_LOCKMAP_CACHE
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(entry) = guard.get(&key) {
+            if now - entry.fetched_at_ms < SKILL_LOCKMAP_CACHE_TTL_MS {
+                return entry.map.clone();
+            }
+        }
+    }
+    let map = skill_lock_author_map_uncached(workspace);
+    if let Ok(mut guard) = cache.lock() {
+        guard.retain(|_, entry| now - entry.fetched_at_ms < SKILL_LOCKMAP_CACHE_TTL_MS);
+        guard.insert(
+            key,
+            SkillLockMapCacheEntry {
+                fetched_at_ms: now,
+                map: map.clone(),
+            },
+        );
+    }
+    map
+}
+
+fn skill_lock_author_map_uncached(workspace: &str) -> std::collections::HashMap<String, String> {
     let mut map = std::collections::HashMap::new();
     let lock_path = format!("{}/skills-lock.json", workspace.trim_end_matches('/'));
     let Ok(text) = std::fs::read_to_string(&lock_path) else {
@@ -267,13 +324,81 @@ fn skill_scan_dir(
     }
 }
 
+fn active_chain_local_skill_dirs(workspace: &str, cfg: &Value) -> Vec<String> {
+    let normalized_key = crate::host::resolve_path(workspace)
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_lowercase();
+    let scoped_ids = cfg.get("activeWorkspaceChainIds").and_then(|v| v.as_object());
+    let chain_id: Option<String> = match scoped_ids.and_then(|m| m.get(&normalized_key)) {
+        Some(value) if value.is_null() => None,
+        Some(value) => value.as_str().map(|s| s.to_string()),
+        None => cfg
+            .get("activeWorkspaceChainId")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+    };
+    let Some(chain_id) = chain_id else {
+        return Vec::new();
+    };
+    let Some(chains) = cfg.get("workspaceChains").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let Some(chain) = chains
+        .iter()
+        .find(|c| c.get("id").and_then(|v| v.as_str()) == Some(chain_id.as_str()))
+    else {
+        return Vec::new();
+    };
+    let Some(nodes) = chain.get("nodes").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut dirs = Vec::new();
+    for node in nodes {
+        if node.get("type").and_then(|v| v.as_str()) != Some("local") {
+            continue;
+        }
+        let Some(node_path) = node.get("path").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let resolved = crate::host::resolve_path(node_path)
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_lowercase();
+        if resolved == normalized_key {
+            continue;
+        }
+        let base = crate::host::resolve_path(node_path)
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_string();
+        dirs.push(format!("{base}/skills"));
+        dirs.push(format!("{base}/.superagent/skills"));
+        dirs.push(format!("{base}/.agents/skills"));
+        dirs.push(format!("{base}/.claude/skills"));
+    }
+    dirs
+}
+
 fn installed_skills(workspace: &str) -> Vec<InstalledSkillRow> {
     let ws = workspace.trim_end_matches('/').to_string();
-    let lock_map = skill_lock_author_map(&ws);
     let home = home_dir().to_string_lossy().replace('\\', "/");
     let home = home.trim_end_matches('/').to_string();
     let config_dir = current_config().config_dir.trim_end_matches('/').to_string();
     let package_root = crate::rune_natives::sa_package_root();
+    let cfg = load_model_config_json();
+    let chain_dirs = active_chain_local_skill_dirs(&ws, &cfg);
+    let cache_key = format!("{ws}|{home}|{config_dir}|{package_root}|{}", chain_dirs.join("|"));
+    let now = crate::rune_natives::now_ms_i64();
+    let cache = INSTALLED_SKILLS_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(entry) = guard.get(&cache_key) {
+            if now - entry.fetched_at_ms < INSTALLED_SKILLS_CACHE_TTL_MS {
+                return entry.rows.clone();
+            }
+        }
+    }
+    let lock_map = skill_lock_author_map(&ws);
     let mut dirs: Vec<String> = vec![
         format!("{package_root}/.agents/skills"),
         format!("{package_root}/skills"),
@@ -282,7 +407,6 @@ fn installed_skills(workspace: &str) -> Vec<InstalledSkillRow> {
         format!("{home}/.superagent-r/skills"),
         format!("{config_dir}/skills"),
     ];
-    let cfg = load_model_config_json();
     let active_hooks: Option<Vec<String>> = cfg
         .get("activeHooks")
         .and_then(|v| v.as_object())
@@ -330,6 +454,7 @@ fn installed_skills(workspace: &str) -> Vec<InstalledSkillRow> {
             }
         }
     }
+    dirs.extend(chain_dirs);
     dirs.push(format!("{ws}/skills"));
     dirs.push(format!("{ws}/.superagent/skills"));
     dirs.push(format!("{ws}/.agents/skills"));
@@ -337,6 +462,16 @@ fn installed_skills(workspace: &str) -> Vec<InstalledSkillRow> {
     let mut skills: Vec<InstalledSkillRow> = Vec::new();
     for d in &dirs {
         skill_scan_dir(d, &mut skills, &lock_map);
+    }
+    if let Ok(mut guard) = cache.lock() {
+        guard.retain(|_, entry| now - entry.fetched_at_ms < INSTALLED_SKILLS_CACHE_TTL_MS);
+        guard.insert(
+            cache_key,
+            InstalledSkillsCacheEntry {
+                fetched_at_ms: now,
+                rows: skills.clone(),
+            },
+        );
     }
     skills
 }
@@ -614,4 +749,92 @@ pub(crate) fn execute_switch_mode(req: &TurnRequest, args: &Value) -> (String, b
         ),
         false,
     )
+}
+
+#[cfg(test)]
+mod installed_skills_cache_tests {
+    use super::{clear_skills_cache, installed_skills, skill_lock_author_map};
+
+    #[test]
+    fn five_minute_cache_reuses_scan_until_cleared() {
+        let unique = format!(
+            "sa-skills-cache-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        let skill_dir = dir.join(".agents/skills/cache-probe");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: cache-probe\ndescription: first\n---\nbody\n",
+        )
+        .unwrap();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        clear_skills_cache();
+        let first = installed_skills(&ws);
+        assert!(
+            first.iter().any(|skill| skill.name == "cache-probe"),
+            "first scan should find the seeded skill"
+        );
+
+        let second_dir = dir.join(".agents/skills/cache-second");
+        std::fs::create_dir_all(&second_dir).unwrap();
+        std::fs::write(
+            second_dir.join("SKILL.md"),
+            "---\nname: cache-second\ndescription: second\n---\nbody\n",
+        )
+        .unwrap();
+        let cached = installed_skills(&ws);
+        assert!(
+            !cached.iter().any(|skill| skill.name == "cache-second"),
+            "second call within the TTL must reuse the cached scan"
+        );
+
+        clear_skills_cache();
+        let refreshed = installed_skills(&ws);
+        assert!(
+            refreshed.iter().any(|skill| skill.name == "cache-second"),
+            "clearing the cache must rescan the workspace"
+        );
+        clear_skills_cache();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lock_author_map_uses_60_second_ttl_cache() {
+        let unique = format!(
+            "sa-skills-lockmap-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ws = dir.to_string_lossy().replace('\\', "/");
+        std::fs::write(
+            dir.join("skills-lock.json"),
+            r#"{"skills":{"alpha-skill":{"source":"first-owner/repo"}}}"#,
+        )
+        .unwrap();
+        let first = skill_lock_author_map(&ws);
+        assert_eq!(first.get("alpha-skill").map(String::as_str), Some("first-owner"));
+        std::fs::write(
+            dir.join("skills-lock.json"),
+            r#"{"skills":{"alpha-skill":{"source":"second-owner/repo"}}}"#,
+        )
+        .unwrap();
+        let cached = skill_lock_author_map(&ws);
+        assert_eq!(
+            cached.get("alpha-skill").map(String::as_str),
+            Some("first-owner"),
+            "lock map reads must be cached for the 60-second TTL"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -488,7 +488,9 @@ fn fixture() -> (PathBuf, String, Arc<Mutex<Vec<String>>>, u16) {
                         sse_text("mgmt-grep-ok")
                     } else if last_content.contains("End of log (1 lines total)") {
                         sse_text("mgmt-tail-ok")
-                    } else if last_content.contains("Process ID: bg_") {
+                } else if last_content.contains("Process ID: bg_")
+                    && !last_content.contains("Started background process")
+                {
                         sse_text("mgmt-list-ok")
                     } else if last_content.contains("Error: processId is required for status") {
                         sse_text("mgmt-reqid-ok")
@@ -536,7 +538,7 @@ fn fixture() -> (PathBuf, String, Arc<Mutex<Vec<String>>>, u16) {
                         sse_text("history-ok")
                     } else if last_content.contains("FETCHED-PAGE-OK") {
                         sse_text("fetched-ok")
-                    } else if last_content.contains("Background process started") {
+                } else if last_content.contains("Started background process") {
                         sse_text("bg-started-ok")
                     } else if last_content.contains("bg-hello") {
                         sse_text("bg-log-ok")
@@ -3683,6 +3685,43 @@ fn ping_and_sessions_match_typescript_contract() {
         serde_json::json!({"method":"GET","path":"/nope","query":{},"headers":{},"body":""}),
     );
     assert_eq!(missing["status"], 404);
+    assert_eq!(missing["body"], "{\"error\":\"not found\"}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn workspace_subpath_case_sensitivity_follows_platform() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, config_dir, _captured, _) = fixture();
+    let workspace = dir.join("CaseWorkspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let db = Connection::open(format!("{config_dir}/history.db")).unwrap();
+    db.execute(
+        "INSERT INTO sessions (id,file_path,display_name,message_count,last_modified,preview,working_directory,created_at,updated_at) VALUES ('sess_case','x.json','Case',1,6000,'',?1,6000,6000)",
+        rusqlite::params![workspace.to_string_lossy().replace('\\', "/")],
+    )
+    .unwrap();
+    drop(db);
+
+    let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+    let mut req = sessions_req(serde_json::json!({"limit": "100"}), true);
+    req["headers"]["x-workspace-path"] =
+        Value::String(workspace.to_string_lossy().to_uppercase());
+    let resp = dispatch(&mut engine, req);
+    assert_eq!(resp["status"], 200, "resp: {resp}");
+    let body: Value = serde_json::from_str(resp["body"].as_str().unwrap()).unwrap();
+    let ids: Vec<&str> = body["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["id"].as_str())
+        .collect();
+    assert_eq!(
+        ids.contains(&"sess_case"),
+        cfg!(windows),
+        "local workspace subpaths lowercase on win32 only: {body}"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -3897,6 +3936,276 @@ fn history_and_search_match_typescript_contract() {
     assert_eq!(liked_results[0]["sessionId"], "sess_d");
     assert_eq!(liked_results[0]["content"], "delta needle");
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn history_without_session_id_uses_live_session_for_workspace() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, _config_dir, _, _) = fixture();
+    let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+
+    crate::rune_natives::sa_session_bind("sess_a", "D:/work/proj", "tline", "single", "");
+    let resp = dispatch(
+        &mut engine,
+        req(
+            "GET",
+            "/api/history",
+            serde_json::json!({"limit": "2", "offset": "0"}),
+            auth_headers(serde_json::json!({"x-workspace-path": "D:\\work\\proj"})),
+        ),
+    );
+    assert_eq!(resp["status"], 200, "resp: {resp}");
+    let body = body_of(&resp);
+    assert_eq!(body["totalCount"], 3, "body: {body}");
+    assert_eq!(body["hasMore"], true);
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0]["content"], "first-a needle");
+
+    // A live session from another workspace must not leak through the fallback.
+    let other = dispatch(
+        &mut engine,
+        req(
+            "GET",
+            "/api/history",
+            serde_json::json!({}),
+            auth_headers(serde_json::json!({"x-workspace-path": "D:\\other"})),
+        ),
+    );
+    assert_eq!(other["status"], 200);
+    assert_eq!(body_of(&other)["totalCount"], 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn history_attaches_validated_visual_blocks() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, config_dir, _, _) = fixture();
+    let db = Connection::open(format!("{config_dir}/history.db")).unwrap();
+    let content = r#"Result:
+```chart
+{"type":"bar","title":"Builds","labels":["x","y"],"data":[{"label":"x","value":3},{"label":"y","value":5}]}
+```"#;
+    db.execute(
+        "INSERT INTO messages (session_id, role, content, sequence_order, timestamp) VALUES ('sess_a','assistant',?1,9,4000)",
+        rusqlite::params![content],
+    )
+    .unwrap();
+    drop(db);
+
+    let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+    let resp = dispatch(
+        &mut engine,
+        req(
+            "GET",
+            "/api/history",
+            serde_json::json!({"sessionId": "sess_a"}),
+            auth_headers(serde_json::json!({})),
+        ),
+    );
+    assert_eq!(resp["status"], 200, "resp: {resp}");
+    let body = body_of(&resp);
+    let messages = body["messages"].as_array().unwrap();
+    assert!(messages[0].get("blocks").is_none());
+    let visual = messages
+        .iter()
+        .find(|message| message["content"].as_str().is_some_and(|text| text.contains("```chart")))
+        .expect("chart message");
+    let blocks = visual["blocks"].as_array().expect("blocks");
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0]["kind"], "chart");
+    assert_eq!(blocks[0]["spec"]["type"], "bar");
+    assert_eq!(blocks[0]["spec"]["title"], "Builds");
+    assert_eq!(blocks[0]["spec"]["labels"], serde_json::json!(["x", "y"]));
+    assert_eq!(blocks[0]["spec"]["data"][0]["value"], 3);
+    assert_eq!(blocks[0]["spec"]["data"][1]["value"], 5);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn event_replay_falls_back_to_bounded_memory_journal() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, config_dir, _, _) = fixture();
+    let bad_db = dir
+        .join("missing-dir")
+        .join("history.db")
+        .to_string_lossy()
+        .replace('\\', "/");
+    configure(
+        CoreConfig {
+            config_dir: config_dir.clone(),
+            db_path: bad_db,
+            port: 17931,
+            version: "1.30.0".to_string(),
+            default_client_mode: "tline".to_string(),
+            supervised: false,
+        },
+        vec![],
+    );
+
+    for i in 0..130 {
+        let event = serde_json::json!({
+            "type": "agent_event",
+            "sessionId": "sess_mem",
+            "workspace": "D:/work",
+            "event": {"type": "text", "content": format!("event-{i}")},
+        })
+        .to_string();
+        broadcast_event_json(&event);
+    }
+
+    let (frames, gap) = replay_frames("sess_mem", "0");
+    assert!(!gap);
+    assert_eq!(frames.len(), 128, "newest 128 frames retained");
+    assert!(frames[0].contains("event-2"), "oldest two dropped: {}", frames[0]);
+    assert!(frames[127].contains("event-129"));
+
+    let (after, _) = replay_frames("sess_mem", "129");
+    assert_eq!(after.len(), 1);
+    assert!(after[0].contains("event-129"));
+    assert!(replay_frames("sess_other", "0").0.is_empty());
+    assert!(replay_frames("sess_mem", "not-a-number").0.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn protected_prompt_session_approval_does_not_mint_global_grant() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, _config_dir, _, _) = fixture();
+    let ws = dir.to_string_lossy().replace('\\', "/");
+    let sid = "sess_protected_prompt";
+    let (sub_id, rx) = subscribe_events(Some(sid.to_string()), Some(ws.clone()));
+    let req = team_lifecycle_request(sid, &ws);
+    let tc = ToolCallAccum {
+        id: "call_protected_prompt".to_string(),
+        name: "read_file".to_string(),
+        args_text: String::new(),
+    };
+    let args = serde_json::json!({"filePath": "model-config.json"});
+    let handle = std::thread::spawn(move || {
+        ask_permission(&req, &tc, &args, "protected config access", true)
+    });
+    let events = collect_events(&rx, 30, |e| event_type(e) == "permission_required");
+    let perm = events
+        .iter()
+        .find(|e| event_type(e) == "permission_required")
+        .expect("permission prompt");
+    let pid = perm["permissionId"].as_str().unwrap().to_string();
+    assert!(crate::rune_natives::sa_resolve_permission(&pid, "session"));
+    assert!(handle.join().unwrap(), "approved for this call");
+    assert!(
+        !session_granted(sid),
+        "forced protected prompt approval must not mint a global session grant"
+    );
+    unsubscribe_events(sub_id);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn approve_permission_as_session(req: &TurnRequest, tc: &ToolCallAccum, args: &Value) -> bool {
+    let (sub_id, rx) = subscribe_events(Some(req.session_id.clone()), Some(req.workspace.clone()));
+    let allowed = std::thread::scope(|scope| {
+        let handle = scope.spawn(|| ask_permission(req, tc, args, "scope-category test", false));
+        let events = collect_events(&rx, 30, |e| event_type(e) == "permission_required");
+        let perm = events
+            .iter()
+            .find(|e| event_type(e) == "permission_required")
+            .expect("permission prompt");
+        let pid = perm["permissionId"].as_str().unwrap().to_string();
+        assert!(crate::rune_natives::sa_resolve_permission(&pid, "session"));
+        handle.join().unwrap()
+    });
+    unsubscribe_events(sub_id);
+    allowed
+}
+
+#[test]
+fn session_grants_are_scoped_by_category() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, _config_dir, _, _) = fixture();
+    let ws = dir.to_string_lossy().replace('\\', "/");
+    let env_path = dir.join(".env");
+    std::fs::write(&env_path, "SECRET=1\n").unwrap();
+    let outside = std::env::temp_dir().join(format!(
+        "sa-scope-outside-{}.txt",
+        std::process::id()
+    ));
+    std::fs::write(&outside, "outside\n").unwrap();
+    let env_s = env_path.to_string_lossy().replace('\\', "/");
+    let out_s = outside.to_string_lossy().replace('\\', "/");
+    let call = |id: &str, name: &str| ToolCallAccum {
+        id: id.to_string(),
+        name: name.to_string(),
+        args_text: String::new(),
+    };
+
+    // Environment approval must not grant out-of-bounds access.
+    let env_req = team_lifecycle_request("sess_scope_env", &ws);
+    assert!(file_policy(&env_req, &[env_s.clone()], false) == Policy::Prompt);
+    assert!(approve_permission_as_session(
+        &env_req,
+        &call("scope_env", "read_file"),
+        &serde_json::json!({"filePaths": [env_s.clone()]}),
+    ));
+    assert!(session_env_granted("sess_scope_env"));
+    assert!(!session_granted("sess_scope_env"));
+    assert!(file_policy(&env_req, &[env_s.clone()], false) == Policy::Allow);
+    assert!(file_policy(&env_req, &[out_s.clone()], false) == Policy::Prompt);
+    assert!(file_policy(&env_req, &[out_s.clone()], true) == Policy::Prompt);
+
+    // File-write approval must not grant env or read access.
+    let write_req = team_lifecycle_request("sess_scope_write", &ws);
+    assert!(file_policy(&write_req, &[out_s.clone()], true) == Policy::Prompt);
+    assert!(approve_permission_as_session(
+        &write_req,
+        &call("scope_write", "write_file"),
+        &serde_json::json!({"files": [{"filePath": out_s.clone(), "content": "x"}]}),
+    ));
+    assert!(session_file_write_granted("sess_scope_write"));
+    assert!(file_policy(&write_req, &[out_s.clone()], true) == Policy::Allow);
+    assert!(file_policy(&write_req, &[out_s.clone()], false) == Policy::Prompt);
+    assert!(file_policy(&write_req, &[env_s.clone()], false) == Policy::Prompt);
+
+    // Read out-of-bounds approval must not grant file writes.
+    let read_req = team_lifecycle_request("sess_scope_read", &ws);
+    assert!(approve_permission_as_session(
+        &read_req,
+        &call("scope_read", "read_file"),
+        &serde_json::json!({"filePaths": [out_s.clone()]}),
+    ));
+    assert!(session_out_of_bounds_granted("sess_scope_read"));
+    assert!(file_policy(&read_req, &[out_s.clone()], false) == Policy::Allow);
+    assert!(file_policy(&read_req, &[out_s.clone()], true) == Policy::Prompt);
+
+    // Ordinary shell approval gets the out-of-bounds grant, not dangerous.
+    let shell_req = team_lifecycle_request("sess_scope_shell", &ws);
+    assert!(shell_policy(&shell_req, "mkdir scope-shell") == Policy::Prompt);
+    assert!(approve_permission_as_session(
+        &shell_req,
+        &call("scope_shell", "bash"),
+        &serde_json::json!({"command": "mkdir scope-shell"}),
+    ));
+    assert!(session_out_of_bounds_granted("sess_scope_shell"));
+    assert!(!session_dangerous_granted("sess_scope_shell"));
+    assert!(shell_policy(&shell_req, "mkdir scope-shell") == Policy::Allow);
+    assert!(file_policy(&shell_req, &[out_s.clone()], true) == Policy::Prompt);
+
+    // Dangerous commands get the separate dangerous grant.
+    let danger_req = team_lifecycle_request("sess_scope_danger", &ws);
+    assert!(shell_policy(&danger_req, "git reset --hard HEAD") == Policy::Prompt);
+    assert!(approve_permission_as_session(
+        &danger_req,
+        &call("scope_danger", "bash"),
+        &serde_json::json!({"command": "git reset --hard HEAD"}),
+    ));
+    assert!(session_dangerous_granted("sess_scope_danger"));
+    assert!(!session_out_of_bounds_granted("sess_scope_danger"));
+    assert!(shell_policy(&danger_req, "git reset --hard HEAD") == Policy::Allow);
+
+    let _ = std::fs::remove_file(&outside);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -6178,6 +6487,17 @@ fn shared_memory_injection() {
         !main_req.contains("other-ws-value"),
         "other-workspace project entry must stay quarantined"
     );
+    let _ = run_turn(&mut engine, "hello there", "meminj-003", false);
+    let requests = captured.lock().unwrap().clone();
+    let simple_req = requests.last().expect("simple conversation request captured");
+    assert!(
+        !simple_req.contains("### PROJECT AGENT MEMORIES (this workspace):"),
+        "shared-memory prompt injection must be skipped for simple conversation turns"
+    );
+    assert!(
+        !simple_req.contains("### GLOBAL AGENT MEMORIES:"),
+        "global memory section must also be skipped for simple conversation turns"
+    );
     unsubscribe_events(sub_id);
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -6931,6 +7251,106 @@ fn write_tiny_png(path: &std::path::Path) {
     std::fs::write(path, png).unwrap();
 }
 
+fn write_alpha_png(path: &std::path::Path) {
+    use std::io::Write as _;
+    let mut png: Vec<u8> = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    let mut chunk = |kind: &[u8; 4], data: &[u8], out: &mut Vec<u8>| {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        let mut crc_data: Vec<u8> = Vec::new();
+        crc_data.extend_from_slice(kind);
+        crc_data.extend_from_slice(data);
+        out.extend_from_slice(&test_crc32(&crc_data).to_be_bytes());
+    };
+    let mut ihdr: Vec<u8> = Vec::new();
+    ihdr.extend_from_slice(&2u32.to_be_bytes());
+    ihdr.extend_from_slice(&2u32.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    chunk(b"IHDR", &ihdr, &mut png);
+    let raw: Vec<u8> = vec![
+        0, 255, 0, 0, 128, 255, 0, 0, 128, //
+        0, 255, 0, 0, 128, 255, 0, 0, 128,
+    ];
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(&raw).unwrap();
+    let compressed = encoder.finish().unwrap();
+    chunk(b"IDAT", &compressed, &mut png);
+    chunk(b"IEND", &[], &mut png);
+    std::fs::write(path, png).unwrap();
+}
+
+#[test]
+fn media_jpeg_alpha_flattens_onto_white() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, _config_dir, _captured, _stub_port) = fixture();
+    let ws = dir.to_string_lossy().replace('\\', "/");
+    write_alpha_png(&dir.join("alpha.png"));
+    let req = team_lifecycle_request("sess_media_alpha", &ws);
+    crate::rune_natives::grant_session("sess_media_alpha");
+    let tc = ToolCallAccum {
+        id: "alpha-jpeg".to_string(),
+        name: "media_transform".to_string(),
+        args_text: String::new(),
+    };
+    let (out, is_error) = crate::media_tools::execute_media_transform(
+        &req,
+        &tc,
+        &serde_json::json!({
+            "inputPath": "alpha.png",
+            "outputPath": "alpha.jpg",
+            "operation": "convert"
+        }),
+        "test alpha flatten",
+    );
+    assert!(!is_error, "{out}");
+    assert!(out.contains("\"status\":\"ok\""), "{out}");
+    let jpg = dir.join("alpha.jpg");
+    let decoded = std::process::Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            jpg.to_str().unwrap(),
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "pipe:1",
+        ])
+        .output()
+        .expect("ffmpeg decode");
+    assert!(
+        decoded.status.success(),
+        "decode failed: {}",
+        String::from_utf8_lossy(&decoded.stderr)
+    );
+    assert!(decoded.stdout.len() >= 3, "missing decoded pixel");
+    let (r, g, b) = (decoded.stdout[0], decoded.stdout[1], decoded.stdout[2]);
+    assert!(
+        r > 200 && g > 80 && b > 80,
+        "half-transparent red over white should be pink-ish, got rgb=({r},{g},{b})"
+    );
+
+    let (compressed, compressed_error) = crate::media_tools::execute_media_transform(
+        &req,
+        &tc,
+        &serde_json::json!({
+            "inputPath": "alpha.png",
+            "outputPath": "alpha-compressed.jpg",
+            "operation": "compress"
+        }),
+        "test alpha compress",
+    );
+    assert!(!compressed_error, "{compressed}");
+    assert!(
+        compressed.contains("JPEG flattens transparency onto white."),
+        "{compressed}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn media_tools_flow() {
     let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -7183,6 +7603,26 @@ fn selfdev_tools_flow() {
     let vdir = versions[0].path();
     assert!(vdir.join("SKILL.md").exists(), "SKILL.md artifact written");
     assert!(vdir.join("record.json").exists(), "record.json written");
+    let version_line = vdir
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    let stats_path = format!(
+        "{config_dir}/workspaces/{}/skill-stats.json",
+        crate::daemon_exec::workspace_id_for(&ws)
+    );
+    let stats_text = std::fs::read_to_string(&stats_path).expect("skill stats written");
+    let stats: Value = serde_json::from_str(&stats_text).unwrap();
+    let metric_entry = &stats["skills"]["ws-reconnect"];
+    assert!(
+        metric_entry["lastSynthesized"].as_i64().unwrap_or(0) > 0,
+        "lastSynthesized recorded: {stats_text}"
+    );
+    assert!(
+        metric_entry["versions"][&version_line].is_object(),
+        "version metric created for {version_line}: {stats_text}"
+    );
     let skill_md = std::fs::read_to_string(vdir.join("SKILL.md")).unwrap();
     assert!(skill_md.contains("name: ws-reconnect"), "frontmatter name");
     assert!(skill_md.contains("Fix flaky websocket reconnects"), "task in body");
@@ -7358,6 +7798,32 @@ fn prompt_context_injection() {
             main_req.contains("LEDGER-MARKER-27"),
             "ledger content missing"
         );
+        let position = |needle: &str| {
+            main_req
+                .find(needle)
+                .unwrap_or_else(|| panic!("missing prompt section marker: {needle}"))
+        };
+        let ledger_pos = position("# WORK LEDGER (persisted work state)");
+        let pinned_pos = position("📌 PINNED KNOWLEDGE FROM PAST SESSIONS:");
+        let shared_pos = position("### PROJECT AGENT MEMORIES (this workspace):");
+        let selfdev_pos = position("=== WORKSPACE OPERATIONAL LESSONS ===");
+        assert!(
+            ledger_pos < pinned_pos
+                && pinned_pos < shared_pos
+                && shared_pos < selfdev_pos,
+            "prompt section order must match TS budgeted order: ledger={ledger_pos}, pinned={pinned_pos}, shared={shared_pos}, selfdev={selfdev_pos}"
+        );
+    }
+    {
+        let conn = Connection::open(format!("{config_dir}/history.db")).unwrap();
+        let injected: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM selfdev_feedback WHERE workspace = ?1 AND session_id = ?2 AND lesson_id = 'lesson-active' AND version = 2 AND metric = 'injected'",
+                rusqlite::params![ws, sid],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        assert_eq!(injected, 1, "injected selfdev lesson telemetry recorded once");
     }
     unsubscribe_events(sub_id);
 
@@ -9496,7 +9962,274 @@ fn chrome_extras_flow() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn search_journal_prompts_for_missing_key_and_persists_it() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, config_dir, _captured, _stub_port) = fixture();
+    let ws = dir.to_string_lossy().replace('\\', "/");
+    std::fs::write(Path::new(&config_dir).join("model-config.json"), "{}").unwrap();
+    let old_core = std::env::var("SUPERAGENT_JOURNAL_CORE_URL").ok();
+    let old_web = std::env::var("SUPERAGENT_WEB_SEARCH_URL").ok();
+    std::env::set_var(
+        "SUPERAGENT_JOURNAL_CORE_URL",
+        "http://127.0.0.1:1/core?q={query}&limit={limit}",
+    );
+    std::env::set_var("SUPERAGENT_WEB_SEARCH_URL", "http://127.0.0.1:1/?q={query}");
+
+    let sid = "sess_journal_key_prompt";
+    let (sub_id, rx) = subscribe_events(Some(sid.to_string()), Some(ws.clone()));
+    let req = team_lifecycle_request(sid, &ws);
+    let worker = std::thread::spawn(move || {
+        crate::web_tools::execute_search_journal(
+            &req,
+            &serde_json::json!({"query": "parity", "provider": "core", "limit": 1}),
+        )
+    });
+
+    let first = collect_events(&rx, 30, |e| event_type(e) == "question_required")
+        .into_iter()
+        .find(|e| event_type(e) == "question_required")
+        .expect("missing-key question");
+    assert_eq!(
+        first["question"],
+        "CORE API Key is not configured. CORE requires an API key to search. Enter one?"
+    );
+    assert_eq!(
+        first["options"],
+        serde_json::json!(["No, skip CORE", "Yes, enter key now"])
+    );
+    let first_id = first["questionId"].as_str().unwrap().to_string();
+    assert!(
+        crate::rune_natives::sa_resolve_question(
+            &first_id,
+            &serde_json::to_string("Yes, enter key now").unwrap()
+        ),
+        "first question must resolve"
+    );
+
+    let second = collect_events(&rx, 30, |e| event_type(e) == "question_required")
+        .into_iter()
+        .find(|e| event_type(e) == "question_required")
+        .expect("key-entry question");
+    assert_eq!(second["question"], "Enter your CORE API Key:");
+    assert_eq!(second["inputType"], "text");
+    let second_id = second["questionId"].as_str().unwrap().to_string();
+    assert!(
+        crate::rune_natives::sa_resolve_question(
+            &second_id,
+            &serde_json::to_string(" core-test-key-123 ").unwrap()
+        ),
+        "key question must resolve"
+    );
+    let _ = worker.join().expect("journal worker");
+
+    let saved = std::fs::read_to_string(Path::new(&config_dir).join("model-config.json")).unwrap();
+    let config: Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(config["coreKey"], "core-test-key-123", "{saved}");
+    unsubscribe_events(sub_id);
+    match old_core {
+        Some(v) => std::env::set_var("SUPERAGENT_JOURNAL_CORE_URL", v),
+        None => std::env::remove_var("SUPERAGENT_JOURNAL_CORE_URL"),
+    }
+    match old_web {
+        Some(v) => std::env::set_var("SUPERAGENT_WEB_SEARCH_URL", v),
+        None => std::env::remove_var("SUPERAGENT_WEB_SEARCH_URL"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn inspect_session_supports_scoped_fuzzy_and_recent_lookup() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, config_dir, _captured, _stub_port) = fixture();
+    let ws = dir.to_string_lossy().replace('\\', "/");
+    let other_dir = dir.join("other-workspace");
+    std::fs::create_dir_all(&other_dir).unwrap();
+    let other_ws = other_dir.to_string_lossy().replace('\\', "/");
+    {
+        let conn = Connection::open(format!("{config_dir}/history.db")).unwrap();
+        for (id, name, wd, last_modified) in [
+            ("sess_10001_alpha", "Falcon Alpha", ws.as_str(), 2000i64),
+            ("sess_10002_beta", "Falcon Beta", ws.as_str(), 3000i64),
+            ("sess_10003_other", "Falcon Other", other_ws.as_str(), 4000i64),
+        ] {
+            conn.execute(
+                "INSERT INTO sessions (id, file_path, display_name, message_count, last_modified, working_directory) VALUES (?1, ?2, ?3, 0, ?4, ?5)",
+                rusqlite::params![id, format!("{wd}/{id}.json"), name, last_modified, wd],
+            )
+            .unwrap();
+        }
+    }
+    let req = team_lifecycle_request("sess_inspect_lookup", &ws);
+    let (recent, err) = crate::history_tools::execute_inspect_session(
+        &req,
+        &serde_json::json!({"session": "recent", "include_messages": false}),
+    );
+    assert!(!err, "{recent}");
+    assert!(recent.contains("Session: sess_10002_beta"), "{recent}");
+    assert!(!recent.contains("sess_10003_other"), "{recent}");
+
+    let (fuzzy, err) = crate::history_tools::execute_inspect_session(
+        &req,
+        &serde_json::json!({"session": "Falcon Alpha", "include_messages": false}),
+    );
+    assert!(!err, "{fuzzy}");
+    assert!(fuzzy.contains("Session: sess_10001_alpha"), "{fuzzy}");
+
+    let (scoped, err) = crate::history_tools::execute_inspect_session(
+        &req,
+        &serde_json::json!({"session": "Falcon Other", "include_messages": false}),
+    );
+    assert!(!err, "{scoped}");
+    assert!(
+        scoped.contains("could not be found in history database"),
+        "fuzzy lookup must stay inside the workspace scope: {scoped}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn workspace_identifier_and_subpath_branches_match_ts() {
+    let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+    let subpath = |engine: &mut Engine, child: &str, parent: &str| -> bool {
+        crate::host::eval_core_bool(engine, "is_subpath", child, parent)
+    };
+    assert!(subpath(
+        &mut engine,
+        "ssh://User@Host:22/work/a/b",
+        "ssh://user@host:22/work/a/"
+    ));
+    assert!(!subpath(
+        &mut engine,
+        "ssh://user@other:22/work/a",
+        "ssh://user@host:22/work"
+    ));
+    assert!(subpath(&mut engine, "chain:demo", "chain:DEMO"));
+    assert!(!subpath(&mut engine, "chain:demo", "chain:demo/sub"));
+    let local_child = format!("{}/repo/sub", std::env::temp_dir().to_string_lossy());
+    let local_parent = format!("{}/repo", std::env::temp_dir().to_string_lossy());
+    assert!(subpath(&mut engine, &local_child, &local_parent));
+    let ident = crate::host::eval_core_string(&mut engine, "workspace_identifier", "chain:DemoChain");
+    assert_eq!(ident, "chain:DemoChain");
+    let ssh_ident = crate::host::eval_core_string(
+        &mut engine,
+        "workspace_identifier",
+        "ssh://User@Host:22/work",
+    );
+    assert_eq!(ssh_ident, "ssh://User@Host:22/work");
+}
+
+#[test]
+fn workspace_chain_active_node_lookup_matches_ts() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, config_dir, _captured, _stub_port) = fixture();
+    let ws = dir.to_string_lossy().replace('\\', "/");
+    let node_sub = format!("{ws}/pkg/sub");
+    let other = std::env::temp_dir()
+        .join(format!("sa-u5-outside-{}", std::process::id()))
+        .to_string_lossy()
+        .replace('\\', "/");
+    std::fs::write(
+        Path::new(&config_dir).join("model-config.json"),
+        serde_json::json!({
+            "workspaceChains": [{
+                "id": "demo",
+                "name": "Demo",
+                "nodes": [{"id": "n1", "type": "local", "path": ws}],
+                "primaryNodeId": "n1",
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+    let subpath = |engine: &mut Engine, child: &str, parent: &str| {
+        crate::host::eval_core_bool(engine, "is_subpath", child, parent)
+    };
+    assert!(subpath(&mut engine, "chain:demo", &node_sub));
+    assert!(subpath(&mut engine, &node_sub, "chain:demo"));
+    assert!(subpath(&mut engine, "chain:demo", "chain:DEMO"));
+    assert!(!subpath(&mut engine, "chain:demo", &other));
+    assert!(!subpath(&mut engine, &other, "chain:demo"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn active_workspace_chain_nodes_contribute_skill_dirs() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, config_dir, _captured, _stub_port) = fixture();
+    let ws = dir.to_string_lossy().replace('\\', "/");
+    let node_dir = std::env::temp_dir().join(format!("sa-u144-chain-node-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&node_dir);
+    let skill_dir = node_dir.join(".agents/skills/chain-node-skill");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: chain-node-skill\ndescription: Skill from an active workspace chain node\n---\nCHAIN-SKILL-BODY\n",
+    )
+    .unwrap();
+    let node_path = node_dir.to_string_lossy().replace('\\', "/");
+    let normalized_ws = crate::host::resolve_path(&ws)
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_lowercase();
+    std::fs::write(
+        Path::new(&config_dir).join("model-config.json"),
+        serde_json::json!({
+            "workspaceChains": [{
+                "id": "chain1",
+                "name": "Chain One",
+                "nodes": [
+                    {"id": "n1", "type": "local", "path": ws},
+                    {"id": "n2", "type": "local", "path": node_path},
+                ],
+                "primaryNodeId": "n1",
+            }],
+            "activeWorkspaceChainIds": { normalized_ws: "chain1" }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let req = team_lifecycle_request("sess_chain_skills", &ws);
+    let (out, err) = crate::skill_tools::execute_get_skills(&req, &serde_json::json!({}));
+    assert!(!err, "{out}");
+    assert!(out.contains("chain-node-skill"), "chain node skill missing: {out}");
+    assert!(!out.contains("CHAIN-SKILL-BODY"), "body must not be in list: {out}");
+    let _ = std::fs::remove_dir_all(&node_dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ─── U91/U94: team worker lifecycle and enforced task scope ──────────────────
+
+#[test]
+fn subagent_concurrency_cap_blocks_fifth_running_worker() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, _config_dir, _, _) = fixture();
+    let req = team_lifecycle_request("sess_subagent_cap", ".");
+    {
+        let mut guard = state().lock().unwrap();
+        for i in 0..4 {
+            guard.sub_records.push(SubRecord {
+                id: format!("sub_cap_{i}"),
+                parent_session: "sess_subagent_cap".to_string(),
+                type_name: "researcher".to_string(),
+                role: "researcher".to_string(),
+                status: "running".to_string(),
+                result: None,
+                inbox: Vec::new(),
+                file_scope: Vec::new(),
+            });
+        }
+    }
+    let (out, is_error) = crate::subagent_tools::execute_invoke_subagent(
+        &req,
+        &serde_json::json!({"typeName": "researcher", "prompt": "cap test"}),
+    );
+    assert!(is_error, "{out}");
+    assert!(out.contains("too many concurrent subagents (max 4)"), "{out}");
+    state().lock().unwrap().sub_records.clear();
+    let _ = std::fs::remove_dir_all(&dir);
+}
 
 fn team_lifecycle_request(session_id: &str, workspace: &str) -> TurnRequest {
     TurnRequest {
@@ -14191,6 +14924,17 @@ fn compact_persist_flow() {
         )
         .unwrap_or(0);
     assert!(through > 0, "through_seq watermark recorded: {through}");
+    let session_path: String = conn
+        .query_row(
+            "SELECT file_path FROM sessions WHERE id = ?1",
+            rusqlite::params![sid],
+            |r| r.get(0),
+        )
+        .expect("session row path");
+    let ledger = std::fs::read_to_string(format!("{session_path}.ledger.md"))
+        .expect("work ledger written on compaction");
+    assert!(ledger.contains("# Work ledger"), "ledger header: {ledger}");
+    assert!(ledger.contains("SUMMARY-TEXT"), "summary missing from ledger: {ledger}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -14347,7 +15091,10 @@ fn anthropic_flow() {
     assert_eq!(anthropic_reqs.len(), 2, "anthropic rounds: {}", anthropic_reqs.len());
     let joined = anthropic_reqs.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n---REQ---\n");
     assert!(joined.contains("x-api-key:"), "x-api-key header present");
-    assert!(joined.contains("\"max_tokens\":8192"), "max_tokens present");
+    assert!(
+        joined.contains("\"max_tokens\":4096"),
+        "AI SDK default max_tokens present"
+    );
     assert!(joined.contains("\"cache_control\""), "cache_control present");
     assert!(joined.contains("\"tool_result\""), "tool_result block present");
     assert!(joined.contains("toolu_1"), "tool_use id carried");

@@ -46,6 +46,7 @@ pub(crate) fn run_provider_turn_inner(
         ptype,
         "custom"
             | "openai"
+            | "azure"
             | "openrouter"
             | "opencode"
             | "anthropic"
@@ -575,6 +576,18 @@ fn anthropic_messages_path(prefix: &str) -> String {
     format!("{}/messages", p)
 }
 
+fn azure_chat_path(prefix: &str, model: &str) -> String {
+    // @ai-sdk/azure chat model URL with a configured baseURL:
+    // ${baseURL}/${deployment}/chat/completions?api-version=2025-03-01-preview
+    const AZURE_API_VERSION: &str = "2025-03-01-preview";
+    let base = prefix.trim_end_matches('/');
+    if base.is_empty() {
+        format!("/{model}/chat/completions?api-version={AZURE_API_VERSION}")
+    } else {
+        format!("{base}/{model}/chat/completions?api-version={AZURE_API_VERSION}")
+    }
+}
+
 fn anthropic_translate_body(openai_body: &str) -> String {
     let parsed: Value = serde_json::from_str(openai_body).unwrap_or(Value::Null);
     let model = parsed.get("model").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -673,7 +686,7 @@ fn anthropic_translate_body(openai_body: &str) -> String {
     }
     let mut body = serde_json::json!({
         "model": model,
-        "max_tokens": 8192,
+        "max_tokens": 4096,
         "messages": out_msgs,
         "stream": stream,
     });
@@ -889,8 +902,10 @@ pub(crate) fn provider_http(
     on_event: &mut dyn FnMut(&str, &str),
 ) -> Result<RoundOutcome, String> {
     let (https, host, port, prefix) = parse_provider_url(&req.provider_base_url)?;
-    let anthropic = req.provider_type.to_lowercase().contains("anthropic");
-    let gemini = req.provider_type.to_lowercase().contains("gemini");
+    let provider_type_lower = req.provider_type.to_lowercase();
+    let anthropic = provider_type_lower.contains("anthropic");
+    let gemini = provider_type_lower.contains("gemini");
+    let azure = provider_type_lower.contains("azure");
     let body_owned: String;
     let body_ref: &str = if anthropic {
         body_owned = anthropic_translate_body(body);
@@ -903,6 +918,16 @@ pub(crate) fn provider_http(
     };
     let mut path = if anthropic {
         anthropic_messages_path(&prefix)
+    } else if azure {
+        let model_for_path = serde_json::from_str::<Value>(body)
+            .ok()
+            .and_then(|v| {
+                v.get("model")
+                    .and_then(|m| m.as_str())
+                    .map(|s| s.to_string())
+            })
+            .unwrap_or_default();
+        azure_chat_path(&prefix, &model_for_path)
     } else if gemini {
         let model_for_path = serde_json::from_str::<Value>(body)
             .ok()
@@ -935,7 +960,9 @@ pub(crate) fn provider_http(
             .chars()
             .filter(|c| *c != '\r' && *c != '\n')
             .collect();
-        if anthropic {
+        if azure {
+            head.push_str(&format!("api-key: {safe_key}\r\n"));
+        } else if anthropic {
             head.push_str(&format!("x-api-key: {safe_key}\r\n"));
             head.push_str("anthropic-version: 2023-06-01\r\n");
         } else if gemini {
@@ -1724,5 +1751,91 @@ mod keep_alive_tests {
             .unwrap()
             .sub_records
             .retain(|r| r.id != instance_id);
+    }
+
+    #[test]
+    fn azure_provider_uses_deployment_path_and_api_key_header() {
+        use std::sync::Mutex as StdMutex;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(StdMutex::new(String::new()));
+        let captured_server = captured.clone();
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming().take(1) {
+                let Ok(mut stream) = stream else {
+                    return;
+                };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+                    return;
+                }
+                let mut headers = request_line;
+                let mut length = 0usize;
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).unwrap_or(0) == 0
+                        || header == "\r\n"
+                        || header == "\n"
+                    {
+                        break;
+                    }
+                    headers.push_str(&header);
+                    if let Some((name, value)) = header.split_once(':') {
+                        if name.trim().eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                let mut body = vec![0u8; length];
+                let _ = reader.read_exact(&mut body);
+                *captured_server.lock().unwrap() = headers;
+                let payload = "data: {\"choices\":[{\"delta\":{\"content\":\"azure-ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        let req = crate::host::TurnRequest {
+            session_id: "sess_azure_test".to_string(),
+            workspace: String::new(),
+            client_mode: "tline".to_string(),
+            agent_profile: String::new(),
+            provider_base_url: format!("http://{addr}"),
+            provider_api_key: "az-key".to_string(),
+            provider_model: "deploy1".to_string(),
+            provider_type: "azure".to_string(),
+            provider_error: String::new(),
+            provider_headers: Vec::new(),
+            system_prompt: String::new(),
+            model_limit: 0,
+            working_limit: 0,
+            subagent: None,
+        };
+        let mut on_event = |_kind: &str, _chunk: &str| {};
+        let outcome = provider_http(
+            &req,
+            r#"{"model":"deploy1","messages":[],"stream":true}"#,
+            true,
+            &mut on_event,
+        )
+        .expect("azure provider round");
+        assert_eq!(outcome.text, "azure-ok");
+        let _ = server.join();
+        let headers = captured.lock().unwrap().clone();
+        assert!(
+            headers.starts_with(
+                "POST /deploy1/chat/completions?api-version=2025-03-01-preview HTTP/1.1\r\n"
+            ),
+            "{headers}"
+        );
+        assert!(headers.contains("\r\napi-key: az-key\r\n"), "{headers}");
+        assert!(
+            !headers.to_ascii_lowercase().contains("authorization: bearer"),
+            "{headers}"
+        );
     }
 }

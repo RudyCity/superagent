@@ -66,12 +66,30 @@ pub(crate) fn run_argv_with_timeout(
     }
 }
 
-pub(crate) fn run_shell_command(workspace: &str, command: &str) -> (String, bool) {
+pub(crate) fn run_shell_command_with_timeout(
+    workspace: &str,
+    command: &str,
+    timeout_ms: u64,
+) -> (String, bool) {
     if cfg!(windows) {
-        run_argv(workspace, "cmd", &["/C".to_string(), command.to_string()])
+        run_argv_with_timeout(
+            workspace,
+            "cmd",
+            &["/C".to_string(), command.to_string()],
+            timeout_ms,
+        )
     } else {
-        run_argv(workspace, "/bin/sh", &["-c".to_string(), command.to_string()])
+        run_argv_with_timeout(
+            workspace,
+            "/bin/sh",
+            &["-c".to_string(), command.to_string()],
+            timeout_ms,
+        )
     }
+}
+
+pub(crate) fn run_shell_command(workspace: &str, command: &str) -> (String, bool) {
+    run_shell_command_with_timeout(workspace, command, 120_000)
 }
 
 /// First page (offset 0, 200 matches) of a workspace search. Kept for
@@ -108,7 +126,6 @@ pub(crate) fn search_workspace_page_from(
     use grep_searcher::{sinks::UTF8, BinaryDetection, SearcherBuilder};
     use ignore::WalkBuilder;
 
-    const MAX_MATCHES: usize = 2_000;
     let matcher = match RegexMatcherBuilder::new()
         .case_smart(true)
         .line_terminator(Some(b'\n'))
@@ -146,9 +163,6 @@ pub(crate) fn search_workspace_page_from(
         .build();
     let mut lines: Vec<String> = Vec::new();
     for entry in walker {
-        if lines.len() >= MAX_MATCHES {
-            break;
-        }
         let Ok(entry) = entry else { continue };
         if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
             continue;
@@ -159,7 +173,6 @@ pub(crate) fn search_workspace_page_from(
             .unwrap_or(path)
             .to_string_lossy()
             .replace('\\', "/");
-        let remaining = MAX_MATCHES - lines.len();
         let mut file_lines: Vec<String> = Vec::new();
         let result = searcher.search_path(
             &matcher,
@@ -173,7 +186,7 @@ pub(crate) fn search_workspace_page_from(
                     .unwrap_or(1);
                 let text = line.trim_end_matches(['\r', '\n']);
                 file_lines.push(format!("{}:{}:{}:{}", display, line_number, column, text));
-                Ok(file_lines.len() < remaining)
+                Ok(true)
             }),
         );
         if result.is_ok() {
@@ -251,6 +264,28 @@ mod tests {
     }
 
     #[test]
+    fn pagination_has_no_2000_match_collection_cap_like_ts() {
+        let root = std::env::temp_dir().join(format!("sa-search-caplimit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("big.txt"), "needle\n".repeat(2100)).unwrap();
+        let root_str = root.to_string_lossy().replace('\\', "/");
+
+        let page = search_workspace_page(&root_str, "needle", 0, 200);
+        assert!(page.contains("More matches: 1900."), "{page}");
+        assert!(page.contains("(total 2100)."), "{page}");
+
+        let tail = search_workspace_page(&root_str, "needle", 2000, 200);
+        assert_eq!(tail.lines().count(), 100, "{tail}");
+        assert!(
+            tail.lines().all(|line| line.starts_with("big.txt:")),
+            "offset 2000 must still return real matches: {tail}"
+        );
+        assert!(!tail.contains("Next offset="), "{tail}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn ignore_hidden_gitignore_and_default_excluded_dirs() {
         let root =
             std::env::temp_dir().join(format!("sa-search-ignore-{}", std::process::id()));
@@ -297,6 +332,23 @@ mod tests {
         assert!(
             started.elapsed() < std::time::Duration::from_secs(4),
             "timeout should kill the child promptly"
+        );
+    }
+
+    #[test]
+    fn run_shell_command_honors_timeout() {
+        #[cfg(windows)]
+        let command = "ping -n 6 127.0.0.1 >nul";
+        #[cfg(not(windows))]
+        let command = "sleep 5";
+
+        let started = std::time::Instant::now();
+        let (out, is_error) = super::run_shell_command_with_timeout(".", command, 200);
+        assert!(is_error, "{out}");
+        assert!(out.contains("timed out"), "{out}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(4),
+            "shell timeout should kill the child promptly"
         );
     }
 }

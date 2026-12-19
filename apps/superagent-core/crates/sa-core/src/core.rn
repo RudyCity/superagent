@@ -97,10 +97,23 @@ fn is_subpath(child, parent) {
     let c = s_trim(child);
     let p = s_trim(parent);
     if is_chain(c) || is_chain(p) {
-        return s_lower(c) == s_lower(p);
+        if s_lower(c) == s_lower(p) {
+            return true;
+        }
+        let chain_ref = if is_chain(c) { c } else { p };
+        let phys = if is_chain(c) { p } else { c };
+        return sa_chain_node_matches(chain_ref, phys);
     }
     let cs = is_ssh(c);
     let ps = is_ssh(p);
+    if cs != ps {
+        if cs {
+            let cp = ssh_parts(c);
+            return sa_mixed_ssh_subpath(cp.path, p);
+        }
+        let pp = ssh_parts(p);
+        return sa_mixed_ssh_subpath(pp.path, c);
+    }
     if cs && ps {
         let cp = ssh_parts(c);
         let pp = ssh_parts(p);
@@ -119,12 +132,11 @@ fn is_subpath(child, parent) {
         }
         return cpath == ppath || s_starts_with(cpath, ppath + "/");
     }
-    if cs != ps {
-        // Mixed ssh/local never matches outside an SSH workspace mode (U5).
-        return false;
-    }
-    let rc = trim_trailing_slash(s_lower(sa_resolve_path(c)));
-    let rp = trim_trailing_slash(s_lower(sa_resolve_path(p)));
+    let rc_raw = trim_trailing_slash(sa_resolve_path(c));
+    let rp_raw = trim_trailing_slash(sa_resolve_path(p));
+    // TS normalizeAndCheckSubpath lowercases local paths on win32 only.
+    let rc = if sa_platform() == "windows" { s_lower(rc_raw) } else { rc_raw };
+    let rp = if sa_platform() == "windows" { s_lower(rp_raw) } else { rp_raw };
     rc == rp || s_starts_with(rc, rp + "/")
 }
 
@@ -337,8 +349,14 @@ fn history_route(req) {
     if sid == "" {
         sid = js(jget(query, "id"));
     }
-    // No sessionId: the TS Core falls back to the active in-memory session,
-    // which does not exist until slice 4 (U9). Slice behavior: empty shape.
+    // No sessionId: the TS Core falls back to the active session resolved from
+    // the request workspace/client mode (resolveSession in server.ts).
+    if sid == "" {
+        let active = resolve_session_rune(req, "");
+        if active.found {
+            sid = active.session_id;
+        }
+    }
     if sid == "" {
         return resp(200, empty_history_body());
     }
@@ -381,7 +399,8 @@ fn history_route(req) {
         if js(jget(dec, "ok")) == "true" {
             content_json = js(jget(dec, "json"));
         }
-        let obj = "{\"role\":" + jstr(js(jget(m, "role"))) + ",\"content\":" + content_json;
+        let role = js(jget(m, "role"));
+        let obj = "{\"role\":" + jstr(role) + ",\"content\":" + content_json;
         for field in ["toolCalls", "toolResults"] {
             let stored = jget(m, field);
             if jtype(stored) == "string" && js(stored) != "" {
@@ -395,6 +414,14 @@ fn history_route(req) {
         let turn_text = if jtype(turn_json) == "null" { "null" } else { jstr(js(turn_json)) };
         obj = obj + ",\"turnId\":" + turn_text;
         obj = obj + ",\"timestamp\":" + format!("{}", ji(jget(m, "timestamp")));
+        // Visual content contract v1: TS attaches validated blocks to string
+        // user/assistant messages (attachVisualBlocks in visualBlocks.ts).
+        if (role == "user" || role == "assistant") && jtype(content_json) == "string" {
+            let visual = sa_visual_blocks(js(content_json));
+            if visual != "" && visual != "[]" {
+                obj = obj + ",\"blocks\":" + visual;
+            }
+        }
         obj = obj + "}";
         items.push(obj);
         i += 1;
@@ -1409,22 +1436,25 @@ fn build_system_prompt(workspace, session_id, msg_json, client_mode, agent_profi
             }
         }
     }
-    let memory_notice = sa_shared_memory_notice(workspace, session_id);
-    if s_trim(memory_notice) != "" {
-        parts.push(s_trim(memory_notice));
+    // TS buildBudgetedPromptContext order: work-ledger, pinned-knowledge,
+    // shared-memory, selfdev-lessons (workspace-chain/dev-hook are unported).
+    let simple_turn = sa_turn_is_simple_conversation(msg_json);
+    let ctx_sections = sa_prompt_context_sections(workspace, session_id, simple_turn);
+    let ledger_notice = js(jget(ctx_sections, "workLedger"));
+    if ledger_notice != "" {
+        parts.push(ledger_notice);
     }
-    let ctx_sections = sa_prompt_context_sections(workspace, session_id);
     let pinned_notice = js(jget(ctx_sections, "pinned"));
     if pinned_notice != "" {
         parts.push(pinned_notice);
     }
+    let memory_notice = sa_shared_memory_notice(workspace, session_id, simple_turn);
+    if s_trim(memory_notice) != "" {
+        parts.push(s_trim(memory_notice));
+    }
     let selfdev_notice = js(jget(ctx_sections, "selfdev"));
     if selfdev_notice != "" {
         parts.push(selfdev_notice);
-    }
-    let ledger_notice = js(jget(ctx_sections, "workLedger"));
-    if ledger_notice != "" {
-        parts.push(ledger_notice);
     }
     // ContextBuilder remainder (slice 80): brain notices, running processes,
     // task-scoped modules, execution guidance. TS places resume/scratchpad/
@@ -1435,7 +1465,7 @@ fn build_system_prompt(workspace, session_id, msg_json, client_mode, agent_profi
     if s_trim(time_ctx) != "" {
         parts.push(s_trim(time_ctx));
     }
-    let brain_ctx = sa_brain_context(session_id);
+    let brain_ctx = sa_brain_context(session_id, simple_turn);
     let brain_ws_notice = js(jget(brain_ctx, "workspaceNotice"));
     if brain_ws_notice != "" {
         parts.push(brain_ws_notice);

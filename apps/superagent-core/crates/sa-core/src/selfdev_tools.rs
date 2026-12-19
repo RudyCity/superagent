@@ -1,6 +1,7 @@
 // Selfdev family: lesson store, injection block, review/synthesize
 // executors and feedback reads (TS slices 25+ port).
 use std::path::Path;
+use std::sync::OnceLock;
 
 use serde_json::Value;
 
@@ -12,7 +13,7 @@ use crate::host::{
     rand_hex, redact_memory_secrets_cap, slash_norm_path, TurnRequest,
 };
 
-pub(crate) fn selfdev_injection_block(workspace: &str) -> String {
+pub(crate) fn selfdev_injection_block(workspace: &str, session_id: &str) -> String {
     let cfg = selfdev_config_full();
     if !cfg.0 || !cfg.1 {
         return String::new();
@@ -50,6 +51,7 @@ pub(crate) fn selfdev_injection_block(workspace: &str) -> String {
     if lessons.is_empty() {
         return String::new();
     }
+    selfdev_record_injected(workspace, session_id, &lessons);
     let mut lines: Vec<String> = vec![
         "=== WORKSPACE OPERATIONAL LESSONS ===".to_string(),
         "The following advisory lessons were previously verified and approved for this workspace:"
@@ -73,6 +75,49 @@ pub(crate) fn selfdev_injection_block(workspace: &str) -> String {
     );
     lines.push("=====================================".to_string());
     lines.join("\n")
+}
+
+const SELFDEV_FEEDBACK_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS selfdev_feedback (
+  workspace TEXT NOT NULL, session_id TEXT NOT NULL, lesson_id TEXT NOT NULL,
+  version INTEGER NOT NULL, metric TEXT NOT NULL, ts INTEGER NOT NULL,
+  PRIMARY KEY (workspace, session_id, lesson_id, version, metric)
+);
+CREATE INDEX IF NOT EXISTS idx_selfdev_feedback_lesson ON selfdev_feedback(workspace, lesson_id);
+";
+
+fn selfdev_record_injected(workspace: &str, session_id: &str, lessons: &[Value]) {
+    if workspace.trim().is_empty()
+        || workspace.chars().count() > 200
+        || session_id.trim().is_empty()
+        || session_id.chars().count() > 200
+    {
+        return;
+    }
+    let Ok(conn) = open_rw() else {
+        return;
+    };
+    let _ = conn.execute_batch(SELFDEV_FEEDBACK_SCHEMA);
+    let now = now_ms_i64();
+    for lesson in lessons {
+        let Some(id) = lesson.get("id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if id.trim().is_empty() || id.chars().count() > 200 {
+            continue;
+        }
+        let Some(version) = lesson
+            .get("version")
+            .and_then(|v| v.as_i64())
+            .filter(|v| *v >= 1)
+        else {
+            continue;
+        };
+        let _ = conn.execute(
+            "INSERT OR IGNORE INTO selfdev_feedback (workspace, session_id, lesson_id, version, metric, ts) VALUES (?1,?2,?3,?4,'injected',?5)",
+            rusqlite::params![workspace, session_id, id, version, now],
+        );
+    }
 }
 
 fn selfdev_config_full() -> (bool, bool, Option<String>) {
@@ -424,30 +469,66 @@ fn selfdev_is_valid_lesson(v: &Value) -> bool {
     v.get("retiredAt").is_none() && v.get("retiredReason").is_none()
 }
 
+fn review_reason_re(cell: &'static OnceLock<regex::Regex>, pattern: &str) -> &'static regex::Regex {
+    cell.get_or_init(|| regex::Regex::new(pattern).expect("redactReviewReason regex"))
+}
+
+/// Port of TS `redactReviewReason` (src/core/selfdev/reviewService.ts:38-45).
+/// Replacement order and marker spellings match TS exactly: private-key
+/// blocks, Bearer/Basic auth, sk-/gh*/github_pat_/AKIA/xox tokens, then URLs
+/// as [URL REDACTED], every other hit as [REDACTED], then trim + a
+/// 500-character cap. Word boundaries use ASCII semantics like JS `\b`.
 fn selfdev_redact_reason(input: &str) -> String {
-    let redacted = redact_memory_secrets_cap(input.trim(), 100_000);
-    // Strip URLs (TS redactReviewReason replaces them with [URL REDACTED]).
-    let mut out = String::with_capacity(redacted.len());
-    let mut rest = redacted.as_str();
-    loop {
-        let http_at = rest.find("http://").or_else(|| rest.find("https://"));
-        match http_at {
-            None => {
-                out.push_str(rest);
-                break;
-            }
-            Some(idx) => {
-                out.push_str(&rest[..idx]);
-                out.push_str("[URL REDACTED]");
-                let after = &rest[idx..];
-                match after.find(|c: char| c.is_whitespace() || c == ')') {
-                    Some(end) => rest = &after[end..],
-                    None => break,
-                }
-            }
-        }
+    static PRIVATE_KEY: OnceLock<regex::Regex> = OnceLock::new();
+    static AUTH: OnceLock<regex::Regex> = OnceLock::new();
+    static TOKENS: OnceLock<regex::Regex> = OnceLock::new();
+    static URL: OnceLock<regex::Regex> = OnceLock::new();
+    let keyed = review_reason_re(
+        &PRIVATE_KEY,
+        r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z]+ )?PRIVATE KEY-----|$)",
+    )
+    .replace_all(input.trim(), "[REDACTED]")
+    .into_owned();
+    let authed = review_reason_re(
+        &AUTH,
+        r"(?i)(?-u:\b)(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=:-]+",
+    )
+    .replace_all(&keyed, "[REDACTED]")
+    .into_owned();
+    let tokened = review_reason_re(
+        &TOKENS,
+        r"(?-u:\b)(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|AKIA[A-Z0-9]{16}|xox[baprs]-[A-Za-z0-9-]{8,})(?-u:\b)",
+    )
+    .replace_all(&authed, "[REDACTED]")
+    .into_owned();
+    let urled = review_reason_re(&URL, r"(?i)https?://[^\s)\]}]+")
+        .replace_all(&tokened, "[URL REDACTED]")
+        .into_owned();
+    urled.chars().take(500).collect()
+}
+
+#[cfg(test)]
+mod review_redaction_tests {
+    use super::selfdev_redact_reason;
+
+    #[test]
+    fn review_reason_uses_ts_markers_and_caps_at_500_chars() {
+        let input =
+            "Bearer abc.def.ghi key=sk-abcdefgh12345678 see https://example.com/secret?q=1 then";
+        let out = selfdev_redact_reason(input);
+        assert!(out.contains("[REDACTED]"), "{out}");
+        assert!(!out.contains("[REDACTED_AUTH]"), "{out}");
+        assert!(out.contains("[URL REDACTED]"), "{out}");
+        assert!(!out.contains("sk-abcdefgh12345678"), "{out}");
+        assert!(!out.contains("https://"), "{out}");
+
+        let pem = "-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----";
+        assert_eq!(selfdev_redact_reason(pem), "[REDACTED]");
+        assert_eq!(
+            selfdev_redact_reason(&"x".repeat(600)).chars().count(),
+            500
+        );
     }
-    out.chars().take(500).collect()
 }
 
 fn selfdev_append_decision(
@@ -529,6 +610,304 @@ CREATE TABLE IF NOT EXISTS selfdev_events (
 CREATE INDEX IF NOT EXISTS selfdev_events_workspace_time ON selfdev_events(workspace, ts DESC, id DESC);
 ";
 
+fn event_secret_patterns() -> &'static Vec<regex::Regex> {
+    static PATTERNS: OnceLock<Vec<regex::Regex>> = OnceLock::new();
+    PATTERNS.get_or_init(|| {
+        let raw: [&str; 6] = [
+            r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z]+ )?PRIVATE KEY-----|$)",
+            r"(?i)(?-u:\b)(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=:-]+",
+            r"(?-u:\b)(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|AKIA[A-Z0-9]{16}|xox[baprs]-[A-Za-z0-9-]{8,})(?-u:\b)",
+            r"(?-u:\b)eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?-u:\b)",
+            r#"(?i)(?-u:\b)(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|authorization|cookie|client[_-]?secret)(?-u:\b)["']?\s*[:=]\s*(?:"[^"\n]*"|'[^'\n]*'|[^\s,;&}]+)"#,
+            r"(?i)(?-u:\b)[a-z][a-z0-9+.-]*://[^\s/@:]+:[^\s/@]+@",
+        ];
+        raw.iter()
+            .map(|p| regex::Regex::new(p).expect("event validation regex"))
+            .collect()
+    })
+}
+
+fn event_redact(text: &str, count: &mut u64) -> String {
+    let mut out = text.to_string();
+    for re in event_secret_patterns() {
+        out = re
+            .replace_all(&out, |_caps: &regex::Captures| {
+                *count += 1;
+                "[REDACTED]".to_string()
+            })
+            .into_owned();
+    }
+    out
+}
+
+fn event_text(value: &Value, max: usize) -> Option<String> {
+    let s = value.as_str()?;
+    if s.trim().is_empty() || s.encode_utf16().count() > max {
+        return None;
+    }
+    if s.chars().any(|c| {
+        matches!(
+            c,
+            '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{7f}'
+        )
+    }) {
+        return None;
+    }
+    Some(s.to_string())
+}
+
+fn event_identity(value: &Value, max: usize) -> Option<String> {
+    let result = event_text(value, max)?;
+    let mut count = 0u64;
+    if event_redact(&result, &mut count) != result {
+        return None;
+    }
+    Some(result)
+}
+
+fn event_int(value: &Value, max: i64) -> Option<i64> {
+    let n = value.as_i64()?;
+    if n < 0 || n > max {
+        return None;
+    }
+    Some(n)
+}
+
+fn event_string_list(
+    value: Option<&Value>,
+    count: usize,
+    length: usize,
+) -> Option<Vec<String>> {
+    let Some(value) = value else {
+        return Some(Vec::new());
+    };
+    let arr = value.as_array()?;
+    if arr.len() > count {
+        return None;
+    }
+    let mut result: Vec<String> = Vec::new();
+    for item in arr {
+        let text = event_text(item, length)?;
+        if !result.contains(&text) {
+            result.push(text);
+        }
+    }
+    Some(result)
+}
+
+fn event_sensitive_key(key: &str) -> bool {
+    let normalized: String = key
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if ["secret", "password", "passwd", "token", "apikey", "authorization", "cookie", "credential", "privatekey"]
+        .iter()
+        .any(|needle| normalized.contains(needle))
+    {
+        return true;
+    }
+    matches!(
+        normalized.as_str(),
+        "transcript"
+            | "rawtranscript"
+            | "messages"
+            | "conversation"
+            | "prompt"
+            | "rawprompt"
+            | "completion"
+            | "stdout"
+            | "stderr"
+            | "rawoutput"
+            | "rawinput"
+            | "command"
+            | "commandline"
+            | "input"
+            | "output"
+            | "body"
+            | "content"
+    )
+}
+
+fn event_walk(
+    value: &Value,
+    depth: usize,
+    nodes: &mut usize,
+    budget: &mut usize,
+    count: &mut u64,
+) -> Option<Value> {
+    *nodes += 1;
+    if *nodes > 2048 || depth > 8 {
+        return None;
+    }
+    match value {
+        Value::Null | Value::Bool(_) => {
+            *budget += 5;
+            if *budget > 16384 {
+                return None;
+            }
+            Some(value.clone())
+        }
+        Value::Number(n) => {
+            *budget += n.to_string().len() + 1;
+            if *budget > 16384 {
+                return None;
+            }
+            Some(value.clone())
+        }
+        Value::String(s) => {
+            *budget += s.encode_utf16().count() + 2;
+            if *budget > 16384 {
+                return None;
+            }
+            Some(Value::String(event_redact(s, count)))
+        }
+        Value::Array(arr) => {
+            if arr.len() > 2048 {
+                return None;
+            }
+            *budget += 2;
+            if *budget > 16384 {
+                return None;
+            }
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                *budget += 1;
+                if *budget > 16384 {
+                    return None;
+                }
+                out.push(event_walk(item, depth + 1, nodes, budget, count)?);
+            }
+            Some(Value::Array(out))
+        }
+        Value::Object(obj) => {
+            *budget += 2;
+            if *budget > 16384 {
+                return None;
+            }
+            let mut clean = serde_json::Map::new();
+            for (key, child) in obj {
+                *budget += key.encode_utf16().count() + 4;
+                if *budget > 16384 {
+                    return None;
+                }
+                let sanitized = event_walk(child, depth + 1, nodes, budget, count)?;
+                let clean_key = event_redact(key, count);
+                if clean.contains_key(&clean_key) {
+                    return None;
+                }
+                let out = if event_sensitive_key(key) {
+                    *count += 1;
+                    Value::String("[REDACTED]".to_string())
+                } else {
+                    sanitized
+                };
+                clean.insert(clean_key, out);
+            }
+            Some(Value::Object(clean))
+        }
+    }
+}
+
+/// TS `SelfDevEventStore.decode` / `validateEvent` port for stored evidence.
+fn selfdev_decode_event(parsed: Value, workspace: &str) -> Option<Value> {
+    let mut obj = parsed.as_object().cloned()?;
+    let base_redactions = obj.get("redactionCount").and_then(|v| event_int(v, 9_007_199_254_740_991))?;
+    obj.remove("redactionCount");
+    let allowed = [
+        "id", "ts", "sessionId", "workspace", "kind", "summary", "evidence", "tags", "payload",
+    ];
+    if obj.keys().any(|k| !allowed.contains(&k.as_str())) {
+        return None;
+    }
+    let data = Value::Object(obj);
+    let ws = event_identity(data.get("workspace")?, 200)?;
+    if ws != workspace {
+        return None;
+    }
+    let id = match data.get("id") {
+        Some(v) => event_identity(v, 200)?,
+        None => new_uuid(),
+    };
+    let session_id = event_identity(data.get("sessionId")?, 200)?;
+    let ts = match data.get("ts") {
+        Some(v) => event_int(v, 9_007_199_254_740_991)?,
+        None => now_ms_i64(),
+    };
+    let kind = data.get("kind")?.as_str()?;
+    let kinds = [
+        "task_started",
+        "task_completed",
+        "task_incomplete",
+        "task_failed",
+        "task_aborted",
+        "command_executed",
+        "test_result",
+        "build_result",
+        "review_finding",
+        "user_feedback",
+        "lesson_proposed",
+        "lesson_approved",
+        "lesson_retired",
+        "custom",
+    ];
+    if !kinds.contains(&kind) {
+        return None;
+    }
+    let raw_summary = event_text(data.get("summary")?, 2000)?;
+    let mut count = 0u64;
+    let summary = event_redact(&raw_summary, &mut count);
+    if event_text(&Value::String(summary.clone()), 2000).is_none() {
+        return None;
+    }
+    let evidence = event_string_list(data.get("evidence"), 20, 200)?;
+    let evidence: Vec<Value> = evidence
+        .into_iter()
+        .map(|v| Value::String(event_redact(&v, &mut count)))
+        .collect();
+    let evidence = event_string_list(Some(&Value::Array(evidence)), 20, 200)?;
+    let tags = event_string_list(data.get("tags"), 20, 64)?;
+    let tags: Vec<Value> = tags
+        .into_iter()
+        .map(|v| Value::String(event_redact(&v, &mut count)))
+        .collect();
+    let tags = event_string_list(Some(&Value::Array(tags)), 20, 64)?;
+    let payload = match data.get("payload") {
+        Some(v) if v.is_object() => {
+            let mut nodes = 0usize;
+            let mut budget = 0usize;
+            let walked = event_walk(v, 0, &mut nodes, &mut budget, &mut count)?;
+            let serialized = serde_json::to_string(&walked).ok()?;
+            if serialized.encode_utf16().count() > 16384 {
+                return None;
+            }
+            Some(walked)
+        }
+        Some(_) => return None,
+        None => None,
+    };
+    let mut out = serde_json::Map::new();
+    out.insert("id".into(), Value::String(id));
+    out.insert("ts".into(), Value::Number(ts.into()));
+    out.insert("sessionId".into(), Value::String(session_id));
+    out.insert("workspace".into(), Value::String(ws));
+    out.insert("kind".into(), Value::String(kind.to_string()));
+    out.insert("summary".into(), Value::String(summary));
+    out.insert(
+        "evidence".into(),
+        Value::Array(evidence.into_iter().map(Value::String).collect()),
+    );
+    out.insert("tags".into(), Value::Array(tags.into_iter().map(Value::String).collect()));
+    if let Some(payload) = payload {
+        out.insert("payload".into(), payload);
+    }
+    out.insert(
+        "redactionCount".into(),
+        Value::Number((base_redactions + count as i64).into()),
+    );
+    Some(Value::Object(out))
+}
+
 pub(crate) fn selfdev_event_get(workspace: &str, id: &str, enabled: bool) -> Option<Value> {
     if !enabled || id.trim().is_empty() || id.chars().count() > 200 {
         return None;
@@ -547,10 +926,7 @@ pub(crate) fn selfdev_event_get(workspace: &str, id: &str, enabled: bool) -> Opt
         return None;
     }
     let parsed: Value = serde_json::from_str(&raw).ok()?;
-    if parsed.get("workspace").and_then(|v| v.as_str()) != Some(workspace) {
-        return None;
-    }
-    Some(parsed)
+    selfdev_decode_event(parsed, workspace)
 }
 
 fn selfdev_has_evidence(workspace: &str, id: &str, enabled: bool) -> bool {
@@ -1911,6 +2287,11 @@ pub(crate) fn execute_synthesize_skill(req: &TurnRequest, args: &Value) -> (Stri
                     .unwrap_or_default();
                 path_last_segment(&parent)
             };
+            crate::daemon_exec::record_skill_synthesized_stats(
+                &req.workspace,
+                &name,
+                &version_line,
+            );
             let text = [
                 format!("Skill successfully synthesized: {}", name),
                 format!("- Path: {}", file_path),
@@ -1940,3 +2321,59 @@ pub(crate) fn execute_synthesize_skill(req: &TurnRequest, args: &Value) -> (Stri
     }
 }
 
+#[cfg(test)]
+mod event_decode_tests {
+    use super::selfdev_decode_event;
+    use serde_json::json;
+
+    #[test]
+    fn decode_redacts_fields_payload_and_accumulates_count() {
+        let ws = "C:/ws";
+        let input = json!({
+            "id": "ev1",
+            "ts": 900,
+            "sessionId": "sess_seed",
+            "workspace": ws,
+            "kind": "custom",
+            "summary": "Bearer abc.def",
+            "evidence": ["ev1"],
+            "tags": ["t"],
+            "payload": {"note": "token sk-abcdefgh12345678"},
+            "redactionCount": 2,
+        });
+        let out = selfdev_decode_event(input, ws).expect("valid event decodes");
+        assert_eq!(out["summary"], "[REDACTED]");
+        assert_eq!(out["payload"]["note"], "token [REDACTED]");
+        assert_eq!(out["redactionCount"], 4);
+
+        let keyed = json!({
+            "id": "ev2",
+            "ts": 901,
+            "sessionId": "sess_seed",
+            "workspace": ws,
+            "kind": "custom",
+            "summary": "ok",
+            "evidence": [],
+            "tags": [],
+            "payload": {"apiKey": "value", "nested": {"content": "raw"}},
+            "redactionCount": 0,
+        });
+        let out = selfdev_decode_event(keyed, ws).expect("valid keyed event decodes");
+        assert_eq!(out["payload"]["apiKey"], "[REDACTED]");
+        assert_eq!(out["payload"]["nested"]["content"], "[REDACTED]");
+        assert_eq!(out["redactionCount"], 2);
+
+        let wrong_workspace = json!({
+            "id": "ev3",
+            "ts": 902,
+            "sessionId": "sess_seed",
+            "workspace": "C:/other",
+            "kind": "custom",
+            "summary": "ok",
+            "evidence": [],
+            "tags": [],
+            "redactionCount": 0,
+        });
+        assert!(selfdev_decode_event(wrong_workspace, ws).is_none());
+    }
+}

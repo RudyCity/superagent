@@ -9,11 +9,11 @@ use crate::shell_delete_guard::blocked_shell_delete_message;
 use crate::host::{
     acquire_write_lock, ask_permission, collect_read_paths, collect_writes,
     command_refs_protected, execute_schedule, file_policy, glob_workspace,
-    is_protected_config_path, release_write_lock, resolve_against_workspace, resolve_path, run_shell_command,
+    is_protected_config_path, release_write_lock, resolve_against_workspace, resolve_path,
     scope_denied, shell_policy, sub_scope_allows, Policy, ToolCallAccum,
     TurnRequest,
 };
-use crate::exec_helpers::search_workspace_page_from;
+use crate::exec_helpers::{run_shell_command_with_timeout, search_workspace_page_from};
 
 #[derive(Clone)]
 struct TextEdit {
@@ -75,6 +75,12 @@ fn apply_edit_to_content(content: &str, edit: &TextEdit) -> Result<String, Strin
         return Ok(lines.join("\n"));
     }
     apply_text_replacement(content, &edit.target, &edit.replacement, edit.allow_multiple)
+}
+
+fn edits_written_present(written: &str, edits: &[TextEdit]) -> bool {
+    edits
+        .iter()
+        .all(|edit| edit.replacement.is_empty() || written.contains(&edit.replacement))
 }
 
 fn edit_item_from_value(v: &Value, fallback_path: &str) -> TextEdit {
@@ -212,7 +218,7 @@ fn apply_edits_grouped_ssh(
                 continue;
             }
         };
-        let mut current = content;
+        let mut current = content.clone();
         let mut failed: Option<String> = None;
         for edit in edits {
             match apply_edit_to_content(&current, edit) {
@@ -229,7 +235,23 @@ fn apply_edits_grouped_ssh(
                 lines.push(format!("Error editing {display}: {e}"));
             }
             None => match proxy.write_bytes(display, current.as_bytes()) {
-                Ok(()) => lines.push(format!("Edited {display}")),
+                Ok(()) => {
+                    let verified = proxy
+                        .read_bytes(display)
+                        .ok()
+                        .and_then(|bytes| String::from_utf8(bytes).ok())
+                        .map(|written| edits_written_present(&written, edits))
+                        .unwrap_or(false);
+                    if verified {
+                        lines.push(format!("Edited {display}"));
+                    } else {
+                        let _ = proxy.write_bytes(display, content.as_bytes());
+                        any_error = true;
+                        lines.push(format!(
+                            "Error editing {display}: Post-write verification failed for {display} (replacement not found after write). Changes rolled back."
+                        ));
+                    }
+                }
                 Err(e) => {
                     any_error = true;
                     lines.push(format!("Error editing {display}: {e}"));
@@ -284,7 +306,7 @@ fn apply_edits_grouped(
                 continue;
             }
         };
-        let mut current = content;
+        let mut current = content.clone();
         let mut failed: Option<String> = None;
         for edit in edits {
             match apply_edit_to_content(&current, edit) {
@@ -301,7 +323,20 @@ fn apply_edits_grouped(
                 lines.push(format!("Error editing {display}: {e}"));
             }
             None => match std::fs::write(&resolved, &current) {
-                Ok(()) => lines.push(format!("Edited {display}")),
+                Ok(()) => {
+                    let verified = std::fs::read_to_string(&resolved)
+                        .map(|written| edits_written_present(&written, edits))
+                        .unwrap_or(false);
+                    if verified {
+                        lines.push(format!("Edited {display}"));
+                    } else {
+                        let _ = std::fs::write(&resolved, &content);
+                        any_error = true;
+                        lines.push(format!(
+                            "Error editing {display}: Post-write verification failed for {display} (replacement not found after write). Changes rolled back."
+                        ));
+                    }
+                }
                 Err(e) => {
                     any_error = true;
                     lines.push(format!("Error editing {display}: {e}"));
@@ -588,6 +623,19 @@ pub(crate) fn execute_apply_patch(
     (lines.join("\n"), any_error)
 }
 
+fn command_timeout_ms(args: &Value) -> u64 {
+    let parsed = match args.get("timeout") {
+        Some(Value::Number(n)) => n.as_f64(),
+        Some(Value::String(s)) => s.trim().parse::<f64>().ok(),
+        Some(Value::Bool(b)) => Some(if *b { 1.0 } else { 0.0 }),
+        _ => None,
+    };
+    match parsed.filter(|n| n.is_finite() && *n > 0.0) {
+        Some(n) => n.floor().clamp(1000.0, 3_600_000.0) as u64,
+        None => 120_000,
+    }
+}
+
 pub(crate) fn execute_run_command(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description: &str) -> (String, bool) {
     let get_str = |key: &str| {
         args.get(key)
@@ -602,6 +650,7 @@ pub(crate) fn execute_run_command(req: &TurnRequest, tc: &ToolCallAccum, args: &
     if command.trim().is_empty() {
         return ("Error: run_command requires a non-empty command".to_string(), true);
     }
+    let timeout_ms = command_timeout_ms(args);
     let ssh_proxy = crate::ssh_proxy::current_for_workspace(&req.workspace);
     let cwd_arg = get_str("cwd");
     let target_cwd = if cwd_arg.trim().is_empty() {
@@ -620,7 +669,7 @@ pub(crate) fn execute_run_command(req: &TurnRequest, tc: &ToolCallAccum, args: &
         return ("Permission denied by user".to_string(), true);
     }
     if let Some(proxy) = ssh_proxy {
-        return match proxy.exec(&command, Some("."), 120_000) {
+        return match proxy.exec(&command, Some("."), timeout_ms as i64) {
             Ok((stdout, stderr, code)) => {
                 let mut text = stdout;
                 if !stderr.is_empty() {
@@ -634,7 +683,7 @@ pub(crate) fn execute_run_command(req: &TurnRequest, tc: &ToolCallAccum, args: &
             Err(e) => (e, true),
         };
     }
-    run_shell_command(&target_cwd, &command)
+    run_shell_command_with_timeout(&target_cwd, &command, timeout_ms)
 }
 
 pub(crate) fn execute_read_file(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description: &str) -> (String, bool) {
@@ -673,12 +722,14 @@ pub(crate) fn execute_read_file(req: &TurnRequest, tc: &ToolCallAccum, args: &Va
         .get("offset")
         .and_then(|v| v.as_f64())
         .filter(|n| *n >= 1.0)
-        .map(|n| n as usize);
+        .map(|n| n as usize)
+        .unwrap_or(1);
     let global_limit = args
         .get("limit")
         .and_then(|v| v.as_f64())
         .filter(|n| *n >= 1.0)
-        .map(|n| n as usize);
+        .map(|n| (n as usize).min(5000))
+        .unwrap_or(800);
     let mut per_file_ranges: std::collections::HashMap<String, (Option<usize>, Option<usize>)> =
         std::collections::HashMap::new();
     if let Some(items) = args.get("filePaths").and_then(|v| v.as_array()) {
@@ -715,17 +766,14 @@ pub(crate) fn execute_read_file(req: &TurnRequest, tc: &ToolCallAccum, args: &Va
                 let range = per_file_ranges
                     .get(display)
                     .cloned()
-                    .unwrap_or((global_offset, global_limit));
-                let body: String = if range.0.is_some() || range.1.is_some() {
-                    let start = range.0.unwrap_or(1).saturating_sub(1);
-                    text.lines()
-                        .skip(start)
-                        .take(range.1.unwrap_or(usize::MAX))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                } else {
-                    text.chars().take(256_000).collect()
-                };
+                    .unwrap_or((None, None));
+                let start = range.0.unwrap_or(global_offset).saturating_sub(1);
+                let body: String = text
+                    .lines()
+                    .skip(start)
+                    .take(range.1.unwrap_or(global_limit))
+                    .collect::<Vec<_>>()
+                    .join("\n");
                 if paths.len() == 1 {
                     sections.push(body);
                 } else {
@@ -771,12 +819,14 @@ fn execute_read_file_ssh(
         .get("offset")
         .and_then(|v| v.as_f64())
         .filter(|n| *n >= 1.0)
-        .map(|n| n as usize);
+        .map(|n| n as usize)
+        .unwrap_or(1);
     let global_limit = args
         .get("limit")
         .and_then(|v| v.as_f64())
         .filter(|n| *n >= 1.0)
-        .map(|n| n as usize);
+        .map(|n| (n as usize).min(5000))
+        .unwrap_or(800);
     let mut per_file_ranges: std::collections::HashMap<String, (Option<usize>, Option<usize>)> =
         std::collections::HashMap::new();
     if let Some(items) = args.get("filePaths").and_then(|v| v.as_array()) {
@@ -819,17 +869,14 @@ fn execute_read_file_ssh(
                 let range = per_file_ranges
                     .get(display)
                     .cloned()
-                    .unwrap_or((global_offset, global_limit));
-                let body: String = if range.0.is_some() || range.1.is_some() {
-                    let start = range.0.unwrap_or(1).saturating_sub(1);
-                    text.lines()
-                        .skip(start)
-                        .take(range.1.unwrap_or(usize::MAX))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                } else {
-                    text.chars().take(256_000).collect()
-                };
+                    .unwrap_or((None, None));
+                let start = range.0.unwrap_or(global_offset).saturating_sub(1);
+                let body: String = text
+                    .lines()
+                    .skip(start)
+                    .take(range.1.unwrap_or(global_limit))
+                    .collect::<Vec<_>>()
+                    .join("\n");
                 if paths.len() == 1 {
                     sections.push(body);
                 } else {
@@ -1593,7 +1640,7 @@ pub(crate) fn execute_glob(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, 
 
 #[cfg(test)]
 mod write_overwrite_tests {
-    use super::execute_write_file;
+    use super::{execute_read_file, execute_write_file};
     use crate::host::TurnRequest;
     use crate::provider::ToolCallAccum;
     use serde_json::json;
@@ -1697,6 +1744,46 @@ mod write_overwrite_tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn read_applies_ts_default_limit_and_offset() {
+        let root = std::env::temp_dir().join(format!(
+            "sa-read-default-limit-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let body: String = (1..=900).map(|i| format!("line{i}\n")).collect();
+        std::fs::write(root.join("big.txt"), body).unwrap();
+        let req = request(&root.to_string_lossy());
+        let tc = ToolCallAccum {
+            id: "call_read_default".to_string(),
+            name: "read".to_string(),
+            args_text: String::new(),
+        };
+        let (out, is_error) = execute_read_file(
+            &req,
+            &tc,
+            &json!({"filePaths": ["big.txt"]}),
+            "read",
+        );
+        assert!(!is_error, "{out}");
+        assert!(out.contains("line1\n"), "first line missing");
+        assert!(out.contains("line800"), "line 800 missing");
+        assert!(!out.contains("line801"), "default 800-line limit must apply");
+
+        let (tail, is_error) = execute_read_file(
+            &req,
+            &tc,
+            &json!({"filePaths": ["big.txt"], "offset": 801}),
+            "read",
+        );
+        assert!(!is_error, "{tail}");
+        assert_eq!(tail.lines().next(), Some("line801"));
+        assert_eq!(tail.lines().count(), 100);
+        assert!(!tail.contains("line800"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 #[cfg(test)]
@@ -1728,5 +1815,44 @@ mod line_range_target_tests {
             "one\nREPLACED\n"
         );
         assert!(apply_edit_to_content("one\r\ntwo\r\nthree\r\n", &edit("two\nthree", 2, 3)).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod command_timeout_tests {
+    use super::command_timeout_ms;
+    use serde_json::json;
+
+    #[test]
+    fn matches_ts_shell_timeout_normalization() {
+        assert_eq!(command_timeout_ms(&json!({})), 120_000);
+        assert_eq!(command_timeout_ms(&json!({"timeout": 500})), 1_000);
+        assert_eq!(command_timeout_ms(&json!({"timeout": 0})), 120_000);
+        assert_eq!(command_timeout_ms(&json!({"timeout": "5000"})), 5_000);
+        assert_eq!(command_timeout_ms(&json!({"timeout": 7_200_000})), 3_600_000);
+    }
+}
+
+#[cfg(test)]
+mod post_write_verify_tests {
+    use super::{edits_written_present, TextEdit};
+
+    fn edit(replacement: &str) -> TextEdit {
+        TextEdit {
+            file_path: "x.txt".to_string(),
+            target: "original".to_string(),
+            replacement: replacement.to_string(),
+            start_line: None,
+            end_line: None,
+            allow_multiple: false,
+        }
+    }
+
+    #[test]
+    fn post_write_verification_requires_replacements_and_allows_deletions() {
+        let replaced = edit("REPLACED");
+        assert!(edits_written_present("before REPLACED after", &[replaced.clone()]));
+        assert!(!edits_written_present("before original after", &[replaced]));
+        assert!(edits_written_present("anything", &[edit("")]));
     }
 }

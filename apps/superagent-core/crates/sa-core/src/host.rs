@@ -22,7 +22,9 @@ pub(crate) use crate::lifecycle_tools::{
     core_supervisor_request, core_validate_operation_id,
 };
 pub(crate) use crate::provider::{run_provider_turn_inner, ToolCallAccum};
-pub(crate) use crate::http_schedule::{http_get_full, http_get_text, schedule_num_fmt};
+pub(crate) use crate::http_schedule::{
+    http_get_full, http_get_full_with_timeout, http_get_text, schedule_num_fmt,
+};
 pub(crate) use crate::turn_journal::*;
 pub use crate::turn_journal::{broadcast_event_json, replay_frames, subscribe_events, unsubscribe_events};
 pub(crate) use crate::rune_natives::*;
@@ -156,7 +158,14 @@ pub(crate) struct HostState {
     pub(crate) background: Vec<BgProc>,
     pub(crate) mcp_sessions: Vec<Arc<Mutex<McpSession>>>,
     pub(crate) mcp_metrics: Vec<McpMetricEntry>,
+    pub(crate) mcp_errors: Vec<(String, String)>,
     pub(crate) session_grants: Vec<String>,
+    pub(crate) session_env_grants: Vec<String>,
+    pub(crate) session_file_write_grants: Vec<String>,
+    pub(crate) session_out_of_bounds_grants: Vec<String>,
+    pub(crate) session_dangerous_grants: Vec<String>,
+    pub(crate) event_replay: Vec<(String, Vec<(i64, String)>)>,
+    pub(crate) event_replay_next_id: i64,
     pub(crate) running_sessions: Vec<String>,
     pub(crate) cancelled_sessions: Vec<String>,
     pub(crate) sub_counter: u64,
@@ -373,7 +382,14 @@ pub(crate) fn state() -> &'static Mutex<HostState> {
             background: Vec::new(),
             mcp_sessions: Vec::new(),
             mcp_metrics: Vec::new(),
+            mcp_errors: Vec::new(),
             session_grants: Vec::new(),
+            session_env_grants: Vec::new(),
+            session_file_write_grants: Vec::new(),
+            session_out_of_bounds_grants: Vec::new(),
+            session_dangerous_grants: Vec::new(),
+            event_replay: Vec::new(),
+            event_replay_next_id: 0,
             running_sessions: Vec::new(),
             cancelled_sessions: Vec::new(),
             sub_counter: 0,
@@ -406,7 +422,14 @@ pub fn configure(config: CoreConfig, argv: Vec<String>) {
     guard.background.clear();
     guard.mcp_sessions.clear();
     guard.mcp_metrics.clear();
+    guard.mcp_errors.clear();
     guard.session_grants.clear();
+    guard.session_env_grants.clear();
+    guard.session_file_write_grants.clear();
+    guard.session_out_of_bounds_grants.clear();
+    guard.session_dangerous_grants.clear();
+    guard.event_replay.clear();
+    guard.event_replay_next_id = 0;
     guard.running_sessions.clear();
     guard.stale_cleaned = 0;
     guard.session_teams.clear();
@@ -514,6 +537,26 @@ pub fn build_engine(source_text: &str) -> Result<Engine, String> {
         }
     };
     Ok(Engine { vm: Vm::new(runtime, Arc::new(unit)) })
+}
+
+#[cfg(test)]
+pub(crate) fn eval_core_bool(engine: &mut Engine, function: &str, a: &str, b: &str) -> bool {
+    engine
+        .vm
+        .call([function], (a, b))
+        .ok()
+        .and_then(|value| rune::from_value::<bool>(value).ok())
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+pub(crate) fn eval_core_string(engine: &mut Engine, function: &str, a: &str) -> String {
+    engine
+        .vm
+        .call([function], (a,))
+        .ok()
+        .and_then(|value| rune::from_value::<String>(value).ok())
+        .unwrap_or_default()
 }
 
 /// Dispatch one HTTP request (as JSON text) through the Rune `handle_request`.
