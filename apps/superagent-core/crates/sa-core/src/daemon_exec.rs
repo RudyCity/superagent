@@ -73,6 +73,7 @@ CREATE INDEX IF NOT EXISTS idx_daemon_runs_project ON daemon_runs(project_id, st
 // ---------------------------------------------------------------------------
 
 pub fn workspace_id_for(workspace: &str) -> String {
+    #[allow(unused_mut)]
     let mut cwd = resolve_path(workspace);
     #[cfg(windows)]
     {

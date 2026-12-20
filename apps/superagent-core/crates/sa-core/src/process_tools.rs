@@ -5,8 +5,10 @@ use serde_json::Value;
 
 use crate::host::{
     get_process_details, is_protected_process, kill_process_tree, remove_background_record,
-    run_hidden, taskkill_sync,
+    run_hidden,
 };
+#[cfg(windows)]
+use crate::host::taskkill_sync;
 
 #[derive(Clone)]
 pub(crate) struct PortProcInfo {

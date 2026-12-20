@@ -4,8 +4,12 @@ use std::sync::Mutex;
 use serde_json::Value;
 
 use crate::host::{
-    cdp_coord_sha_hex, hidden_command, run_ps_encoded, yolo_mode, TurnRequest,
+    cdp_coord_sha_hex, hidden_command, yolo_mode, TurnRequest,
 };
+#[cfg(windows)]
+use crate::host::run_ps_encoded;
+#[cfg(not(windows))]
+use crate::host::run_hidden_full;
 use crate::plugin_tools::pl_content_matches;
 use crate::remember_tools::rm_arg_string;
 use crate::plugin_tools::pl_split_shell_words;
@@ -95,7 +99,7 @@ fn lan_adapters() -> Vec<(String, String, String)> {
     }
     #[cfg(not(windows))]
     {
-        if let Some((_, stdout)) = run_hidden_full("ip", &["-4".to_string(), "-o".to_string(), "addr".to_string()], 10000) {
+        if let Some((_, stdout, _)) = run_hidden_full("ip", &["-4".to_string(), "-o".to_string(), "addr".to_string()], 10000) {
             for line in stdout.lines() {
                 // ip -4 -o addr: "2: eth0 inet 192.168.1.5/24 ..."
                 if let Some(pos) = line.find("inet ") {

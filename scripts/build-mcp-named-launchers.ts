@@ -77,15 +77,16 @@ if(import.meta.main){
     if(fs.existsSync(target)&&fs.lstatSync(target).isSymbolicLink())
       throw Error("MCP_NAMED_LAUNCHER_OUTPUT_SYMLINK");
   }
-  // Native binaries (cargo, release profile): anchor + owner.
+  // Native binaries (cargo, release profile): anchor + owner + core server.
   const cargoBin=path.join(os.homedir(),".cargo","bin");
-  const cargoExe=fs.existsSync(path.join(cargoBin,"cargo.exe"))
-    ? path.join(cargoBin,"cargo.exe") : "cargo";
+  const cargoBinName=process.platform==="win32" ? "cargo.exe" : "cargo";
+  const cargoExe=fs.existsSync(path.join(cargoBin,cargoBinName))
+    ? path.join(cargoBin,cargoBinName) : "cargo";
   const cargoEnv={...process.env};
   const currentPath=cargoEnv.PATH||"";
-  if(!currentPath.includes(cargoBin)) cargoEnv.PATH=`${cargoBin};${currentPath}`;
+  if(!currentPath.includes(cargoBin)) cargoEnv.PATH=`${cargoBin}${path.delimiter}${currentPath}`;
   const nativeBuild=spawnSync(cargoExe,[
-    "build","--release","--bin","mcp-tunnel-anchor","--bin","mcp-named-owner",
+    "build","--release","--bin","mcp-tunnel-anchor","--bin","mcp-named-owner","--bin","superagent-core",
     "--manifest-path",path.join(ROOT,"apps","superagent-core","Cargo.toml"),
   ],{cwd:ROOT,encoding:"utf8",timeout:20*60_000,windowsHide:true,
       maxBuffer:64*1024*1024,env:cargoEnv,stdio:"inherit"});

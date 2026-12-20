@@ -4,7 +4,9 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::host::{current_config, hidden_command, run_hidden, sa_uuid};
+use crate::host::{current_config, hidden_command, sa_uuid};
+#[cfg(windows)]
+use crate::host::run_hidden;
 use crate::remember_tools::rm_arg_string;
 
 fn tray_file_sha256(path: &Path) -> Result<String, String> {

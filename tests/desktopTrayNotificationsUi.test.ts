@@ -509,7 +509,7 @@ describe("Tray Notification Manager", () => {
     const access = fs.readFileSync(path.join(base, "ui/access-manager.js"), "utf8");
     const install = access.slice(access.indexOf("async function install()"));
     expect(install.indexOf("window.__superagentAccessManagerFocusRequest = async"))
-      .toBeLessThan(install.indexOf("await refreshWindows();"));
+      .toBeLessThan(install.indexOf("refreshWindows()"));
     expect(install).toContain("window.__superagentPendingAccessNotificationId");
   });
   it.each([
@@ -728,7 +728,7 @@ describe("Tray Notification Manager", () => {
   it("uses generic OS alerts and explicit policy instead of leaking Core errors", () => {
     expect(rust).toContain('static OS_ALERT_BUDGET:');
     expect(rust).toContain('os_alert_budget_available()');
-    expect(rust).toContain('tray_notification_center::should_notify_os(&dir, source, severity)?');
+    expect(rust).toContain('tray_notification_center::should_notify_os(&dir, &draft.source, &draft.severity)?');
     expect(rust).toContain('"SuperAgent needs attention"');
     expect(rust).toContain('"A system event requires review. Open the Tray Notification Center."');
     expect(rust).toContain("notifications::dispatch_os_notification(");
@@ -745,7 +745,7 @@ describe("Tray Notification Manager", () => {
     expect(store).toContain('id.chars().any(char::is_control)');
     expect(rust).toContain("tray_notification_center_action,");
     expect(rust).toContain("tray_notification_center_ui_alert,");
-    expect(rust).toContain("tray_notification_center::publish(");
+    expect(rust).toContain("tray_notification_center::publish_many(&dir, drafts)?");
     expect(rust).toContain("An operation reported an issue.");
     expect(rust).not.toContain('tray_notification_center::publish(\n        &config_dir()?, &scope, severity, &id, &title,\n        error');
   });

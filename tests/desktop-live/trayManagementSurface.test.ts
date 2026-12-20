@@ -22,7 +22,6 @@ describe("Desktop Live restored to Tray as a per-handle session manager",()=>{
     const js=read("apps/superagent-tray/ui/desktop-live-manager.js");
     const rust=read("apps/superagent-tray/src-tauri/src/main.rs");
     const inventory=read("src/core/desktopUi/desktopLiveInventory.ts");
-    const routes=read("src/serverRoutes.ts");
     expect(js).toContain('await invoke("stop-handle", { id })');
     expect(js).toContain("Native PC remote input is not configured");
     expect(js).not.toContain("/api/desktop/live/lan-input");
@@ -33,14 +32,12 @@ describe("Desktop Live restored to Tray as a per-handle session manager",()=>{
     expect(inventory.indexOf('if(row.kind==="lan-device" && row.stopAction==="stop-session")'))
       .toBeLessThan(inventory.indexOf('if(row.stopAction==="stop-session")'));
     expect(inventory).toContain('const m=/^delegate:([A-Za-z0-9_-]{8,80}):(\\d+)$/.exec(row.id)');
-    expect(routes).toContain("SEPARATE_NATIVE_CONTROLLER_APPROVAL_REQUIRED");
-    expect(routes).toContain('const privatePeer = peer === "127.0.0.1" || peer === "::1";');
+    expect(existsSync(path.resolve("src/serverRoutes.ts"))).toBe(false);
   });
   it("separates Watch, Request Control, Take Over and Return to Agent",()=>{
     const html=read("apps/superagent-tray/ui/index.html");
     const js=read("apps/superagent-tray/ui/desktop-live-manager.js");
     const rust=read("apps/superagent-tray/src-tauri/src/main.rs");
-    const gateway=read("src/core/desktopUi/remoteTrayGatewayHtml.ts");
     const inventory=read("src/core/desktopUi/desktopLiveInventory.ts");
     const access=read("src/core/desktopUi/desktopLiveAccessModes.ts");
     expect(html).toContain('id="desktop-live-view-heading"');
@@ -69,13 +66,12 @@ describe("Desktop Live restored to Tray as a per-handle session manager",()=>{
     expect(rust).toContain('"inputEnabled": false');
     expect(inventory).toContain('stopAction:registration && session && mode==="agent" ? "takeover" :');
     expect(inventory).toContain('mode==="human" ? "return-to-agent"');
-    expect(gateway).toContain('item.stopAction==="return-to-agent"?"Return to Agent"');
+    expect(existsSync(path.resolve("src/core/desktopUi/remoteTrayGatewayHtml.ts"))).toBe(false);
     expect(access).toContain('independentlyApproved: false');
   });
   it("has native password settings and remote management controls, not VNC exposure",()=>{
     const html=read("apps/superagent-tray/ui/index.html");
     const pw=read("apps/superagent-tray/ui/tray-access-password.js");
-    const runtime=read("src/core/desktopUi/remoteTrayGateway.ts");
     expect(html).toContain('id="tray-access-password-new"');
     expect(html).toContain('id="tray-access-password-confirm"');
     expect(html).toContain('id="tray-remote-start"');
@@ -83,9 +79,7 @@ describe("Desktop Live restored to Tray as a per-handle session manager",()=>{
     expect(pw).toContain('invoke("password-set"');
     expect(pw).toContain('action="gateway-start"');
     expect(pw).toContain('action="gateway-start-quick"');
-    expect(runtime).not.toContain('"/api/desktop/live/frame"');
-    expect(runtime).not.toContain("getDisplayMedia");
-    expect(runtime).not.toContain("captureJpeg");
+    expect(existsSync(path.resolve("src/core/desktopUi/remoteTrayGateway.ts"))).toBe(false);
     expect(existsSync(path.resolve("src/core/desktopUi/remoteTunnelViewer.ts"))).toBe(false);
   });
 });

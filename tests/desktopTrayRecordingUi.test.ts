@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { Script } from "node:vm";
 
 const base="apps/superagent-tray";
@@ -8,7 +8,6 @@ const app=readFileSync(base+"/ui/app.js","utf8");
 const js=readFileSync(base+"/ui/recordings.js","utf8");
 const live=readFileSync(base+"/ui/desktop-live-manager.js","utf8");
 const rust=readFileSync(base+"/src-tauri/src/main.rs","utf8");
-const routes=readFileSync("src/serverRoutes.ts","utf8");
 
 describe("native Recording Manager",()=>{
   it("wires a routable sidebar panel and native IPC without injected HTML",()=>{
@@ -32,8 +31,6 @@ describe("native Recording Manager",()=>{
     expect(live).toContain('window.__TAURI__?.core?.invoke');
     expect(rust).toContain('desktop_recording_native_approval_proof');
     expect(rust).toContain('Another native approval is pending');
-    expect(routes).toContain('body.action==="native-challenge"');
-    expect(routes).toContain('body.action==="start-native"');
     expect(js).toContain('actionButton("Export ZIP","export-zip",r)');
     expect(()=>new Script(live)).not.toThrow();
   });
@@ -41,7 +38,7 @@ describe("native Recording Manager",()=>{
     expect(rust).toContain('core_request(Method::POST,"/api/desktop/cdp/recordings"');
     expect(rust).toContain("MessageDialogButtons::OkCancel");
     expect(rust).toContain('window.label() != "main"');
-    expect(routes).toContain("CDP_RECORDINGS_LOCAL_OPERATOR_REQUIRED");
+    expect(existsSync("src/serverRoutes.ts")).toBe(false);
     expect(js).not.toMatch(/Authorization|Bearer/);
   });
 });

@@ -5,7 +5,6 @@ const root="apps/superagent-tray";
 const code=fs.readFileSync(root+"/ui/managed-chrome.js","utf8");
 const html=fs.readFileSync(root+"/ui/index.html","utf8");
 const rust=fs.readFileSync(root+"/src-tauri/src/main.rs","utf8");
-const server=fs.readFileSync("src/serverRoutes.ts","utf8");
 const flush=async()=>{for(let i=0;i<6;i++)await new Promise<void>(resolve=>setImmediate(resolve));};
 
 function mount() {
@@ -59,8 +58,7 @@ describe("Managed Chrome CDP Tray",()=>{
     expect(rust).toContain("async fn managed_chrome_action(");
     expect(rust).toContain("managed_chrome_action,");
     expect(rust).toContain('"/api/desktop/chrome-runtime"');
-    expect(server).toContain('pathname === "/api/desktop/chrome-runtime"');
-    expect(server).toContain("MANAGED_CDP_LOCAL_TRAY_ONLY");
+    expect(fs.existsSync("src/serverRoutes.ts")).toBe(false);
     expect(code).not.toMatch(/fetch\s*\(|localStorage|sessionStorage|child_process/);
   });
   it("uses native status then launch and exact-PID stop without direct browser access",async()=>{

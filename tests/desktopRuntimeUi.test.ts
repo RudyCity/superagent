@@ -1053,8 +1053,8 @@ describe("SuperAgent desktop Runtime Detection UI", () => {
     expect(ui.byId("runtime-mcp-security").hidden).toBe(false);
     expect(ui.byId("runtime-mcp-connection-pending").textContent).toBe("1");
     expect(ui.byId("runtime-mcp-project-pending").textContent).toBe("1");
-    expect(ui.byId("runtime-mcp-approved-summary").textContent).toContain("riwayat");
-    expect(ui.byId("runtime-mcp-identity-summary").textContent).toContain("bukan jumlah online");
+    expect(ui.byId("runtime-mcp-approved-summary").textContent).toContain("approved decision records");
+    expect(ui.byId("runtime-mcp-identity-summary").textContent).toContain("not an online count");
     expect(ui.byId("runtime-mcp-access-status").dataset.state).toBe("ready");
     expect(ui.requested.some(r => r.action === "set_yolo_mode")).toBe(false);
   });
@@ -1086,7 +1086,7 @@ describe("SuperAgent desktop Runtime Detection UI", () => {
     expect(ui.byId("runtime-mcp-connection-pending").textContent).toBe("—");
     expect(ui.byId("runtime-mcp-project-pending").textContent).toBe("—");
     expect(ui.byId("runtime-mcp-access-status").dataset.state).toBe("error");
-    expect(ui.byId("runtime-mcp-access-status").textContent).toContain("bukan berarti nol");
+    expect(ui.byId("runtime-mcp-access-status").textContent).toContain("does not mean zero");
   });
 
   it("changes Chat Agent YOLO only via installed native Tray and never requests an MCP grant", async () => {

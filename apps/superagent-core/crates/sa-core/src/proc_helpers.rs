@@ -4,6 +4,8 @@
 use serde_json::Value;
 
 use crate::bg_tools::{run_hidden, PROTECTED_PROCESS_NAMES};
+#[cfg(not(windows))]
+use crate::bg_tools::hidden_command;
 use crate::host::{
     ask_permission, session_granted, state, yolo_mode, TurnRequest,
 };

@@ -165,9 +165,9 @@ describe("Windows UIA standalone PE x64 receipt and trusted-source gate", () => 
     const config = await fs.readFile(path.join(root,
       "apps/superagent-tray/src-tauri/tauri.standalone.conf.json"), "utf8");
     expect(config).toContain('"resources/standalone/": "standalone/"');
-    const loader = await fs.readFile(path.join(root,
-      "src/core/desktopUi/adapters/windowsRemoteSemanticNative.ts"), "utf8");
-    expect(loader).toContain('"../../../../native/desktop-live-windows-input"');
+    const verifier = await fs.readFile(path.join(root,
+      "scripts/verify-standalone-windows.ts"), "utf8");
+    expect(verifier).toContain("desktop-live-windows-input");
     const preparation = await fs.readFile(path.join(root, "scripts/prepare-standalone-windows.ts"), "utf8");
     expect(preparation).toContain('activated: false');
     expect(preparation).toContain('path.join(stage, WINDOWS_UIA_RELATIVE_DIR)');

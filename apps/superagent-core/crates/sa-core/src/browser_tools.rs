@@ -106,7 +106,8 @@ fn cdp_auto_launch(port: u16) -> bool {
     let home_slashed = home_dir().to_string_lossy().replace('\\', "/");
     let dir = format!("{home_slashed}/.superagent-r/chrome-debug-profile");
     let _ = std::fs::create_dir_all(&dir);
-    let args: Vec<String> = vec![
+    #[allow(unused_mut)]
+    let mut args: Vec<String> = vec![
         format!("--remote-debugging-port={port}"),
         "--remote-debugging-address=127.0.0.1".to_string(),
         format!("--user-data-dir={dir}"),
@@ -1252,7 +1253,7 @@ pub(crate) fn cdp_page_client(
     Ok((client, tid, title))
 }
 
-pub(crate) fn cdp_listening_pid(port: u16) -> Option<u32> {
+pub(crate) fn cdp_listening_pid(#[allow(unused_variables)] port: u16) -> Option<u32> {
     #[cfg(windows)]
     {
         let out = std::process::Command::new("netstat")
@@ -16177,7 +16178,7 @@ fn chrome_apply_display_names(browsers: &mut [ChromeBrowserInfo]) {
     }
 }
 
-fn chrome_enrich_tabs(browsers: &mut [ChromeBrowserInfo]) {
+fn chrome_enrich_tabs(#[allow(unused_variables)] browsers: &mut [ChromeBrowserInfo]) {
     #[cfg(windows)]
     {
         let mut hwnds: Vec<i64> = Vec::new();

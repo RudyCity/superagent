@@ -493,8 +493,19 @@ pub(crate) fn sa_read_line_secret() -> String {
     }
     #[cfg(not(windows))]
     {
-        use rpassword::read_password;
-        read_password().map(|s| s.trim().to_string()).unwrap_or_default()
+        let out = std::process::Command::new("sh")
+            .args([
+                "-c",
+                "trap 'stty echo 2>/dev/null' EXIT; stty -echo 2>/dev/null; IFS= read -r line; printf '%s' \"$line\"",
+            ])
+            .stdin(std::process::Stdio::inherit())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .output();
+        if let Ok(o) = out {
+            return String::from_utf8_lossy(&o.stdout).trim().to_string();
+        }
+        String::new()
     }
 }
 

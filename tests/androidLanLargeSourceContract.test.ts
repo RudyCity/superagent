@@ -7,7 +7,7 @@ const server = fs.readFileSync(root + "LanClientServer.java", "utf8");
 const activity = fs.readFileSync(root + "MainActivity.java", "utf8");
 const foreground = fs.readFileSync(root + "LanTransferForegroundService.java", "utf8");
 const controller = fs.readFileSync("src/core/lanRemote/controller.ts", "utf8");
-const relay = fs.readFileSync("src/core/lanRemote/fileRelayManager.ts", "utf8");
+const trayMain = fs.readFileSync("apps/superagent-tray/src-tauri/src/main.rs", "utf8");
 
 describe("Android V2 large owner-selected outbound source invariants", () => {
   it("copies SAF content to a private 256-MiB bounded disk file instead of holding full bytes", () => {
@@ -44,6 +44,6 @@ describe("Android V2 large owner-selected outbound source invariants", () => {
     expect(source).toContain("seq != a.seq && seq != a.seq - 1");
     expect(foreground).toContain("server.isV2TransferActive()");
     expect(controller).toContain("offerLanFileV2Source");
-    expect(relay).toContain("this.api.offerV2Source!");
+    expect(trayMain).toContain('"file_v2_offer"');
   });
 });

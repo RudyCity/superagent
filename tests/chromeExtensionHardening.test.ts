@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { TextDecoder, TextEncoder } from "node:util";
 
@@ -45,16 +45,11 @@ describe("Chrome extension/backend security regressions", () => {
     expect(sidepanel).toContain("targetUrl.origin !== new URL(BASE_URL).origin");
   });
 
-  it("logs only sanitized route metadata and routes browser controls without broadcast", () => {
-    const backend = file("src/server.ts");
-    expect(backend).toContain("crypto.randomBytes(32).toString");
-    expect(backend).toContain('Browser control needs exactly one connected extension');
-    expect(backend).not.toContain("broadcastEvent(event);\n    }\n  });");
-    expect(backend).not.toContain('logToSuperAgentServerFile(`[Request] ${req.method} ${req.url}');
-    expect(backend).toContain('workspaceHeader=');
-    const routes = file("src/serverRoutes.ts");
-    expect(routes).toContain("crypto.timingSafeEqual(submitted, expected)");
-    expect(routes).toContain("browserInstances.get(instanceKey)?.res === res");
+  it("retires legacy TS HTTP server files in favor of the native Core runtime", () => {
+    expect(existsSync(new URL("../src/server.ts", import.meta.url))).toBe(false);
+    expect(existsSync(new URL("../src/serverRoutes.ts", import.meta.url))).toBe(false);
+    const nativeCore = file("apps/superagent-core/crates/sa-bin/src/main.rs");
+    expect(nativeCore).toContain("fn ensure_token");
   });
 
   it("enforces the Delegate-CDP opt-in policy and retains legacy backend authorization guards", () => {
