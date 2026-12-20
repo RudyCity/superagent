@@ -69,6 +69,7 @@ fn bg_spawn_child(
     };
     let stdout = log_file.try_clone()?;
     let stderr = log_file.try_clone()?;
+    crate::exec_helpers::hide_console(&mut cmd);
     cmd.current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::from(stdout))

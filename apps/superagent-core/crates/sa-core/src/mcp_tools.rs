@@ -622,6 +622,7 @@ fn mcp_ensure_session_inner(
         })
         .unwrap_or_default();
     let mut cmd = std::process::Command::new(&command);
+    crate::exec_helpers::hide_console(&mut cmd);
     cmd.args(&args)
         .current_dir(workspace)
         .stdin(std::process::Stdio::piped())

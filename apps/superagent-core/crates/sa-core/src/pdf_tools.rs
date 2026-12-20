@@ -1386,17 +1386,19 @@ pub(crate) fn execute_pdf_render(
         // Backend 1: python + pymupdf (present in dev/staging envs).
         let py_code = "import sys, json\n\
 try:\n    import fitz\nexcept Exception as e:\n    print(json.dumps({'ok': False, 'error': 'pymupdf unavailable: ' + str(e)}))\n    sys.exit(3)\ninp = sys.argv[1]\nscale = float(sys.argv[2])\npages = [int(x) for x in sys.argv[3].split(',') if x]\ntargets = sys.argv[4].split('|')\ndoc = fitz.open(inp)\nout = []\nfor p, target in zip(pages, targets):\n    page = doc.load_page(p - 1)\n    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)\n    pix.save(target)\n    out.append({'path': target, 'page': p, 'width': pix.width, 'height': pix.height})\nprint(json.dumps({'ok': True, 'images': out}))";
-        let py_result = std::process::Command::new("python")
-            .arg("-c")
-            .arg(py_code)
-            .arg(&file)
-            .arg(scale.to_string())
-            .arg(&pages_joined)
-            .arg(targets.join("|"))
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .output();
+        let py_result = crate::exec_helpers::hide_console(
+            std::process::Command::new("python")
+                .arg("-c")
+                .arg(py_code)
+                .arg(&file)
+                .arg(scale.to_string())
+                .arg(&pages_joined)
+                .arg(targets.join("|"))
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped()),
+        )
+        .output();
         let mut rendered = false;
         if let Ok(output) = py_result {
             let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -4512,17 +4514,19 @@ pub(crate) fn execute_pdf_redact_raster(
         let tmp_path = format!("{output}.tmp-{}", std::process::id());
         let regions_json = Value::Array(selections.clone()).to_string();
         let previews_json = previews_value.to_string();
-        let run_output = std::process::Command::new("python")
-            .arg("-c")
-            .arg(PDF_RASTER_PY)
-            .arg(&file)
-            .arg(&tmp_path)
-            .arg(&regions_json)
-            .arg(&previews_json)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .output();
+        let run_output = crate::exec_helpers::hide_console(
+            std::process::Command::new("python")
+                .arg("-c")
+                .arg(PDF_RASTER_PY)
+                .arg(&file)
+                .arg(&tmp_path)
+                .arg(&regions_json)
+                .arg(&previews_json)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped()),
+        )
+        .output();
         let parsed: Value = match run_output {
             Ok(out) => {
                 let stdout = String::from_utf8_lossy(&out.stdout).into_owned();

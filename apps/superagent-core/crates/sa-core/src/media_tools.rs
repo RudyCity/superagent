@@ -319,8 +319,8 @@ pub(crate) struct MediaProbe {
 }
 
 fn media_probe_ffprobe(file: &str) -> Option<MediaProbe> {
-    let out = std::process::Command::new("ffprobe")
-        .args([
+    let out = crate::exec_helpers::hide_console(
+        std::process::Command::new("ffprobe").args([
             "-v",
             "quiet",
             "-print_format",
@@ -329,8 +329,9 @@ fn media_probe_ffprobe(file: &str) -> Option<MediaProbe> {
             "-show_format",
             "-count_frames",
             file,
-        ])
-        .output()
+        ]),
+    )
+    .output()
         .ok()?;
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let value: Value = serde_json::from_str(&text).ok()?;
@@ -534,11 +535,13 @@ fn media_capabilities_value() -> Value {
         m.insert(k.to_string(), Value::Bool(v));
     };
     set(&mut available, "sharp", false);
-    let ffmpeg_ok = std::process::Command::new("ffmpeg")
-        .arg("-version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
+    let ffmpeg_ok = crate::exec_helpers::hide_console(
+        std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    )
+    .status()
         .map(|s| s.success())
         .unwrap_or(false);
     set(&mut available, "ffmpeg", ffmpeg_ok);
@@ -556,12 +559,13 @@ fn media_capabilities_value() -> Value {
     }
     set(&mut available, "libreoffice", false);
     set(&mut available, "realesrgan_ncnn", false);
-    if let Ok(out) = std::process::Command::new("python")
-        .args([
+    if let Ok(out) = crate::exec_helpers::hide_console(
+        std::process::Command::new("python").args([
             "-c",
             "import importlib.util,json,shutil;print(json.dumps({k:bool(importlib.util.find_spec(v)) for k,v in {'rembg':'rembg','pillow':'PIL','pymupdf':'fitz','openpyxl':'openpyxl','python_docx':'docx','python_pptx':'pptx','win32com':'win32com'}.items()}))",
-        ])
-        .output()
+        ]),
+    )
+    .output()
     {
         if out.status.success() {
             if let Ok(Value::Object(probe)) =
@@ -574,11 +578,13 @@ fn media_capabilities_value() -> Value {
             }
         }
     }
-    let soffice_ok = std::process::Command::new("soffice")
-        .arg("--version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
+    let soffice_ok = crate::exec_helpers::hide_console(
+        std::process::Command::new("soffice")
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    )
+    .status()
         .map(|s| s.success())
         .unwrap_or(false);
     set(&mut available, "libreoffice", soffice_ok);
@@ -593,11 +599,13 @@ fn media_capabilities_value() -> Value {
     set(&mut available, "realesrgan_ncnn", realesrgan_ok);
     // Probe PATH binary as fallback (TS checks exe --version there too).
     if !realesrgan_ok {
-        let path_ok = std::process::Command::new("realesrgan-ncnn-vulkan")
-            .arg("--version")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
+        let path_ok = crate::exec_helpers::hide_console(
+            std::process::Command::new("realesrgan-ncnn-vulkan")
+                .arg("--version")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null()),
+        )
+        .status()
             .map(|s| s.success())
             .unwrap_or(false);
         set(&mut available, "realesrgan_ncnn", path_ok);
@@ -696,10 +704,12 @@ fn media_python_backend(task: Value) -> MediaResult<(Vec<String>, String, Vec<St
                 "Bundled Python media adapter not found".to_string(),
             )
         })?;
-    let out = std::process::Command::new("python")
-        .arg(&script)
-        .arg(task.to_string())
-        .output()
+    let out = crate::exec_helpers::hide_console(
+        std::process::Command::new("python")
+            .arg(&script)
+            .arg(task.to_string()),
+    )
+    .output()
         .map_err(|e| {
             media_fail(
                 "backend_unavailable",
@@ -827,10 +837,12 @@ fn media_publish_stage(stage: &str, output: &str) -> MediaResult<Value> {
 }
 
 fn media_run_ffmpeg(args: &[String], cwd: &str) -> MediaResult<()> {
-    let out = std::process::Command::new("ffmpeg")
-        .args(args)
-        .current_dir(cwd)
-        .output()
+    let out = crate::exec_helpers::hide_console(
+        std::process::Command::new("ffmpeg")
+            .args(args)
+            .current_dir(cwd),
+    )
+    .output()
         .map_err(|e| {
             media_fail(
                 "backend_unavailable",
@@ -872,9 +884,10 @@ fn media_ffmpeg_encoder_args(target_ext: &str, quality: i64) -> MediaResult<Vec<
         }
         ".webp" => Ok(vec!["-quality".to_string(), quality.to_string()]),
         ".avif" => {
-            let encoders = std::process::Command::new("ffmpeg")
-                .args(["-hide_banner", "-encoders"])
-                .output()
+            let encoders = crate::exec_helpers::hide_console(
+                std::process::Command::new("ffmpeg").args(["-hide_banner", "-encoders"]),
+            )
+            .output()
                 .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
                 .unwrap_or_default();
             let crf = (63.0 - (quality as f64 - 1.0) * (62.0 / 99.0)).round().clamp(0.0, 63.0);
@@ -998,6 +1011,7 @@ fn media_transform_inner(
         };
         let stage = media_stage_path(&output);
         let mut cmd = std::process::Command::new(&binary);
+        crate::exec_helpers::hide_console(&mut cmd);
         cmd.args([
             "-i",
             &source,

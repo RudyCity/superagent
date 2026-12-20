@@ -423,6 +423,7 @@ impl SshProxy {
     ) -> Result<(Vec<u8>, Vec<u8>, i32), String> {
         let (args, envs) = self.build_args(remote_command);
         let mut cmd = Command::new(self.program());
+        crate::exec_helpers::hide_console(&mut cmd);
         cmd.args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

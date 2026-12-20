@@ -13,6 +13,47 @@ pub(crate) fn resolve_against_workspace(workspace: &str, path: &str) -> String {
     }
 }
 
+/// Suppress console window creation on Windows for headless background spawns.
+#[cfg(windows)]
+pub(crate) fn hide_console(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn hide_console(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    cmd
+}
+
+const DEFAULT_RUN_ARGV_CAPTURE_BYTES: usize = 512 * 1024;
+const DEFAULT_RUN_ARGV_MAX_CHARS: usize = 100_000;
+
+fn spawn_pipe_drainer<R: std::io::Read + Send + 'static>(
+    mut reader: R,
+    max_bytes: usize,
+) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        let mut buf = [0u8; 8192];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if kept.len() < max_bytes {
+                        let remaining = max_bytes - kept.len();
+                        let take = n.min(remaining);
+                        kept.extend_from_slice(&buf[..take]);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        kept
+    })
+}
+
 pub(crate) fn run_argv(workspace: &str, program: &str, argv: &[String]) -> (String, bool) {
     run_argv_with_timeout(workspace, program, argv, 120_000)
 }
@@ -25,6 +66,7 @@ pub(crate) fn run_argv_with_timeout(
 ) -> (String, bool) {
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(program);
+    hide_console(&mut cmd);
     cmd.args(argv)
         .current_dir(workspace)
         .stdin(Stdio::null())
@@ -34,23 +76,37 @@ pub(crate) fn run_argv_with_timeout(
         Ok(child) => child,
         Err(e) => return (format!("Failed to start shell: {e}"), true),
     };
+    // Drain stdout and stderr concurrently while waiting so children that emit
+    // more than the OS pipe buffer (e.g. Windows anonymous pipe) cannot block
+    // forever in WriteFile while we poll try_wait().
+    let stdout_handle = child
+        .stdout
+        .take()
+        .map(|pipe| spawn_pipe_drainer(pipe, DEFAULT_RUN_ARGV_CAPTURE_BYTES));
+    let stderr_handle = child
+        .stderr
+        .take()
+        .map(|pipe| spawn_pipe_drainer(pipe, DEFAULT_RUN_ARGV_CAPTURE_BYTES));
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let output = child.wait_with_output();
+                let stdout_bytes = stdout_handle
+                    .and_then(|h| h.join().ok())
+                    .unwrap_or_default();
+                let stderr_bytes = stderr_handle
+                    .and_then(|h| h.join().ok())
+                    .unwrap_or_default();
                 let mut text = String::new();
                 let is_error = !status.success();
-                if let Ok(output) = output {
-                    text.push_str(&String::from_utf8_lossy(&output.stdout));
-                    if !output.stderr.is_empty() {
-                        if !text.is_empty() && !text.ends_with('\n') {
-                            text.push('\n');
-                        }
-                        text.push_str(&String::from_utf8_lossy(&output.stderr));
+                text.push_str(&String::from_utf8_lossy(&stdout_bytes));
+                if !stderr_bytes.is_empty() {
+                    if !text.is_empty() && !text.ends_with('\n') {
+                        text.push('\n');
                     }
+                    text.push_str(&String::from_utf8_lossy(&stderr_bytes));
                 }
-                let truncated: String = text.chars().take(100_000).collect();
+                let truncated: String = text.chars().take(DEFAULT_RUN_ARGV_MAX_CHARS).collect();
                 return (truncated, is_error);
             }
             Ok(None) => {
@@ -112,11 +168,13 @@ pub(crate) fn resolve_windows_shell() -> WindowsShell {
                 r"C:\Program Files (x86)\Git\bin\bash.exe",
                 r"C:\Program Files (x86)\Git\usr\bin\bash.exe",
             ];
-            let where_bash = std::process::Command::new("where")
-                .arg("bash")
-                .stdin(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .output()
+            let where_bash = hide_console(
+                std::process::Command::new("where")
+                    .arg("bash")
+                    .stdin(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null()),
+            )
+            .output()
                 .ok()
                 .filter(|o| o.status.success())
                 .map(|o| String::from_utf8_lossy(&o.stdout).to_string());
@@ -389,6 +447,37 @@ mod tests {
         assert!(invalid.starts_with("Error: ripgrep error:"), "{invalid}");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn run_argv_with_timeout_drains_large_stdout_without_deadlock() {
+        #[cfg(windows)]
+        let (program, args) = (
+            "powershell.exe",
+            vec![
+                "-NoProfile".to_string(),
+                "-NonInteractive".to_string(),
+                "-Command".to_string(),
+                "[Console]::Out.Write(('x' * 131072))".to_string(),
+            ],
+        );
+        #[cfg(not(windows))]
+        let (program, args) = (
+            "sh",
+            vec![
+                "-c".to_string(),
+                "head -c 131072 /dev/zero | tr '\\0' x".to_string(),
+            ],
+        );
+
+        let started = std::time::Instant::now();
+        let (out, is_error) = super::run_argv_with_timeout(".", program, &args, 5_000);
+        assert!(!is_error, "large stdout should not fail or deadlock: {out}");
+        assert_eq!(out.chars().count(), super::DEFAULT_RUN_ARGV_MAX_CHARS);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "large stdout should finish promptly without pipe deadlock"
+        );
     }
 
     #[test]

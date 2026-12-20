@@ -169,11 +169,13 @@ pub(crate) fn execute_git_action(
 
 fn git_worktree_run(workspace: &str, argv: &[String]) -> Result<String, String> {
     use std::process::Command;
-    let output = Command::new(git_program())
-        .args(argv)
-        .current_dir(workspace)
-        .stdin(std::process::Stdio::null())
-        .output()
+    let output = crate::exec_helpers::hide_console(
+        Command::new(git_program())
+            .args(argv)
+            .current_dir(workspace)
+            .stdin(std::process::Stdio::null()),
+    )
+    .output()
         .map_err(|e| e.to_string())?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())

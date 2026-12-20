@@ -1256,9 +1256,10 @@ pub(crate) fn cdp_page_client(
 pub(crate) fn cdp_listening_pid(#[allow(unused_variables)] port: u16) -> Option<u32> {
     #[cfg(windows)]
     {
-        let out = std::process::Command::new("netstat")
-            .args(["-ano", "-p", "TCP"])
-            .output()
+        let out = crate::exec_helpers::hide_console(
+            std::process::Command::new("netstat").args(["-ano", "-p", "TCP"]),
+        )
+        .output()
             .ok()?;
         let text = String::from_utf8_lossy(&out.stdout);
         let needle = format!("127.0.0.1:{port}");

@@ -658,12 +658,14 @@ fn dpapi_run(operation: &str, value: &[u8]) -> Result<Vec<u8>, String> {
     let script = format!(
         "$ErrorActionPreference='Stop';Add-Type -AssemblyName System.Security;$encoded=[Console]::In.ReadToEnd().Trim();$data=[Convert]::FromBase64String($encoded);$entropy=[Text.Encoding]::UTF8.GetBytes('{DPAPI_ENTROPY}');$scope=[Security.Cryptography.DataProtectionScope]::CurrentUser;$result=[Security.Cryptography.ProtectedData]::{method}($data,$entropy,$scope);[Console]::Out.Write([Convert]::ToBase64String($result))"
     );
-    let mut child = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
+    let mut child = crate::exec_helpers::hide_console(
+        std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped()),
+    )
+    .spawn()
         .map_err(|e| format!("DPAPI {operation} refused: {e}"))?;
     {
         let stdin = child.stdin.as_mut().ok_or("DPAPI stdin unavailable")?;

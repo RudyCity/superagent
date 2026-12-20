@@ -35,10 +35,12 @@ fn run_officecli_view_text(bytes: &[u8], ext: &str) -> Option<String> {
     if std::fs::write(&tmp, bytes).is_err() {
         return None;
     }
-    let result = std::process::Command::new(officecli_bin())
-        .args(["view", "text"])
-        .arg(&tmp)
-        .output();
+    let result = crate::exec_helpers::hide_console(
+        std::process::Command::new(officecli_bin())
+            .args(["view", "text"])
+            .arg(&tmp),
+    )
+    .output();
     let _ = std::fs::remove_file(&tmp);
     let out = result.ok()?;
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
