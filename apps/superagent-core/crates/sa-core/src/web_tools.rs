@@ -4,7 +4,7 @@
 use serde_json::Value;
 
 use crate::host::{
-    http_get_full, http_get_full_with_timeout, http_get_text, load_model_config_json,
+    http_get_full_with_timeout, http_get_text, load_model_config_json,
     request_question, TurnRequest,
 };
 
@@ -153,6 +153,7 @@ fn strip_tags_simple(s: &str) -> String {
     out
 }
 
+#[allow(dead_code)]
 fn ddg_href_in_tag(tag: &str) -> Option<String> {
     let lower = tag.to_ascii_lowercase();
     let pos = lower.find("href=\"")?;
@@ -161,6 +162,7 @@ fn ddg_href_in_tag(tag: &str) -> Option<String> {
     Some(rest[..end].to_string())
 }
 
+#[allow(dead_code)]
 fn ddg_anchor_class_first(block: &str, class: &str) -> Option<(Option<String>, String)> {
     let lower = block.to_ascii_lowercase();
     let needle = format!("<a class=\"{}\"", class.to_ascii_lowercase());
@@ -180,6 +182,7 @@ fn ddg_anchor_class_first(block: &str, class: &str) -> Option<(Option<String>, S
     None
 }
 
+#[allow(dead_code)]
 fn ddg_div_class_first(block: &str, class: &str) -> Option<String> {
     let lower = block.to_ascii_lowercase();
     let needle = format!("<div class=\"{}\"", class.to_ascii_lowercase());
@@ -190,6 +193,7 @@ fn ddg_div_class_first(block: &str, class: &str) -> Option<String> {
     Some(block[inner_start..inner_start + close].to_string())
 }
 
+#[allow(dead_code)]
 fn ddg_result_blocks(html: &str) -> Vec<String> {
     let lower = html.to_ascii_lowercase();
     let mut blocks: Vec<String> = Vec::new();
@@ -218,6 +222,7 @@ fn ddg_result_blocks(html: &str) -> Vec<String> {
     blocks
 }
 
+#[allow(dead_code)]
 fn ddg_iter_anchors(html: &str) -> Vec<(String, String)> {
     let lower = html.to_ascii_lowercase();
     let mut out: Vec<(String, String)> = Vec::new();

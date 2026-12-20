@@ -1,6 +1,5 @@
 // Tray + Core lifecycle family: tray status/launch resolution and the
 // supervised-core lifecycle HTTP client (manage_core).
-use std::io::{Read as _, Write as _};
 use std::path::Path;
 
 use serde_json::Value;

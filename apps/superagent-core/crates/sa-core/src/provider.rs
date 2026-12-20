@@ -27,6 +27,23 @@ pub(crate) fn run_provider_turn(req: &TurnRequest) -> Result<(String, String, St
     run_provider_turn_inner(req, messages, seqs, true, &mut on_event)
 }
 
+fn turn_abort_requested(req: &TurnRequest) -> bool {
+    if crate::host::session_abort_requested(&req.session_id) {
+        return true;
+    }
+    req.subagent
+        .as_ref()
+        .and_then(|s| s.abort_flag.as_ref())
+        .map(|f| f.load(std::sync::atomic::Ordering::Relaxed))
+        .unwrap_or(false)
+}
+
+fn touch_subagent_activity(req: &TurnRequest) {
+    if let Some(atom) = req.subagent.as_ref().and_then(|s| s.last_activity_ms.as_ref()) {
+        atom.store(crate::rune_natives::now_ms_i64(), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 pub(crate) fn run_provider_turn_inner(
     req: &TurnRequest,
     mut messages: Vec<Value>,
@@ -118,6 +135,27 @@ pub(crate) fn run_provider_turn_inner(
         system_prompt.push_str(
             "CLASSIFICATION: conversation\nNo tools are needed for this turn. Answer directly; only switch_mode is available.",
         );
+    } else if !cfg!(test)
+        && req.subagent.is_none()
+        && system_prompt.contains("(source: heuristic)")
+        && crate::misc_tools::load_model_config_json()
+            .get("settings")
+            .and_then(|s| s.get("modeRouterEnabled"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true)
+    {
+        let active_user = crate::compaction::ctx_active_user_request(&messages);
+        if let Some((mode, reason, prefer_parallel, parallel_reason)) =
+            crate::mode_router::decide_mode_with_llm(req, &active_user)
+        {
+            system_prompt = crate::mode_router::rewrite_active_mode_header(
+                &system_prompt,
+                mode,
+                &reason,
+                prefer_parallel,
+                parallel_reason,
+            );
+        }
     }
     if compact {
         maybe_compact(req, &mut messages, &mut seqs);
@@ -126,12 +164,20 @@ pub(crate) fn run_provider_turn_inner(
     let mut final_text = String::new();
     let mut all_calls: Vec<Value> = Vec::new();
     let mut all_results: Vec<Value> = Vec::new();
+    let advisor_cfg = advisor_settings_from_config();
+    let mut advisor_tracker = AdvisorLoopTracker::new(
+        advisor_cfg.warn_threshold,
+        advisor_cfg.pause_threshold,
+        advisor_cfg.error_threshold,
+        advisor_cfg.read_repeat_window,
+    );
     for round in 0..25 {
         // Cooperative abort (slice 162): /api/abort or ACP cancel sets
         // the session flag; checked between rounds and tool calls.
-        if crate::host::session_abort_requested(&req.session_id) {
+        if turn_abort_requested(req) {
             return Err("__ABORTED__".to_string());
         }
+        touch_subagent_activity(req);
         if round > 0 {
             let sp = session_file_path(req);
             strip_old_tool_results(sp.as_deref(), &mut messages);
@@ -151,6 +197,66 @@ pub(crate) fn run_provider_turn_inner(
             }));
         }
         req_messages.extend(messages.iter().cloned());
+        // TS ContextBuilder.ts / FastPath.ts: emit volatile dynamic context
+        // (time-context, brain artifact resume, scratchpad, running processes)
+        // in a trailing <system_context_do_not_echo_or_repeat> user message so
+        // the system prompt prefix stays cache-stable across turns and rounds (U192/U193).
+        let mut dynamic_blocks: Vec<String> = Vec::new();
+        let time_ctx = crate::time_context::sa_time_context_in_turn(&req.session_id, round as i64);
+        if !time_ctx.trim().is_empty() {
+            dynamic_blocks.push(time_ctx.trim().to_string());
+        }
+        let brain_raw = crate::shared_tools::sa_brain_context(&req.session_id, conversation);
+        if let Ok(brain_val) = serde_json::from_str::<Value>(&brain_raw) {
+            if let Some(resume) = brain_val
+                .get("resumeNotice")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
+                dynamic_blocks.push(resume.to_string());
+            }
+            if let Some(scratch) = brain_val
+                .get("scratchpad")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                dynamic_blocks.push(format!("SCRATCHPAD:\n{scratch}"));
+            }
+        }
+        let running = crate::shared_tools::sa_running_processes_notice(&req.workspace);
+        if !running.trim().is_empty() {
+            dynamic_blocks.push(running.trim().to_string());
+        }
+        let continuity = crate::shared_tools::sa_brain_task_continuity_notice(
+            &req.session_id,
+            &req.workspace,
+            5,
+        );
+        if !continuity.trim().is_empty() {
+            dynamic_blocks.push(continuity.trim().to_string());
+        }
+        let ws_state = crate::shared_tools::sa_workspace_state_notice(
+            &req.session_id,
+            &req.workspace,
+            req.subagent.is_some(),
+        );
+        if !ws_state.trim().is_empty() {
+            dynamic_blocks.push(ws_state.trim().to_string());
+        }
+        let remote_notice = crate::shared_tools::sa_remote_services_notice();
+        if !remote_notice.trim().is_empty() {
+            dynamic_blocks.push(remote_notice.trim().to_string());
+        }
+        if !dynamic_blocks.is_empty() {
+            req_messages.push(serde_json::json!({
+                "role": "user",
+                "content": format!(
+                    "<system_context_do_not_echo_or_repeat>\n{}\n</system_context_do_not_echo_or_repeat>",
+                    dynamic_blocks.join("\n\n")
+                ),
+            }));
+        }
         let body = serde_json::json!({
             "model": req.provider_model,
             "stream": true,
@@ -223,9 +329,10 @@ pub(crate) fn run_provider_turn_inner(
             "tool_calls": provider_tc,
         }));
         for tc in &outcome.tool_calls {
-            if crate::host::session_abort_requested(&req.session_id) {
+            if turn_abort_requested(req) {
                 return Err("__ABORTED__".to_string());
             }
+            touch_subagent_activity(req);
             let args_value: Value =
                 serde_json::from_str(&tc.args_text).unwrap_or(Value::Object(Default::default()));
             let description = tool_description(&tc.name, &args_value);
@@ -258,6 +365,30 @@ pub(crate) fn run_provider_turn_inner(
                     })
                     .to_string(),
                 );
+                if advisor_cfg.enabled {
+                    if let Some(warn) = advisor_tracker.record(&tc.name, &tc.args_text, is_error) {
+                        if advisor_cfg.pattern_memory {
+                            let pat_path = std::path::Path::new(&crate::host::current_config().config_dir)
+                                .join("advisor-patterns.json");
+                            record_advisor_pattern(&pat_path, &tc.name, warn.action);
+                        }
+                        broadcast_event_json(
+                            &serde_json::json!({
+                                "type": "agent_event",
+                                "event": {
+                                    "type": "advisor_warning",
+                                    "action": warn.action,
+                                    "message": warn.message,
+                                    "healthScore": warn.health_score,
+                                    "autoCorrectionHint": warn.hint,
+                                },
+                                "sessionId": req.session_id,
+                                "workspace": req.workspace,
+                            })
+                            .to_string(),
+                        );
+                    }
+                }
             }
             messages.push(serde_json::json!({
                 "role": "tool",
@@ -284,6 +415,190 @@ pub(crate) fn run_provider_turn_inner(
         Value::Array(all_results).to_string()
     };
     Ok((final_text, calls_json, results_json))
+}
+
+struct AdvisorConfig {
+    enabled: bool,
+    warn_threshold: usize,
+    pause_threshold: usize,
+    error_threshold: usize,
+    read_repeat_window: usize,
+    pattern_memory: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct AdvisorWarning {
+    action: &'static str,
+    message: String,
+    health_score: i64,
+    hint: String,
+}
+
+struct AdvisorLoopTracker {
+    warn_threshold: usize,
+    pause_threshold: usize,
+    error_threshold: usize,
+    read_repeat_window: usize,
+    last_signature: String,
+    repeat_count: usize,
+    error_streak: usize,
+    recent_reads: Vec<String>,
+}
+
+impl AdvisorLoopTracker {
+    fn new(
+        warn_threshold: usize,
+        pause_threshold: usize,
+        error_threshold: usize,
+        read_repeat_window: usize,
+    ) -> Self {
+        let warn = warn_threshold.max(2);
+        Self {
+            warn_threshold: warn,
+            pause_threshold: pause_threshold.max(warn + 1),
+            error_threshold: error_threshold.max(2),
+            read_repeat_window: read_repeat_window.max(2),
+            last_signature: String::new(),
+            repeat_count: 0,
+            error_streak: 0,
+            recent_reads: Vec::new(),
+        }
+    }
+
+    fn is_read_tool(name: &str) -> bool {
+        matches!(
+            name,
+            "read_file" | "read" | "view_file" | "list_dir" | "grep" | "glob" | "find_by_name"
+        )
+    }
+
+    fn record(&mut self, name: &str, args_text: &str, is_error: bool) -> Option<AdvisorWarning> {
+        let sig = format!("{}:{}", name.trim(), args_text.trim());
+        if sig == self.last_signature {
+            self.repeat_count += 1;
+        } else {
+            self.last_signature = sig.clone();
+            self.repeat_count = 1;
+        }
+        if is_error {
+            self.error_streak += 1;
+        } else {
+            self.error_streak = 0;
+        }
+        if self.repeat_count == self.pause_threshold {
+            return Some(AdvisorWarning {
+                action: "pause_execution",
+                message: format!(
+                    "Repeated identical tool call '{}' {} times in a row — pause recommended.",
+                    name, self.repeat_count
+                ),
+                health_score: 10,
+                hint: "Stop repeating the same call and switch approach or ask the user for guidance.".to_string(),
+            });
+        }
+        if self.repeat_count == self.warn_threshold {
+            let health = (100i64 - (self.repeat_count as i64) * 18).max(10);
+            return Some(AdvisorWarning {
+                action: "warn_agent",
+                message: format!(
+                    "Repeated identical tool call '{}' {} times in a row.",
+                    name, self.repeat_count
+                ),
+                health_score: health,
+                hint: "Stop retrying the identical call; inspect the previous result and change arguments or strategy.".to_string(),
+            });
+        }
+        if self.error_streak == self.error_threshold {
+            return Some(AdvisorWarning {
+                action: "pause_execution",
+                message: format!(
+                    "{} consecutive tool calls failed (latest: '{}').",
+                    self.error_streak, name
+                ),
+                health_score: 15,
+                hint: "Pause retries and state a new root-cause hypothesis before continuing.".to_string(),
+            });
+        }
+        if self.error_streak == self.warn_threshold {
+            let health = (100i64 - (self.error_streak as i64) * 16).max(15);
+            return Some(AdvisorWarning {
+                action: "warn_agent",
+                message: format!(
+                    "{} consecutive tool calls failed (latest: '{}').",
+                    self.error_streak, name
+                ),
+                health_score: health,
+                hint: "State a new root-cause hypothesis before issuing the next tool call.".to_string(),
+            });
+        }
+        if Self::is_read_tool(name.trim()) {
+            self.recent_reads.push(sig.clone());
+            if self.recent_reads.len() > self.read_repeat_window {
+                self.recent_reads.remove(0);
+            }
+            let hits = self.recent_reads.iter().filter(|s| **s == sig).count();
+            if hits == 3 && self.repeat_count < self.warn_threshold {
+                return Some(AdvisorWarning {
+                    action: "warn_agent",
+                    message: format!(
+                        "Read tool '{}' repeated {} times within the last {} reads.",
+                        name, hits, self.read_repeat_window
+                    ),
+                    health_score: 52,
+                    hint: "Reuse the already-read content instead of re-reading the same target.".to_string(),
+                });
+            }
+        }
+        None
+    }
+}
+
+fn record_advisor_pattern(path: &std::path::Path, tool_name: &str, action: &str) {
+    let mut map = serde_json::from_str::<Value>(&std::fs::read_to_string(path).unwrap_or_default())
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let key = format!("{tool_name}:{action}");
+    let next = map.get(&key).and_then(|v| v.as_u64()).unwrap_or(0) + 1;
+    map.insert(key, serde_json::json!(next));
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    if let Ok(bytes) = serde_json::to_string_pretty(&Value::Object(map)) {
+        if std::fs::write(&tmp, bytes).is_ok() {
+            if std::fs::rename(&tmp, path).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+    }
+}
+
+fn advisor_settings_from_config() -> AdvisorConfig {
+    let cfg = crate::misc_tools::load_model_config_json();
+    let settings = cfg.get("settings");
+    let get_u = |k: &str, def: usize| {
+        settings
+            .and_then(|s| s.get(k))
+            .and_then(|v| v.as_u64())
+            .map(|n| n as usize)
+            .filter(|n| *n >= 2)
+            .unwrap_or(def)
+    };
+    AdvisorConfig {
+        enabled: settings
+            .and_then(|s| s.get("enableAdvisor"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true),
+        warn_threshold: get_u("advisorWarningThreshold", 3),
+        pause_threshold: get_u("advisorPauseThreshold", 5),
+        error_threshold: get_u("advisorErrorThreshold", 5),
+        read_repeat_window: get_u("advisorReadRepeatWindow", 4),
+        pattern_memory: settings
+            .and_then(|s| s.get("advisorPatternMemory"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true),
+    }
 }
 
 pub(crate) struct ChunkedReaderG<R: Read> {
@@ -684,6 +999,31 @@ fn anthropic_translate_body(openai_body: &str) -> String {
             serde_json::json!({"role": "user", "content": [{"type": "text", "text": ""}]}),
         );
     }
+    // TS MessageBuilder.ts: mark the last 3 user turns with ephemeral cache_control.
+    let mut cached_users = 0usize;
+    for msg in out_msgs.iter_mut().rev() {
+        if cached_users >= 3 {
+            break;
+        }
+        if msg.get("role").and_then(|v| v.as_str()) != Some("user") {
+            continue;
+        }
+        if let Some(blocks) = msg.get_mut("content").and_then(|v| v.as_array_mut()) {
+            if let Some(last_text) = blocks
+                .iter_mut()
+                .rev()
+                .find(|b| b.get("type").and_then(|v| v.as_str()) == Some("text"))
+            {
+                if let Some(obj) = last_text.as_object_mut() {
+                    obj.insert(
+                        "cache_control".to_string(),
+                        serde_json::json!({"type": "ephemeral"}),
+                    );
+                    cached_users += 1;
+                }
+            }
+        }
+    }
     let mut body = serde_json::json!({
         "model": model,
         "max_tokens": 4096,
@@ -916,7 +1256,7 @@ pub(crate) fn provider_http(
     } else {
         body
     };
-    let mut path = if anthropic {
+    let path = if anthropic {
         anthropic_messages_path(&prefix)
     } else if azure {
         let model_for_path = serde_json::from_str::<Value>(body)
@@ -1168,6 +1508,12 @@ pub(crate) fn provider_http(
     let mut anthropic_seen_usage = false;
     let mut usage_captured: Option<(i64, i64, Option<i64>)> = None;
     let mut br = BufReader::with_capacity(8192, body);
+    // Poll cooperative abort every 1.5s even when the provider stalls mid-stream
+    // without sending an SSE line terminator.
+    br.get_ref()
+        .set_read_timeout(Some(std::time::Duration::from_millis(1500)));
+    let mut last_activity = std::time::Instant::now();
+    let max_idle = std::time::Duration::from_secs(300);
     let mut acc = String::new();
     let mut stream_done = false;
     loop {
@@ -1175,11 +1521,32 @@ pub(crate) fn provider_http(
         // (Esc/Ctrl+C, TUI "Insert", `/steer`) only sets the session flag; without
         // this check the read loop keeps draining the model's whole stream when the
         // answer has no tool calls, so "Insert" degrades into "Queue".
-        if crate::host::session_abort_requested(&req.session_id) {
+        if turn_abort_requested(req) {
             return Err("__ABORTED__".to_string());
         }
         let mut line = String::new();
-        let n = br.read_line(&mut line).map_err(|e| e.to_string())?;
+        let n = match br.read_line(&mut line) {
+            Ok(n) => {
+                last_activity = std::time::Instant::now();
+                touch_subagent_activity(req);
+                n
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                if turn_abort_requested(req) {
+                    return Err("__ABORTED__".to_string());
+                }
+                if last_activity.elapsed() >= max_idle {
+                    return Err(format!("Provider stream timed out after {}s idle", max_idle.as_secs()));
+                }
+                continue;
+            }
+            Err(e) => return Err(e.to_string()),
+        };
         if n == 0 {
             break;
         }
@@ -1663,6 +2030,9 @@ mod keep_alive_tests {
                 result: None,
                 inbox: Vec::new(),
                 file_scope: Vec::new(),
+                parent_subagent_id: None,
+                abort_flag: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                last_activity_ms: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0)),
             });
         }
         let server_instance = instance_id.clone();
@@ -1732,6 +2102,8 @@ mod keep_alive_tests {
                 file_scope: Vec::new(),
                 instance_id: instance_id.clone(),
                 team_id: None,
+                abort_flag: None,
+                last_activity_ms: None,
             }),
         };
         let mut on_event = |_kind: &str, _chunk: &str| {};
@@ -1837,5 +2209,105 @@ mod keep_alive_tests {
             !headers.to_ascii_lowercase().contains("authorization: bearer"),
             "{headers}"
         );
+    }
+
+    #[test]
+    fn stalled_sse_stream_aborts_promptly() {
+        use std::io::Write as _;
+        use std::net::TcpListener;
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let done = Arc::new(AtomicBool::new(false));
+        let done_srv = done.clone();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n",
+                );
+                let _ = stream.flush();
+                while !done_srv.load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+        });
+        let sid = format!("sess_stalled_abort_{}", std::process::id());
+        crate::host::clear_session_abort(&sid);
+        let sid_trigger = sid.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            crate::host::request_session_abort(&sid_trigger);
+        });
+        let req = crate::host::TurnRequest {
+            session_id: sid.clone(),
+            workspace: String::new(),
+            client_mode: "tline".to_string(),
+            agent_profile: String::new(),
+            provider_base_url: format!("http://{addr}"),
+            provider_api_key: "k".to_string(),
+            provider_model: "m".to_string(),
+            provider_type: "openai".to_string(),
+            provider_error: String::new(),
+            provider_headers: Vec::new(),
+            system_prompt: String::new(),
+            model_limit: 0,
+            working_limit: 0,
+            subagent: None,
+        };
+        let started = std::time::Instant::now();
+        let mut on_event = |_kind: &str, _chunk: &str| {};
+        let res = provider_http(
+            &req,
+            r#"{"model":"m","messages":[],"stream":true}"#,
+            true,
+            &mut on_event,
+        );
+        let elapsed = started.elapsed();
+        done.store(true, Ordering::Relaxed);
+        crate::host::clear_session_abort(&sid);
+        let _ = server.join();
+        assert_eq!(res.err().as_deref(), Some("__ABORTED__"));
+        assert!(elapsed < std::time::Duration::from_secs(5), "abort took too long: {elapsed:?}");
+    }
+
+    #[test]
+    fn advisor_loop_tracker_warns_on_repeated_calls_and_error_streaks() {
+        let mut tracker = super::AdvisorLoopTracker::new(3, 5, 5, 4);
+        assert!(tracker.record("read_file", r#"{"p":"a"}"#, false).is_none());
+        assert!(tracker.record("read_file", r#"{"p":"a"}"#, false).is_none());
+        let w = tracker.record("read_file", r#"{"p":"a"}"#, false).unwrap();
+        assert_eq!(w.action, "warn_agent");
+        assert!(w.message.contains("read_file") && w.message.contains("3 times"));
+        assert!(w.health_score < 60);
+        assert!(tracker.record("read_file", r#"{"p":"a"}"#, false).is_none());
+        let p = tracker.record("read_file", r#"{"p":"a"}"#, false).unwrap();
+        assert_eq!(p.action, "pause_execution");
+
+        let mut err_tracker = super::AdvisorLoopTracker::new(3, 5, 5, 4);
+        assert!(err_tracker.record("run_command", r#"{"c":"1"}"#, true).is_none());
+        assert!(err_tracker.record("run_command", r#"{"c":"2"}"#, true).is_none());
+        let ew = err_tracker.record("run_command", r#"{"c":"3"}"#, true).unwrap();
+        assert_eq!(ew.action, "warn_agent");
+        assert!(ew.message.contains("3 consecutive tool calls failed"));
+        assert!(err_tracker.record("run_command", r#"{"c":"4"}"#, true).is_none());
+        let ep = err_tracker.record("run_command", r#"{"c":"5"}"#, true).unwrap();
+        assert_eq!(ep.action, "pause_execution");
+
+        let mut rr = super::AdvisorLoopTracker::new(4, 6, 5, 4);
+        assert!(rr.record("read_file", r#"{"p":"x"}"#, false).is_none());
+        assert!(rr.record("read_file", r#"{"p":"y"}"#, false).is_none());
+        assert!(rr.record("read_file", r#"{"p":"x"}"#, false).is_none());
+        let rw = rr.record("read_file", r#"{"p":"x"}"#, false).unwrap();
+        assert!(rw.message.contains("within the last 4 reads"), "{}", rw.message);
+
+        let dir = std::env::temp_dir().join(format!("sa_adv_u262_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pat = dir.join("advisor-patterns.json");
+        super::record_advisor_pattern(&pat, "read_file", "warn_agent");
+        super::record_advisor_pattern(&pat, "read_file", "warn_agent");
+        let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&pat).unwrap()).unwrap();
+        assert_eq!(saved["read_file:warn_agent"], 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

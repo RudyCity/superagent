@@ -1,16 +1,15 @@
 //! Native reloadable MCP owner gateway (HTTP mode of superagent-core).
 //!
-//! Mirrors src/core/runtime/mcpReloadableOwner.ts semantics for the
-//! static-bearer tranche: /_internal/owner/* control plane
-//! (status/drain/stop/configure/reload/backend-plan/backend-activate),
-//! /mcp streamable-HTTP JSON-RPC via the Rune mcp.rn protocol script
-//! (executed on the main-thread VM like the stdio server), owner lease
-//! + state files, optional owned quick tunnel. OAuth mode fails
-//! closed at startup (MCP_BOOTSTRAP_OAUTH_REQUIRED on rotate, and the
-//! launcher must not select oauth until the native OAuth slice lands).
+//! Mirrors src/core/runtime/mcpReloadableOwner.ts semantics:
+//! /_internal/owner/* control plane (status/drain/stop/configure/reload/
+//! backend-plan/backend-activate), /mcp streamable-HTTP JSON-RPC via the
+//! Rune mcp.rn protocol script (executed on the main-thread VM like the
+//! stdio server), owner lease + state files, optional owned quick tunnel,
+//! and native OAuth mode (DurableOAuthStore + OAuthService endpoints).
+//! Bootstrap rotate remains oauth-gated (409 in static-bearer mode).
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,9 +23,9 @@ use sha2::{Digest, Sha256};
 use crate::host::{current_config, ensure_runtime_tables};
 use crate::mcp_anchor::{
     is_permitted_ingress, kill_process_tree, parse_head, read_request_body, read_until_head,
-    start_quick_tunnel, tunnel_state_path, HttpRequestHead,
+    start_quick_tunnel, tunnel_state_path,
 };
-use crate::mcp_oauth::{generate_bootstrap_code, handle_oauth_route, OAuthService};
+use crate::mcp_oauth::{generate_bootstrap_code, OAuthService};
 use crate::mcp_catalog::MCP_TOOL_CLASSIFICATION;
 use crate::rune_natives::{grant_session, now_ms_i64, rand_bytes};
 
@@ -44,6 +43,7 @@ pub struct McpOwnerConfig {
 }
 
 #[derive(Clone)]
+#[allow(dead_code)]
 struct SessionInfo {
     workspace: String,
     scopes: Vec<String>,
@@ -159,7 +159,7 @@ fn write_owner_state(shared: &OwnerShared) {
         "toolExposure": shared.config.tool_exposure,
         "startedAt": cfg.created_at,
         "workspace": cfg.workspace,
-        "authMode": "static-bearer",
+        "authMode": cfg.auth_mode,
         "reloadable": true,
         "backendPid": std::process::id(),
         "backendGeneration": shared.generation + 1,
@@ -1265,7 +1265,11 @@ pub fn run_mcp_owner_server(script: &str, config: McpOwnerConfig) -> i32 {
     let mut sources = Sources::new();
     match Source::memory(script) {
         Ok(s) => {
-            sources.insert(s);
+            if let Err(e) = sources.insert(s) {
+                eprintln!("superagent-core mcp-owner: source: {e}");
+                cleanup_owner(&shared);
+                return 1;
+            }
         }
         Err(e) => {
             eprintln!("superagent-core mcp-owner: source: {e}");
@@ -1387,4 +1391,48 @@ fn cleanup_owner(shared: &Arc<Mutex<OwnerShared>>) {
     cleanup_tunnel(shared);
     let port = shared.lock().unwrap().config.port;
     clean_owner_lease(port);
+}
+
+#[cfg(test)]
+mod owner_state_tests {
+    use super::{home_state_dir, write_owner_state, McpOwnerConfig, OwnerShared};
+    use serde_json::Value;
+    use std::collections::HashMap;
+
+    #[test]
+    fn write_owner_state_reflects_auth_mode() {
+        for mode in ["oauth", "static-bearer"] {
+            let port = 58_991u16;
+            let shared = OwnerShared {
+                config: McpOwnerConfig {
+                    port,
+                    nonce: "n".to_string(),
+                    created_at: 1,
+                    workspace: "/tmp".to_string(),
+                    allow_dangerous: false,
+                    tool_exposure: "direct".to_string(),
+                    external_base_url: None,
+                    auth_mode: mode.to_string(),
+                    skip_quick_tunnel: true,
+                },
+                oauth_service: None,
+                bearer_token: "tok".to_string(),
+                base_url: format!("http://127.0.0.1:{port}"),
+                sessions: HashMap::new(),
+                in_flight: 0,
+                draining: false,
+                closing: false,
+                configuring: false,
+                generation: 0,
+                last_reload_at: None,
+                tunnel_child: None,
+                owned_tunnel: false,
+            };
+            write_owner_state(&shared);
+            let file = home_state_dir().join(format!("mcp-{port}.json"));
+            let parsed: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            let _ = std::fs::remove_file(&file);
+            assert_eq!(parsed["authMode"], mode, "{parsed}");
+        }
+    }
 }

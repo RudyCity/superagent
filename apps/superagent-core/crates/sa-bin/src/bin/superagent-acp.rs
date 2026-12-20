@@ -34,8 +34,7 @@ fn main() {
     let mut i = 0;
     while i < argv.len() {
         let arg = &argv[i];
-        let next = argv.get(i + 1);
-        let mut take = |i: usize, inline: Option<&str>| -> Option<String> {
+        let take = |i: usize, inline: Option<&str>| -> Option<String> {
             match inline {
                 Some(v) => Some(v.to_string()),
                 None => argv.get(i + 1).cloned(),
@@ -102,7 +101,8 @@ fn main() {
     let config = AcpConfig {
         workspace,
         agent_name: "superagent-acp-core".to_string(),
-        agent_version: env!("CARGO_PKG_VERSION").to_string(),
+        // TS parity: AcpRuntime constructs AcpServer with `version: options?.version || "1.14.107"`.
+        agent_version: "1.14.107".to_string(),
         core_url,
         core_token,
         http_port,

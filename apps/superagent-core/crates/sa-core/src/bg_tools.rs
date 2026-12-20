@@ -12,7 +12,7 @@ use crate::remember_tools::rm_arg_string;
 use crate::host::{
     ask_permission, command_refs_protected, current_config, kill_process_tree,
     kill_specific_process, now_ms_i64, rand_hex, read_archived_tool_output,
-    resolve_against_workspace, schedule_num_fmt, session_file_path, session_granted,
+    open_rw, resolve_against_workspace, schedule_num_fmt, session_file_path, session_granted,
     shell_policy, state, yolo_mode, Policy, ToolCallAccum, TurnRequest,
 };
 
@@ -27,6 +27,8 @@ pub(crate) struct BgProc {
     pub(crate) stdin: Option<std::process::ChildStdin>,
     pub(crate) exit_code: Option<i32>,
     pub(crate) has_exited: bool,
+    pub(crate) on_exit: Option<String>,
+    pub(crate) restart_attempts: u32,
 }
 
 pub(crate) fn session_working_dir_public(session_id: &str) -> String {
@@ -48,6 +50,77 @@ pub(crate) fn session_working_dir_public(session_id: &str) -> String {
 
 fn background_started_message(id: &str) -> String {
     format!("Started background process. Process ID: {id}")
+}
+
+fn bg_spawn_child(
+    command: &str,
+    cwd: &str,
+    log_file: &std::fs::File,
+) -> std::io::Result<std::process::Child> {
+    use std::process::{Command, Stdio};
+    let mut cmd = if cfg!(windows) {
+        let mut c = Command::new("cmd");
+        c.arg("/C").arg(command);
+        c
+    } else {
+        let mut c = Command::new("/bin/sh");
+        c.arg("-c").arg(command);
+        c
+    };
+    let stdout = log_file.try_clone()?;
+    let stderr = log_file.try_clone()?;
+    cmd.current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::from(stdout))
+        .stderr(Stdio::from(stderr));
+    cmd.spawn()
+}
+
+fn bg_health_port_ok(port: u16) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(300)).is_ok()
+}
+
+fn bg_health_url_ok(url: &str) -> bool {
+    let lower = url.to_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return false;
+    }
+    crate::http_schedule::http_get_full_with_timeout(
+        url,
+        &[],
+        "Superagent/1.0",
+        Some(std::time::Duration::from_millis(1000)),
+    )
+    .is_ok()
+}
+
+fn wait_bg_health(
+    child: &mut std::process::Child,
+    health_url: &str,
+    health_port: Option<u16>,
+) -> (bool, Option<i32>) {
+    if health_url.is_empty() && health_port.is_none() {
+        return (true, None);
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let healthy = if !health_url.is_empty() {
+            bg_health_url_ok(health_url)
+        } else {
+            health_port.map(bg_health_port_ok).unwrap_or(true)
+        };
+        if healthy {
+            return (true, None);
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            return (false, Some(status.code().unwrap_or(-1)));
+        }
+        if std::time::Instant::now() >= deadline {
+            return (false, None);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 pub(crate) fn execute_run_background(
@@ -97,7 +170,7 @@ pub(crate) fn execute_run_background(
         return ("Permission denied by user".to_string(), true);
     }
     let id = format!("bg_{}", rand_hex(12));
-    let logs_dir = Path::new(&current_config().config_dir).join("logs");
+    let logs_dir = bg_logs_dir_for(&req.workspace);
     if std::fs::create_dir_all(&logs_dir).is_err() {
         return ("Error: could not create logs directory".to_string(), true);
     }
@@ -110,56 +183,210 @@ pub(crate) fn execute_run_background(
         Ok(f) => f,
         Err(e) => return (format!("Error opening log file: {e}"), true),
     };
-    let log_file2 = match log_file.try_clone() {
-        Ok(f) => f,
-        Err(e) => return (format!("Error opening log file: {e}"), true),
+    let auto_retry = args.get("autoRetry").and_then(|v| v.as_bool()).unwrap_or(false);
+    let health_url = args
+        .get("healthCheckUrl")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let health_port = args
+        .get("healthCheckPort")
+        .and_then(|v| v.as_f64())
+        .filter(|p| *p >= 1.0 && *p <= 65535.0)
+        .map(|p| p as u16);
+    let on_exit = args
+        .get("onExit")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let has_health = !health_url.is_empty() || health_port.is_some();
+    let mut command_to_run = command.clone();
+    let mut child = match bg_spawn_child(&command_to_run, &cwd, &log_file) {
+        Ok(child) => child,
+        Err(e) => return (format!("Failed to start background process: {e}"), true),
     };
-    use std::process::{Command, Stdio};
-    let mut cmd = if cfg!(windows) {
-        let mut c = Command::new("cmd");
-        c.arg("/C").arg(&command);
-        c
-    } else {
-        let mut c = Command::new("/bin/sh");
-        c.arg("-c").arg(&command);
-        c
-    };
-    cmd.current_dir(&cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::from(log_file))
-        .stderr(Stdio::from(log_file2));
-    match cmd.spawn() {
-        Ok(mut child) => {
-            let pid = child.id();
-            let stdin_handle = child.stdin.take();
-            let log_display = log_path.to_string_lossy().replace('\\', "/");
-            state().lock().unwrap().background.push(BgProc {
-                id: id.clone(),
-                session_id: req.session_id.clone(),
-                pid,
-                command: command.clone(),
-                cwd: cwd.clone(),
-                log_path: log_display.clone(),
-                child: Some(child),
-                stdin: stdin_handle,
-                exit_code: None,
-                has_exited: false,
-            });
-            (background_started_message(&id), false)
+    if has_health {
+        let (mut healthy, mut exit_code) =
+            wait_bg_health(&mut child, &health_url, health_port);
+        let lower = command_to_run.trim().to_lowercase();
+        let has_prefix = ["npx", "pnpm", "yarn", "bun"]
+            .iter()
+            .any(|p| lower.starts_with(p));
+        if !healthy && exit_code.is_none() && auto_retry && !has_prefix {
+            let _ = child.kill();
+            let _ = child.wait();
+            let fallback_prefix = if Path::new(&cwd).join("pnpm-lock.yaml").exists() {
+                "pnpm dlx"
+            } else if Path::new(&cwd).join("yarn.lock").exists() {
+                "yarn dlx"
+            } else {
+                "bunx"
+            };
+            command_to_run = format!("{fallback_prefix} {command_to_run}");
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log_path)
+            {
+                let _ = writeln!(
+                    f,
+                    "[System: Process failed health check. Retrying with '{}' prefix...]",
+                    fallback_prefix
+                );
+            }
+            match bg_spawn_child(&command_to_run, &cwd, &log_file) {
+                Ok(retried) => {
+                    child = retried;
+                    let (h, e) = wait_bg_health(&mut child, &health_url, health_port);
+                    healthy = h;
+                    exit_code = e;
+                }
+                Err(e) => {
+                    return (
+                        format!("Failed to start background process: {e}"),
+                        true,
+                    )
+                }
+            }
         }
-        Err(e) => (format!("Failed to start background process: {e}"), true),
+        if !healthy {
+            if let Some(code) = exit_code {
+                let logs = std::fs::read_to_string(&log_path).unwrap_or_default();
+                let logs: String = logs.chars().take(4000).collect();
+                return (
+                    format!(
+                        "Error: Background process failed health check (exited with code {code}).\nLogs:\n{logs}"
+                    ),
+                    true,
+                );
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            return (
+                "Error: Background process failed health check (did not become healthy on URL/port within 3s)."
+                    .to_string(),
+                true,
+            );
+        }
     }
+    let pid = child.id();
+    let stdin_handle = child.stdin.take();
+    let log_display = log_path.to_string_lossy().replace('\\', "/");
+    state().lock().unwrap().background.push(BgProc {
+        id: id.clone(),
+        session_id: req.session_id.clone(),
+        pid,
+        command: command_to_run,
+        cwd: cwd.clone(),
+        log_path: log_display,
+        child: Some(child),
+        stdin: stdin_handle,
+        exit_code: None,
+        has_exited: false,
+        on_exit,
+        restart_attempts: 0,
+    });
+    (background_started_message(&id), false)
+}
+
+pub(crate) fn bg_notify_session(session_id: &str, content: &str) {
+    let Ok(conn) = open_rw() else {
+        return;
+    };
+    let seq: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(sequence_order),-1)+1 FROM messages WHERE session_id = ?1",
+            rusqlite::params![session_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let _ = conn.execute(
+        "INSERT INTO messages (session_id, role, content, timestamp, sequence_order) VALUES (?1,'system',?2,?3,?4)",
+        rusqlite::params![session_id, content, now_ms_i64(), seq],
+    );
 }
 
 fn bg_poll_record(b: &mut BgProc) {
     if b.has_exited {
         return;
     }
-    if let Some(child) = &mut b.child {
-        if let Ok(Some(status)) = child.try_wait() {
-            b.has_exited = true;
-            b.exit_code = status.code();
+    let exit_status = if let Some(child) = &mut b.child {
+        child.try_wait().ok().flatten()
+    } else {
+        None
+    };
+    if let Some(status) = exit_status {
+        let code = status.code();
+        b.exit_code = code;
+        if matches!(code, Some(c) if c != 0)
+            && b.on_exit.as_deref() == Some("restart")
+            && b.restart_attempts < 5
+        {
+            let mut notified = false;
+            b.restart_attempts += 1;
+            b.child = None;
+            if let Ok(mut log_file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&b.log_path)
+            {
+                let _ = writeln!(
+                    log_file,
+                    "\n[System: Restarting background process (attempt {}/5)...]",
+                    b.restart_attempts
+                );
+            }
+            if let Ok(mut log_file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&b.log_path)
+            {
+                match bg_spawn_child(&b.command, &b.cwd, &log_file) {
+                    Ok(restarted) => {
+                        b.pid = restarted.id();
+                        b.child = Some(restarted);
+                        b.has_exited = false;
+                        b.exit_code = None;
+                        return;
+                    }
+                    Err(e) => {
+                        let _ = writeln!(
+                            log_file,
+                            "\n[System: Restart failed: {e}. Marking task as stopped.]"
+                        );
+                        bg_notify_session(
+                            &b.session_id,
+                            &format!(
+                                "[NOTIFICATION] Background process \"{}\" ({}) could not be restarted after exit with code {}: {}. The task is marked stopped.",
+                                b.id,
+                                b.command,
+                                code.unwrap_or(-1),
+                                e
+                            ),
+                        );
+                        notified = true;
+                    }
+                }
+            }
+            if notified {
+                b.has_exited = true;
+                return;
+            }
         }
+        if matches!(code, Some(c) if c != 0) && b.on_exit.as_deref() != Some("restart")
+            || (matches!(code, Some(c) if c != 0) && b.restart_attempts >= 5)
+        {
+            bg_notify_session(
+                &b.session_id,
+                &format!(
+                    "[NOTIFICATION] Background process \"{}\" ({}) exited unexpectedly with code {}.",
+                    b.id,
+                    b.command,
+                    code.unwrap_or(-1)
+                ),
+            );
+        }
+        b.has_exited = true;
     }
 }
 
@@ -200,8 +427,11 @@ pub(crate) fn bg_find_snapshot(process_id: &str) -> Option<BgSnapshot> {
     Some(bg_snapshot_of(&guard.background[idx]))
 }
 
-pub(crate) fn bg_logs_dir() -> std::path::PathBuf {
-    Path::new(&current_config().config_dir).join("logs")
+pub(crate) fn bg_logs_dir_for(workspace: &str) -> std::path::PathBuf {
+    Path::new(&current_config().config_dir)
+        .join("workspaces")
+        .join(crate::daemon_exec::workspace_id_for(workspace))
+        .join("tasks")
 }
 
 fn bg_log_metas() -> Vec<crate::background_logs::LogMeta> {
@@ -222,6 +452,47 @@ fn bg_log_metas() -> Vec<crate::background_logs::LogMeta> {
             log_path: b.log_path.clone(),
         })
         .collect()
+}
+
+pub(crate) fn bg_workspace_db_log_metas(workspace: &str) -> Vec<crate::background_logs::LogMeta> {
+    let wsid = crate::daemon_exec::workspace_id_for(workspace);
+    let Ok(conn) = Connection::open_with_flags(
+        &current_config().db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ) else {
+        return Vec::new();
+    };
+    let mut metas = Vec::new();
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT task_id, command, pid, log_path, has_exited, exit_code FROM workspace_tasks WHERE workspace_id = ?1 AND is_hidden = 0",
+    ) else {
+        return Vec::new();
+    };
+    if let Ok(mut rows) = stmt.query(rusqlite::params![wsid]) {
+        while let Ok(Some(row)) = rows.next() {
+            let id: String = row.get::<_, Option<String>>(0).ok().flatten().unwrap_or_default();
+            if id.is_empty() {
+                continue;
+            }
+            let command = row.get::<_, Option<String>>(1).ok().flatten().unwrap_or_default();
+            let pid = row.get::<_, Option<i64>>(2).ok().flatten().filter(|p| *p > 0).map(|p| p as u32);
+            let log_path = row.get::<_, Option<String>>(3).ok().flatten().unwrap_or_default();
+            let has_exited = row.get::<_, Option<i64>>(4).ok().flatten().unwrap_or(0) != 0;
+            let exit_code = row.get::<_, Option<i64>>(5).ok().flatten().unwrap_or(0);
+            metas.push(crate::background_logs::LogMeta {
+                id,
+                command,
+                pid,
+                status: if has_exited {
+                    format!("Exited ({exit_code})")
+                } else {
+                    "Running".to_string()
+                },
+                log_path,
+            });
+        }
+    }
+    metas
 }
 
 fn bg_read_log_text(log_path: &str) -> String {
@@ -270,7 +541,7 @@ pub(crate) fn resolve_task_log_info(
             task = Some(snap);
         }
         if resolved_log_path.is_none() {
-            let log_dir = bg_logs_dir();
+            let log_dir = bg_logs_dir_for(&req.workspace);
             for name in [format!("{process_id}.log"), format!("bg_{process_id}.log")] {
                 let candidate = log_dir.join(&name);
                 if candidate.exists() {
@@ -448,7 +719,16 @@ pub(crate) fn execute_manage_background(req: &TurnRequest, args: &Value) -> (Str
             (lines.join("\n"), false)
         }
         "list_logs" => (
-            perform_list_logs(get_f64("limit"), &bg_logs_dir(), &bg_log_metas(), now_ms_i64()),
+            {
+                let mut metas = bg_log_metas();
+                metas.extend(bg_workspace_db_log_metas(&req.workspace));
+                perform_list_logs(
+                    get_f64("limit"),
+                    &bg_logs_dir_for(&req.workspace),
+                    &metas,
+                    now_ms_i64(),
+                )
+            },
             false,
         ),
         "grep" | "search" => match resolve_task_log_info(req, &process_id, &log_path_arg) {
@@ -626,7 +906,7 @@ pub(crate) fn execute_manage_background(req: &TurnRequest, args: &Value) -> (Str
             let timeout_ms = get_f64("timeout").filter(|f| *f != 0.0).unwrap_or(600000.0);
             let deadline = std::time::Instant::now()
                 + std::time::Duration::from_millis(timeout_ms.max(0.0) as u64);
-            let mut final_code: Option<i32> = None;
+            let final_code: Option<i32>;
             loop {
                 match bg_find_snapshot(&process_id) {
                     Some(s) => {
@@ -770,7 +1050,7 @@ pub(crate) fn execute_kill_process(
         );
     }
     let mut guard = state().lock().unwrap();
-    let mut pid_num_outer: Option<i64> = None;
+    let pid_num_outer: Option<i64>;
     let idx = {
         let pid_num = pid_value.as_i64().or_else(|| {
             pid_value
@@ -1025,7 +1305,10 @@ mod kill_process_pid_tests {
 
 #[cfg(test)]
 mod spawn_text_tests {
-    use super::background_started_message;
+    use super::{
+        background_started_message, bg_health_port_ok, bg_health_url_ok, bg_poll_record,
+        bg_spawn_child, BgProc,
+    };
 
     #[test]
     fn background_started_message_matches_ts_text() {
@@ -1033,5 +1316,72 @@ mod spawn_text_tests {
             background_started_message("abc123"),
             "Started background process. Process ID: abc123"
         );
+    }
+
+    #[test]
+    fn healthcheck_helpers_probe_tcp_port_and_url() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    use std::io::{Read as _, Write as _};
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf);
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                }
+            }
+        });
+        assert!(bg_health_port_ok(port));
+        assert!(bg_health_url_ok(&format!("http://127.0.0.1:{port}/health")));
+        let _ = server.join();
+        assert!(!bg_health_port_ok(port));
+    }
+
+    #[test]
+    fn on_exit_restart_spawns_next_attempt() {
+        let dir = std::env::temp_dir().join(format!("sa-u65-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("restart.log");
+        let log_file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+            .unwrap();
+        let dir_s = dir.to_string_lossy().replace('\\', "/");
+        let log_s = log_path.to_string_lossy().replace('\\', "/");
+        let child = bg_spawn_child("exit 1", &dir_s, &log_file).unwrap();
+        let mut proc = BgProc {
+            id: "restart_test".to_string(),
+            session_id: "sess_restart".to_string(),
+            pid: child.id(),
+            command: "exit 1".to_string(),
+            cwd: dir_s,
+            log_path: log_s,
+            child: Some(child),
+            stdin: None,
+            exit_code: None,
+            has_exited: false,
+            on_exit: Some("restart".to_string()),
+            restart_attempts: 0,
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while proc.restart_attempts == 0 && !proc.has_exited && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            bg_poll_record(&mut proc);
+        }
+        assert!(proc.restart_attempts >= 1, "restart did not trigger");
+        assert!(!proc.has_exited, "restarted process should be running");
+        assert!(proc.child.is_some());
+        if let Some(mut child) = proc.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+        assert!(log.contains("Restarting background process (attempt 1/5)"), "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -7,7 +7,7 @@ use std::sync::{Mutex, OnceLock};
 use serde_json::Value;
 
 use crate::host::{
-    hidden_command, ms_to_iso8601, now_ms_i64, sa_uuid, svc_int_of, svc_now_ms, TurnRequest,
+    hidden_command, ms_to_iso8601, sa_uuid, svc_int_of, svc_now_ms, TurnRequest,
 };
 
 fn stu_now_iso() -> String {

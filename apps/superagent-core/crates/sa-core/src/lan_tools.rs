@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use serde_json::Value;
 
 use crate::host::{
-    cdp_coord_sha_hex, hidden_command, run_hidden, run_ps_encoded, yolo_mode, TurnRequest,
+    cdp_coord_sha_hex, hidden_command, run_ps_encoded, yolo_mode, TurnRequest,
 };
 use crate::plugin_tools::pl_content_matches;
 use crate::remember_tools::rm_arg_string;
@@ -41,7 +41,7 @@ fn lan_private_v4(s: &str) -> bool {
 fn lan_adapters() -> Vec<(String, String, String)> {
     // (address, netmask, broadcast)
     let mut out: Vec<(String, String, String)> = Vec::new();
-    let mut push_adapter = |address: &str, prefix_len: i64, out: &mut Vec<(String, String, String)>| {
+    let push_adapter = |address: &str, prefix_len: i64, out: &mut Vec<(String, String, String)>| {
         if !(1..=31).contains(&prefix_len) {
             return;
         }
@@ -116,6 +116,7 @@ fn lan_adapters() -> Vec<(String, String, String)> {
     out
 }
 
+#[allow(dead_code)]
 fn lan_on_link(adapters: &[(String, String, String)], peer: &str) -> bool {
     let Some(p) = lan_ipv4_value(peer) else {
         return false;

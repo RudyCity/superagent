@@ -15,7 +15,6 @@ use crate::host::{
     current_config, home_dir, resolve_path, state, LiveSession, PendingPermission,
     HostState, PendingPlan, PendingQuestion, TurnRequest,
 };
-use crate::misc_tools::sha256_hex;
 use crate::turn_journal::{broadcast_event_json, new_uuid, start_turn};
 
 #[rune::function(keep)]
@@ -148,6 +147,190 @@ pub(crate) fn sa_chain_node_matches(chain_ref: &str, phys_path: &str) -> bool {
             .to_lowercase();
         phys == resolved || phys.starts_with(&format!("{resolved}/"))
     })
+}
+
+pub(crate) fn workspace_chain_local_nodes(workspace: &str) -> Vec<(String, String)> {
+    let cfg = crate::misc_tools::load_model_config_json();
+    let normalized_key = crate::host::resolve_path(workspace)
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_lowercase();
+    let scoped_ids = cfg.get("activeWorkspaceChainIds").and_then(|v| v.as_object());
+    let chain_id: Option<String> = match scoped_ids.and_then(|m| m.get(&normalized_key)) {
+        Some(value) if value.is_null() => None,
+        Some(value) => value.as_str().map(|s| s.to_string()),
+        None => cfg
+            .get("activeWorkspaceChainId")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+    };
+    let Some(chain_id) = chain_id else {
+        return Vec::new();
+    };
+    let Some(chains) = cfg.get("workspaceChains").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let Some(chain) = chains
+        .iter()
+        .find(|c| c.get("id").and_then(|v| v.as_str()) == Some(chain_id.as_str()))
+    else {
+        return Vec::new();
+    };
+    let Some(nodes) = chain.get("nodes").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    nodes
+        .iter()
+        .filter(|n| n.get("type").and_then(|v| v.as_str()) == Some("local"))
+        .filter_map(|n| {
+            let id = n.get("id").and_then(|v| v.as_str())?.trim().to_string();
+            let path = n.get("path").and_then(|v| v.as_str())?.trim().to_string();
+            if id.is_empty() || path.is_empty() {
+                None
+            } else {
+                Some((id, path))
+            }
+        })
+        .collect()
+}
+
+#[rune::function(keep)]
+pub(crate) fn sa_active_dev_hook() -> String {
+    crate::host::state()
+        .lock()
+        .unwrap()
+        .active_dev_hook
+        .clone()
+        .unwrap_or_default()
+}
+
+#[rune::function(keep)]
+pub(crate) fn sa_set_active_dev_hook(name: &str) {
+    let trimmed = name.trim();
+    let lower = trimmed.to_lowercase();
+    let mut guard = crate::host::state().lock().unwrap();
+    if trimmed.is_empty() || matches!(lower.as_str(), "off" | "stop" | "clear" | "none") {
+        guard.active_dev_hook = None;
+    } else {
+        guard.active_dev_hook = Some(trimmed.to_string());
+    }
+}
+
+#[rune::function(keep)]
+pub(crate) fn sa_workspace_chain_notice(workspace: &str) -> String {
+    let cfg = crate::misc_tools::load_model_config_json();
+    let normalized_key = crate::host::resolve_path(workspace)
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_lowercase();
+    let scoped_ids = cfg.get("activeWorkspaceChainIds").and_then(|v| v.as_object());
+    let chain_id: Option<String> = match scoped_ids.and_then(|m| m.get(&normalized_key)) {
+        Some(value) if value.is_null() => None,
+        Some(value) => value.as_str().map(|s| s.to_string()),
+        None => cfg
+            .get("activeWorkspaceChainId")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+    };
+    let Some(chain_id) = chain_id else {
+        return String::new();
+    };
+    let Some(chains) = cfg.get("workspaceChains").and_then(|v| v.as_array()) else {
+        return String::new();
+    };
+    let Some(chain) = chains
+        .iter()
+        .find(|c| c.get("id").and_then(|v| v.as_str()) == Some(chain_id.as_str()))
+    else {
+        return String::new();
+    };
+    let Some(nodes) = chain.get("nodes").and_then(|v| v.as_array()) else {
+        return String::new();
+    };
+    let primary_id = chain
+        .get("primaryNodeId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let chain_name = chain
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or(chain_id.as_str());
+    let mut lines: Vec<String> = vec![format!("Chain: {chain_name} ({chain_id})")];
+    if let Some(desc) = chain.get("description").and_then(|v| v.as_str()) {
+        if !desc.is_empty() {
+            lines.push(format!("Description: {desc}"));
+        }
+    }
+    lines.push(String::new());
+    lines.push("Nodes:".to_string());
+    let mut active_node: Option<(String, String, String, String)> = None;
+    for node in nodes {
+        let id = node.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let label = node.get("label").and_then(|v| v.as_str()).unwrap_or("");
+        let role = node.get("role").and_then(|v| v.as_str()).unwrap_or("");
+        let typ = node.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let is_active = !id.is_empty() && id == primary_id;
+        let is_primary = is_active;
+        let mut markers: Vec<&str> = Vec::new();
+        if is_active {
+            markers.push("[ACTIVE]");
+        }
+        if is_primary {
+            markers.push("[PRIMARY]");
+        }
+        let marker_str = markers.join(" ");
+        let location = if typ == "ssh" {
+            let ssh = node.get("sshConfig").cloned().unwrap_or(Value::Null);
+            let username = ssh.get("username").and_then(|v| v.as_str()).unwrap_or("");
+            let host = ssh.get("host").and_then(|v| v.as_str()).unwrap_or("");
+            let port = ssh.get("port").and_then(|v| v.as_i64()).unwrap_or(22);
+            let remote_cwd = ssh.get("remoteCwd").and_then(|v| v.as_str()).unwrap_or("");
+            format!("{username}@{host}:{port}{remote_cwd}")
+        } else {
+            node.get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("(no path)")
+                .to_string()
+        };
+        let deps = node
+            .get("dependsOn")
+            .and_then(|v| v.as_array())
+            .filter(|a| !a.is_empty())
+            .map(|a| {
+                format!(
+                    " → depends: [{}]",
+                    a.iter()
+                        .filter_map(|v| v.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })
+            .unwrap_or_default();
+        lines.push(format!("  - {id}: {label} ({role}) {marker_str}"));
+        lines.push(format!("    Type: {typ} | Location: {location}{deps}"));
+        if let Some(desc) = node.get("description").and_then(|v| v.as_str()) {
+            if !desc.is_empty() {
+                lines.push(format!("    Description: {desc}"));
+            }
+        }
+        if is_active {
+            active_node = Some((
+                label.to_string(),
+                id.to_string(),
+                typ.to_string(),
+                role.to_string(),
+            ));
+        }
+    }
+    let topology = lines.join("\n");
+    let active_info = active_node
+        .map(|(label, id, typ, role)| {
+            format!("\n- ACTIVE NODE: {label} ({id}) — type={typ}, role={role}")
+        })
+        .unwrap_or_default();
+    format!(
+        "\n\n# WORKSPACE CHAIN ACTIVE\n{topology}{active_info}\n- **Execution**: If targeting the ACTIVE node (local or SSH), run standard tools (run_command, view_file, write_to_file, glob, grep, etc.) DIRECTLY. Standard tools automatically execute on the active node. Use 'cross_workspace_exec' (operation='exec') ONLY for executing on non-active/inactive nodes in the topology.\n- **Health & Metrics**: Use 'cross_workspace_exec' (operation='health') or 'manage_workspace_chain' (action='health') for real-time node latency, RAM, Disk, Uptime metrics.\n- **Cross-Node Diff**: Use 'cross_workspace_exec' (operation='diff', sourceNodeId, targetNodeId, filePath) to compare code/config across nodes.\n- **Cross-Node Sync**: Use 'cross_workspace_exec' (operation='sync', sourceNodeId, targetNodeId, filePath, targetPath?) to deploy/transfer files between nodes.\n- **Topology**: Use 'manage_workspace_chain' to manage graph nodes or switch active chain."
+    )
 }
 
 /// TS addProvider + switchActiveProvider port (slice 171): upsert a
@@ -1037,8 +1220,7 @@ pub(crate) fn sa_broadcast(event_json: &str) {
 /// Queue-driven turn processing for one session (spawned thread).
 /// `req_json`: {sessionId, workspace, clientMode, provider:{baseUrl, apiKey,
 /// model, type, error}}.
-#[rune::function(keep)]
-pub(crate) fn sa_start_turn(req_json: &str) -> String {
+fn parse_turn_request(req_json: &str) -> Result<TurnRequest, String> {
     let parsed: Value = serde_json::from_str(req_json).unwrap_or(Value::Null);
     let get = |key: &str| {
         parsed
@@ -1087,10 +1269,36 @@ pub(crate) fn sa_start_turn(req_json: &str) -> String {
         subagent: None,
     };
     if req.session_id.is_empty() {
-        return serde_json::json!({"ok": false, "error": "missing sessionId"}).to_string();
+        return Err("missing sessionId".to_string());
     }
-    start_turn(req);
-    serde_json::json!({"ok": true, "error": ""}).to_string()
+    Ok(req)
+}
+
+#[rune::function(keep)]
+pub(crate) fn sa_stage_turn_request(turn_id: &str, req_json: &str) -> String {
+    match parse_turn_request(req_json) {
+        Ok(req) => {
+            crate::turn_journal::stage_turn_request(turn_id, req);
+            serde_json::json!({"ok": true, "error": ""}).to_string()
+        }
+        Err(error) => serde_json::json!({"ok": false, "error": error}).to_string(),
+    }
+}
+
+#[rune::function(keep)]
+pub(crate) fn sa_drop_turn_request(turn_id: &str) {
+    crate::turn_journal::drop_staged_turn_request(turn_id);
+}
+
+#[rune::function(keep)]
+pub(crate) fn sa_start_turn(req_json: &str) -> String {
+    match parse_turn_request(req_json) {
+        Ok(req) => {
+            start_turn(req);
+            serde_json::json!({"ok": true, "error": ""}).to_string()
+        }
+        Err(error) => serde_json::json!({"ok": false, "error": error}).to_string(),
+    }
 }
 
 /// Mirror TS POST /api/shutdown: best-effort stop of background task
@@ -2021,6 +2229,39 @@ pub(crate) fn sa_plugin_ui(plugin_id: &str) -> String {
     crate::plugin_surfaces::ui_for_workspace(&workspace, plugin_id).to_string()
 }
 
+/// TS serverSecurity.ts: allow valid chrome-extension://<32 a-p chars> origins,
+/// optionally constrained by SUPERAGENT_EXTENSION_ALLOWLIST (comma-separated).
+pub fn extension_origin_allowed(origin: &str) -> bool {
+    let trimmed = origin.trim();
+    let Some(id) = trimmed.strip_prefix("chrome-extension://") else {
+        return false;
+    };
+    let id = id.trim_end_matches('/');
+    if id.len() != 32 || !id.bytes().all(|b| (b'a'..=b'p').contains(&b)) {
+        return false;
+    }
+    let allowlist = std::env::var("SUPERAGENT_EXTENSION_ALLOWLIST").unwrap_or_default();
+    let entries: Vec<&str> = allowlist
+        .split(',')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if entries.is_empty() {
+        return true;
+    }
+    entries.iter().any(|e| {
+        *e == id
+            || e.strip_prefix("chrome-extension://")
+                .map(|x| x.trim_end_matches('/'))
+                == Some(id)
+    })
+}
+
+#[rune::function(keep)]
+fn sa_extension_origin_allowed(origin: &str) -> bool {
+    extension_origin_allowed(origin)
+}
+
 /// Build the Rune `Module` holding every host native.
 pub fn module() -> Result<Module, rune::ContextError> {
     let mut m = Module::new();
@@ -2031,12 +2272,16 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_version__meta)?;
     m.function_meta(sa_port__meta)?;
     m.function_meta(sa_config_dir__meta)?;
+    m.function_meta(sa_extension_origin_allowed__meta)?;
     m.function_meta(sa_write_config__meta)?;
     m.function_meta(sa_upsert_provider__meta)?;
     m.function_meta(sa_ssh_canonical_workspace__meta)?;
     m.function_meta(sa_ssh_configure__meta)?;
     m.function_meta(sa_mixed_ssh_subpath__meta)?;
     m.function_meta(sa_chain_node_matches__meta)?;
+    m.function_meta(sa_workspace_chain_notice__meta)?;
+    m.function_meta(sa_active_dev_hook__meta)?;
+    m.function_meta(sa_set_active_dev_hook__meta)?;
     m.function_meta(sa_read_line__meta)?;
     m.function_meta(sa_read_line_secret__meta)?;
     m.function_meta(sa_db_path__meta)?;
@@ -2060,6 +2305,8 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_session_by_workspace__meta)?;
     m.function_meta(sa_session_running__meta)?;
     m.function_meta(sa_broadcast__meta)?;
+    m.function_meta(sa_stage_turn_request__meta)?;
+    m.function_meta(sa_drop_turn_request__meta)?;
     m.function_meta(sa_start_turn__meta)?;
     m.function_meta(sa_shutdown__meta)?;
     m.function_meta(sa_pending_permission__meta)?;
@@ -2079,6 +2326,7 @@ pub fn module() -> Result<Module, rune::ContextError> {
     crate::studio_surface_prompt::register(&mut m)?;
     crate::prompt_capability::register(&mut m)?;
     crate::prompt_domain::register(&mut m)?;
+    crate::mode_router::register(&mut m)?;
     m.function_meta(sa_session_approved__meta)?;
     m.function_meta(sa_supervised__meta)?;
     m.function_meta(sa_receipt_read__meta)?;

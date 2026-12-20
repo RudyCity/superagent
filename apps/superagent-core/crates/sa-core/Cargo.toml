@@ -10,10 +10,12 @@ path = "src/lib.rs"
 [dependencies]
 aes-gcm = "0.10"
 base64 = "0.22"
+calamine = "0.31"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 chrono-tz = "0.10"
 flate2 = "1"
 iana-time-zone = "0.1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 regex = "1"
 rune = "0.14"
 rusqlite = { version = "0.44", features = ["bundled"] }

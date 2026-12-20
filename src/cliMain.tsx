@@ -943,7 +943,21 @@ export async function runCli() {
           startPump(sessionId);
           return true;
         };
-        if (!(await initSession(typeof autoResume === "string" ? autoResume : ""))) return null;
+        const resolveResumeId = async (): Promise<string> => {
+          if (typeof autoResume === "string") return autoResume;
+          if (autoResume === true) {
+            try {
+              const r = await fetch(`${base}/api/history/sessions?limit=1`, { headers });
+              if (r.ok) {
+                const data: any = await r.json();
+                const latest = Array.isArray(data?.sessions) ? data.sessions[0] : undefined;
+                if (latest?.id) return String(latest.id);
+              }
+            } catch {}
+          }
+          return "";
+        };
+        if (!(await initSession(await resolveResumeId()))) return null;
         let inReasoning = false;
         const closeReasoning = () => {
           if (inReasoning) { process.stdout.write("\n[/Reasoning]\n"); inReasoning = false; }
@@ -967,6 +981,34 @@ export async function runCli() {
               const resultText = String(r.result ?? "");
               if (r.isError) console.log(`✗ Failed - ${event.description ?? r.name ?? "tool"}\nDetail: ${resultText}`);
               else console.log(`✓ Completed - ${event.description ?? r.name ?? "tool"}\nOutput: ${resultText.slice(0, 200)}${resultText.length > 200 ? "..." : ""}`);
+              break;
+            }
+            case "token_usage": {
+              const input = Number(event.inputTokens ?? event.promptTokens ?? 0);
+              const output = Number(event.outputTokens ?? event.completionTokens ?? 0);
+              const total = Number(event.totalTokens ?? (input + output));
+              if (Number.isFinite(total) && total > 0) {
+                console.log(`\n[tokens: ${total} (in: ${input}, out: ${output})]`);
+              }
+              break;
+            }
+            case "model_download": {
+              const label = event.modelName === "embedding" ? "embedding" : "classifier";
+              const pct = typeof event.progress === "number" && Number.isFinite(event.progress)
+                ? ` (${Math.round(event.progress)}%)`
+                : "";
+              console.log(`\n[model:${label}] ${event.status ?? "progress"}${pct}`);
+              break;
+            }
+            case "advisor_warning": {
+              closeReasoning();
+              const score = Number(event.healthScore);
+              const scoreTag = Number.isFinite(score) ? ` (health: ${Math.round(score)})` : "";
+              const actionTag = event.action === "pause_execution" ? "PAUSE" : "WARNING";
+              console.warn(`\n[Advisor ${actionTag}]${scoreTag} ${event.message ?? "Repeated tool pattern detected"}`);
+              if (event.autoCorrectionHint) {
+                console.warn(`  Hint: ${event.autoCorrectionHint}`);
+              }
               break;
             }
             case "error":

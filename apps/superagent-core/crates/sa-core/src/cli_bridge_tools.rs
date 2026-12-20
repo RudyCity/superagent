@@ -5,6 +5,7 @@ use std::sync::{Mutex, OnceLock};
 
 use serde_json::Value;
 use crate::service_tools::svc_now_ms;
+use crate::shared_tools::{take_utf16, utf16_len};
 use crate::studio_tools::stu_normalize_path;
 
 use crate::host::{
@@ -332,7 +333,7 @@ fn cli_resolve_skills(
 ) -> (Vec<String>, Vec<String>) {
     let mut paths: Vec<String> = Vec::new();
     let mut unresolved: Vec<String> = Vec::new();
-    let mut push = |p: &str, paths: &mut Vec<String>| {
+    let push = |p: &str, paths: &mut Vec<String>| {
         let norm = if Path::new(p).is_absolute() {
             p.replace('\\', "/")
         } else {
@@ -481,7 +482,7 @@ fn cli_summarized_prompt(prompt: &str) -> String {
         .iter()
         .map(|b| format!("{:02x}", b))
         .collect();
-    format!("promptLength={} sha256={}", prompt.chars().count(), hash)
+    format!("promptLength={} sha256={}", utf16_len(prompt), hash)
 }
 
 fn cli_spawn(binary: &str, args: &[String], cwd: &str, envs: &[(String, String)], clear_env: bool) -> std::io::Result<std::process::Child> {
@@ -532,6 +533,7 @@ fn cli_kill_pid(pid: u32) {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) struct CliJobInner {
     job_id: String,
     cli_alias: String,
@@ -574,7 +576,7 @@ fn cli_job_append(job: &std::sync::Arc<Mutex<CliJobInner>>, chunk: &str, log_pre
     }
     let log_path = {
         let mut g = job.lock().unwrap();
-        g.output_chars += clean.chars().count();
+        g.output_chars += utf16_len(&clean);
         g.output_bytes += clean.len();
         g.output_tail.push_str(&clean);
         if g.output_tail.len() > 24_000 {
@@ -590,7 +592,7 @@ fn cli_job_append(job: &std::sync::Arc<Mutex<CliJobInner>>, chunk: &str, log_pre
 }
 
 fn cli_job_preview(job: &CliJobInner) -> String {
-    if job.output_chars > job.output_tail.chars().count() {
+    if job.output_chars > utf16_len(&job.output_tail) {
         format!("[Earlier CLI output omitted from preview; full log saved at: {}]\n{}", job.log_path, job.output_tail.trim())
     } else {
         job.output_tail.trim().to_string()
@@ -1349,7 +1351,7 @@ fn cli_format_started(job: &CliJobInner) -> String {
         format!("Resource class: {}", job.resource_class),
         format!("CLI: {} | PID: {} | Timeout: {}ms", job.cli_alias, job.pid.map(|p| p.to_string()).unwrap_or_else(|| "starting".to_string()), job.timeout_ms),
         format!("Working directory: {}", job.cwd),
-        format!("Prompt: {}{}", job.prompt.chars().take(180).collect::<String>(), if job.prompt.chars().count() > 180 { "…" } else { "" }),
+        format!("Prompt: {}{}", take_utf16(&job.prompt, 180), if utf16_len(&job.prompt) > 180 { "…" } else { "" }),
         format!("Log: {}", job.log_path),
         String::new(),
         format!("Poll with action=delegate.get, jobId={}.", job.job_id),
@@ -1525,8 +1527,13 @@ pub(crate) fn execute_cli_bridge(req: &TurnRequest, args: &Value) -> (String, bo
                 let delegate_cwd = cli_authorized_cwd(&caller_ws, args.get("cwd").and_then(|v| v.as_str()))?;
                 let workspace_root = cli_canonical_ws(&caller_ws)?;
                 let profile = cli_profile(&desc.alias);
-                let (combined_args, composed_prompt) =
+                let (combined_args, mut composed_prompt) =
                     cli_build_delegate_args(&desc, profile.as_ref(), args, &delegate_cwd, is_background)?;
+                if let Some(role_id) = args.get("role").and_then(|v| v.as_str()) {
+                    if let Some(role_instr) = cli_builtin_role_instructions(role_id) {
+                        composed_prompt = format!("{role_instr}\n\n{composed_prompt}");
+                    }
+                }
                 if is_background {
                     let priority: i64 = match args.get("priority") {
                         Some(Value::String(s)) => match s.as_str() {
@@ -1612,8 +1619,8 @@ pub(crate) fn execute_cli_bridge(req: &TurnRequest, args: &Value) -> (String, bo
                                 "Delegated to {} (exit=-1, {}ms)\nPrompt ({} chars): {}\n\nOutput:\n(no stdout)\n\nStderr:\n{}\n\nFull log: {}",
                                 desc.alias,
                                 svc_now_ms() - started,
-                                composed_prompt.chars().count(),
-                                composed_prompt.chars().take(200).collect::<String>(),
+                                utf16_len(&composed_prompt),
+                                take_utf16(&composed_prompt, 200),
                                 cli_clean(&e.to_string()),
                                 log_path
                             ));
@@ -1650,7 +1657,7 @@ pub(crate) fn execute_cli_bridge(req: &TurnRequest, args: &Value) -> (String, bo
                                     Ok(_) => {
                                         let text = cli_clean(&String::from_utf8_lossy(&line));
                                         let mut g = coll.lock().unwrap();
-                                        g.1 += text.chars().count();
+                                        g.1 += utf16_len(&text);
                                         g.0.push_str(&text);
                                         if g.0.len() > 24_000 {
                                             let cut = g.0.len() - 24_000;
@@ -1678,7 +1685,7 @@ pub(crate) fn execute_cli_bridge(req: &TurnRequest, args: &Value) -> (String, bo
                                     Ok(_) => {
                                         let text = cli_clean(&String::from_utf8_lossy(&line));
                                         let mut g = coll.lock().unwrap();
-                                        g.1 += text.chars().count();
+                                        g.1 += utf16_len(&text);
                                         g.0.push_str(&text);
                                         if g.0.len() > 24_000 {
                                             let cut = g.0.len() - 24_000;
@@ -1722,7 +1729,7 @@ pub(crate) fn execute_cli_bridge(req: &TurnRequest, args: &Value) -> (String, bo
                     }
                     let duration = svc_now_ms() - started;
                     let (tail, chars) = collected.lock().unwrap().clone();
-                    let preview = if chars > tail.chars().count() {
+                    let preview = if chars > utf16_len(&tail) {
                         format!("[Earlier CLI output omitted from preview; full log saved at: {}]\n{}", log_path, tail.trim())
                     } else {
                         tail.trim().to_string()
@@ -1740,9 +1747,9 @@ pub(crate) fn execute_cli_bridge(req: &TurnRequest, args: &Value) -> (String, bo
                     }
                     lines.push(format!(
                         "Prompt ({} chars): {}{}",
-                        composed_prompt.chars().count(),
-                        composed_prompt.chars().take(200).collect::<String>(),
-                        if composed_prompt.chars().count() > 200 { "…" } else { "" }
+                        utf16_len(&composed_prompt),
+                        take_utf16(&composed_prompt, 200),
+                        if utf16_len(&composed_prompt) > 200 { "…" } else { "" }
                     ));
                     lines.push(String::new());
                     lines.push("Output:".to_string());
@@ -2238,7 +2245,7 @@ pub(crate) fn execute_cli_bridge(req: &TurnRequest, args: &Value) -> (String, bo
                             format!(
                                 "  system:     {}",
                                 match &system_prompt {
-                                    Some(s) => format!("({} chars; redacted)", s.chars().count()),
+                                    Some(s) => format!("({} chars; redacted)", utf16_len(s)),
                                     None => "(none)".to_string(),
                                 }
                             ),
@@ -2267,7 +2274,7 @@ pub(crate) fn execute_cli_bridge(req: &TurnRequest, args: &Value) -> (String, bo
                             lines.push(String::new());
                             lines.push(format!(
                                 "Note: initial 'message' ({} chars) is recorded. v1.5.17 will {}auto-send it to the CLI as soon as the session becomes ready (using the profile's defaultPromptTemplate).",
-                                initial.chars().count(),
+                                utf16_len(initial),
                                 if auto_send { "" } else { "NOT " }
                             ));
                         }
@@ -2795,8 +2802,21 @@ pub(crate) fn execute_cli_bridge(req: &TurnRequest, args: &Value) -> (String, bo
                     Err(e) => Err(e),
                 }
             }
-            "role.list" => Ok("Loaded 0 CLI role profile(s):\n\nGlobal roles file: ".to_string()
-                + &format!("{}/cli-bridge/roles.json", current_config().config_dir.replace('\\', "/"))),
+            "role.list" => Ok(cli_format_role_list()),
+            "dag.create" => {
+                let Some(nodes) = args.get("nodes").and_then(|v| v.as_array()) else {
+                    return Err("Error: 'nodes' array is required for action=dag.create.".to_string());
+                };
+                if nodes.is_empty() {
+                    return Err("Error: 'nodes' must contain at least one task node.".to_string());
+                }
+                let order = validate_dag_nodes(nodes)?;
+                Err(format!(
+                    "Error: DAG validated ({} node(s), topological order: {}), but full DAG execution scheduler is not yet ported to sa-core.",
+                    order.len(),
+                    order.join(" -> ")
+                ))
+            }
             _ => Err(format!(
                 "Error: action {} is not available in the slice host (orchestration not ported).",
                 action
@@ -2806,6 +2826,249 @@ pub(crate) fn execute_cli_bridge(req: &TurnRequest, args: &Value) -> (String, bo
     match result {
         Ok(s) => (s, false),
         Err(e) => (e, false),
+    }
+}
+
+struct BuiltinRoleProfile {
+    role_id: &'static str,
+    title: &'static str,
+    description: &'static str,
+    cli_alias: &'static str,
+    permission_mode: &'static str,
+    resource_class: &'static str,
+    timeout_ms: u64,
+    worktree_policy: &'static str,
+    system_instructions: &'static str,
+}
+
+const BUILTIN_ROLE_PROFILES: [BuiltinRoleProfile; 5] = [
+    BuiltinRoleProfile {
+        role_id: "architect",
+        title: "System Architect",
+        description: "Analyzes requirements, designs modular architectures, and formulates implementation plans.",
+        cli_alias: "agy",
+        permission_mode: "read-only",
+        resource_class: "light",
+        timeout_ms: 60_000,
+        worktree_policy: "shared-read",
+        system_instructions: "You are a Senior System Architect. Analyze codebase structures, invariants, and create rigorous, bite-sized implementation specs. Do not mutate files.",
+    },
+    BuiltinRoleProfile {
+        role_id: "coder",
+        title: "Software Engineer",
+        description: "Implements features, bugfixes, and refactors within an isolated git worktree.",
+        cli_alias: "agy",
+        permission_mode: "git-write",
+        resource_class: "normal",
+        timeout_ms: 180_000,
+        worktree_policy: "isolated",
+        system_instructions: "You are a Precision Software Engineer. Implement exact, idiomatic changes within your designated workspace. Adhere strictly to project conventions and tests.",
+    },
+    BuiltinRoleProfile {
+        role_id: "tester",
+        title: "Test Automation Engineer",
+        description: "Runs and develops unit, regression, and integration tests to verify implementation correctness.",
+        cli_alias: "agy",
+        permission_mode: "safe-shell",
+        resource_class: "heavy",
+        timeout_ms: 120_000,
+        worktree_policy: "isolated",
+        system_instructions: "You are a Rigorous Test Engineer. Execute test suites, assert concrete evidence, and report failing test cases with stack traces.",
+    },
+    BuiltinRoleProfile {
+        role_id: "reviewer",
+        title: "Code & Security Reviewer",
+        description: "Evaluates patches and diffs against architectural requirements, security boundaries, and code health.",
+        cli_alias: "agy",
+        permission_mode: "read-only",
+        resource_class: "light",
+        timeout_ms: 60_000,
+        worktree_policy: "shared-read",
+        system_instructions: "You are a Critical Code Reviewer. Inspect proposed diffs and verification evidence. Return a structured verdict: approve, request_changes, or reject with precise reasons.",
+    },
+    BuiltinRoleProfile {
+        role_id: "researcher",
+        title: "Codebase Researcher",
+        description: "Explores repositories, traces lineages, and gathers references without mutating workspace state.",
+        cli_alias: "agy",
+        permission_mode: "read-only",
+        resource_class: "light",
+        timeout_ms: 60_000,
+        worktree_policy: "shared-read",
+        system_instructions: "You are a Technical Researcher. Search documentation, identify existing patterns, and provide comprehensive citations.",
+    },
+];
+
+fn cli_builtin_role_instructions(role_id: &str) -> Option<&'static str> {
+    BUILTIN_ROLE_PROFILES
+        .iter()
+        .find(|p| p.role_id == role_id)
+        .map(|p| p.system_instructions)
+}
+
+fn cli_format_role_list() -> String {
+    let mut lines: Vec<String> = vec![format!(
+        "Loaded {} CLI role profile(s):",
+        BUILTIN_ROLE_PROFILES.len()
+    )];
+    for p in &BUILTIN_ROLE_PROFILES {
+        lines.push(format!(
+            "\n- {} ({})\n  {}\n  cli: {} | mode: {} | class: {} | worktree: {} | timeout: {}ms",
+            p.role_id,
+            p.title,
+            p.description,
+            p.cli_alias,
+            p.permission_mode,
+            p.resource_class,
+            p.worktree_policy,
+            p.timeout_ms
+        ));
+    }
+    lines.join("\n")
+}
+
+fn validate_dag_nodes(nodes: &[Value]) -> Result<Vec<String>, String> {
+    use std::collections::{HashMap, HashSet};
+    let mut deps: HashMap<String, Vec<String>> = HashMap::new();
+    let mut order: Vec<String> = Vec::new();
+    for node in nodes {
+        let id = node
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "DAG node missing non-empty 'id'.".to_string())?
+            .to_string();
+        if deps.contains_key(&id) {
+            return Err(format!("Duplicate DAG node id '{id}'."));
+        }
+        let dlist: Vec<String> = node
+            .get("dependsOn")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        deps.insert(id.clone(), dlist);
+        order.push(id);
+    }
+    for (id, dlist) in &deps {
+        for dep in dlist {
+            if !deps.contains_key(dep) {
+                return Err(format!("DAG node '{id}' depends on unknown node '{dep}'."));
+            }
+        }
+    }
+    let mut state_map: HashMap<String, u8> = HashMap::new();
+    let mut sorted: Vec<String> = Vec::new();
+    fn visit(
+        id: &str,
+        deps: &HashMap<String, Vec<String>>,
+        state_map: &mut HashMap<String, u8>,
+        sorted: &mut Vec<String>,
+    ) -> Result<(), String> {
+        match state_map.get(id).copied().unwrap_or(0) {
+            2 => return Ok(()),
+            1 => return Err(format!("Cycle detected in DAG involving node '{id}'.")),
+            _ => {}
+        }
+        state_map.insert(id.to_string(), 1);
+        if let Some(dlist) = deps.get(id) {
+            for dep in dlist {
+                visit(dep, deps, state_map, sorted)?;
+            }
+        }
+        state_map.insert(id.to_string(), 2);
+        sorted.push(id.to_string());
+        Ok(())
+    }
+    let mut seen_check = HashSet::new();
+    for id in &order {
+        if seen_check.insert(id.clone()) {
+            visit(id, &deps, &mut state_map, &mut sorted)?;
+        }
+    }
+    Ok(sorted)
+}
+
+#[allow(dead_code)]
+fn parse_cli_ndjson_event(line: &str) -> Option<(String, String)> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
+        return None;
+    }
+    let val: Value = serde_json::from_str(trimmed).ok()?;
+    let kind = val
+        .get("type")
+        .or_else(|| val.get("event"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("event")
+        .to_string();
+    let msg = val
+        .get("message")
+        .or_else(|| val.get("text"))
+        .or_else(|| val.get("content"))
+        .or_else(|| val.get("error"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    Some((kind, msg))
+}
+
+#[cfg(test)]
+mod utf16_cli_tests {
+    use super::{
+        cli_builtin_role_instructions, cli_format_role_list, parse_cli_ndjson_event, take_utf16,
+        utf16_len, validate_dag_nodes,
+    };
+
+    #[test]
+    fn role_profiles_list_all_five_builtins_and_return_instructions() {
+        let out = cli_format_role_list();
+        assert!(out.starts_with("Loaded 5 CLI role profile(s):"), "{out}");
+        for role in ["architect", "coder", "tester", "reviewer", "researcher"] {
+            assert!(out.contains(role), "missing {role} in {out}");
+            assert!(
+                cli_builtin_role_instructions(role)
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false),
+                "missing instructions for {role}"
+            );
+        }
+        assert!(cli_builtin_role_instructions("unknown").is_none());
+    }
+
+    #[test]
+    fn prompt_caps_use_utf16_units_for_surrogate_pairs() {
+        let s = "😀a😀";
+        assert_eq!(utf16_len(s), 5);
+        assert_eq!(take_utf16(s, 3), "😀a");
+        assert_eq!(take_utf16(s, 1), "");
+    }
+
+    #[test]
+    fn dag_validator_detects_cycles_and_ndjson_parser_extracts_events() {
+        let valid = vec![
+            serde_json::json!({"id": "build", "dependsOn": []}),
+            serde_json::json!({"id": "test", "dependsOn": ["build"]}),
+        ];
+        assert_eq!(validate_dag_nodes(&valid).unwrap(), vec!["build", "test"]);
+        let cyclic = vec![
+            serde_json::json!({"id": "a", "dependsOn": ["b"]}),
+            serde_json::json!({"id": "b", "dependsOn": ["a"]}),
+        ];
+        assert!(validate_dag_nodes(&cyclic).unwrap_err().contains("Cycle detected"));
+        let missing = vec![serde_json::json!({"id": "a", "dependsOn": ["nope"]})];
+        assert!(validate_dag_nodes(&missing).unwrap_err().contains("unknown node"));
+
+        assert_eq!(
+            parse_cli_ndjson_event(r#"{"type":"progress","message":"halfway"}"#),
+            Some(("progress".to_string(), "halfway".to_string()))
+        );
+        assert!(parse_cli_ndjson_event("plain stdout line").is_none());
     }
 }
 

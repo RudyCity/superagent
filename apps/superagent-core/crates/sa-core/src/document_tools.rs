@@ -191,9 +191,53 @@ fn xml_unescape(s: &str) -> String {
     out
 }
 
+fn docx_heading_level(style_val: &str) -> Option<usize> {
+    let lower = style_val.to_ascii_lowercase();
+    for lvl in 1..=6 {
+        if lower == format!("heading{lvl}") || lower == format!("heading {lvl}") {
+            return Some(lvl);
+        }
+    }
+    None
+}
+
 fn docx_paragraphs(xml: &str) -> Vec<String> {
     let mut paragraphs: Vec<String> = Vec::new();
     let mut current: Option<String> = None;
+    let mut heading_level: Option<usize> = None;
+    let mut is_list_item = false;
+    let mut in_table = false;
+    let mut table_rows: Vec<Vec<String>> = Vec::new();
+    let mut current_row: Vec<String> = Vec::new();
+    let mut current_cell: Option<String> = None;
+
+    let flush_para = |buf: String,
+                      hl: Option<usize>,
+                      list: bool,
+                      in_cell: &mut Option<String>,
+                      out: &mut Vec<String>| {
+        let trimmed = buf.trim().to_string();
+        if let Some(cell) = in_cell.as_mut() {
+            if !trimmed.is_empty() {
+                if !cell.is_empty() {
+                    cell.push(' ');
+                }
+                cell.push_str(&trimmed);
+            }
+            return;
+        }
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(lvl) = hl {
+            out.push(format!("{} {trimmed}", "#".repeat(lvl)));
+        } else if list {
+            out.push(format!("- {trimmed}"));
+        } else {
+            out.push(trimmed);
+        }
+    };
+
     let bytes = xml.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
@@ -203,24 +247,77 @@ fn docx_paragraphs(xml: &str) -> Vec<String> {
                 None => break,
             };
             let tag = &xml[i + 1..tag_end];
+            let is_close = tag.starts_with('/');
             let tag_name = tag
                 .trim_start_matches('/')
                 .split_whitespace()
                 .next()
-                .unwrap_or("");
+                .unwrap_or("")
+                .trim_end_matches('/');
             match tag_name {
-                "w:p" if !tag.starts_with('/') => {
+                "w:tbl" if !is_close => {
+                    in_table = true;
+                    table_rows.clear();
+                }
+                "w:tbl" if is_close => {
+                    if !table_rows.is_empty() {
+                        let cols = table_rows.iter().map(|r| r.len()).max().unwrap_or(0);
+                        if cols > 0 {
+                            let mut md_lines: Vec<String> = Vec::new();
+                            for (idx, row) in table_rows.iter().enumerate() {
+                                let mut padded = row.clone();
+                                while padded.len() < cols {
+                                    padded.push(String::new());
+                                }
+                                md_lines.push(format!("| {} |", padded.join(" | ")));
+                                if idx == 0 {
+                                    md_lines.push(format!(
+                                        "| {} |",
+                                        vec!["---"; cols].join(" | ")
+                                    ));
+                                }
+                            }
+                            paragraphs.push(md_lines.join("\n"));
+                        }
+                    }
+                    in_table = false;
+                    table_rows.clear();
+                }
+                "w:tr" if !is_close && in_table => current_row.clear(),
+                "w:tr" if is_close && in_table => {
+                    if !current_row.is_empty() {
+                        table_rows.push(std::mem::take(&mut current_row));
+                    }
+                }
+                "w:tc" if !is_close && in_table => current_cell = Some(String::new()),
+                "w:tc" if is_close && in_table => {
+                    if let Some(cell) = current_cell.take() {
+                        current_row.push(cell.replace('|', "\\|"));
+                    }
+                }
+                "w:p" if !is_close => {
                     if let Some(done) = current.take() {
-                        paragraphs.push(done);
+                        flush_para(done, heading_level.take(), is_list_item, &mut current_cell, &mut paragraphs);
                     }
                     current = Some(String::new());
+                    heading_level = None;
+                    is_list_item = false;
                 }
-                "/w:p" => {
+                "w:p" if is_close => {
                     if let Some(done) = current.take() {
-                        paragraphs.push(done);
+                        flush_para(done, heading_level.take(), is_list_item, &mut current_cell, &mut paragraphs);
+                    }
+                    is_list_item = false;
+                }
+                "w:pStyle" if !is_close => {
+                    if let Some(val) = xml_attr(tag, "w:val") {
+                        heading_level = docx_heading_level(val);
                     }
                 }
-                "w:t" if !tag.starts_with('/') => {
+                "w:numPr" if !is_close => {
+                    is_list_item = true;
+                }
+                "w:t" if !is_close => {
                     if let Some(buf) = &mut current {
                         let close = xml[tag_end..]
                             .find("</w:t>")
@@ -250,7 +347,7 @@ fn docx_paragraphs(xml: &str) -> Vec<String> {
         }
     }
     if let Some(done) = current.take() {
-        paragraphs.push(done);
+        flush_para(done, heading_level, is_list_item, &mut current_cell, &mut paragraphs);
     }
     paragraphs
 }
@@ -485,10 +582,215 @@ pub(crate) fn xlsx_to_sheets(data: &[u8]) -> Result<Vec<(String, String)>, Strin
     Ok(sheets)
 }
 
+/// Native BIFF8 `.xls` / `.xlsx` / `.ods` workbook reader via `calamine` (U117).
+pub(crate) fn xls_to_sheets(data: &[u8]) -> Result<Vec<(String, String)>, String> {
+    use calamine::{open_workbook_auto_from_rs, Data, Reader};
+    use std::io::Cursor;
+    let mut wb = open_workbook_auto_from_rs(Cursor::new(data))
+        .map_err(|e| format!("Failed to open spreadsheet: {e}"))?;
+    let sheet_names = wb.sheet_names().to_vec();
+    let escape_csv = |s: &str| -> String {
+        if s.contains([',', '"', '\n', '\r']) {
+            format!("\"{}\"", s.replace('"', "\"\""))
+        } else {
+            s.to_string()
+        }
+    };
+    let fmt_cell = |c: &Data| -> String {
+        match c {
+            Data::Empty => String::new(),
+            Data::String(s) => s.clone(),
+            Data::Float(f) => {
+                if f.fract() == 0.0 && f.abs() < 1e15 {
+                    format!("{}", *f as i64)
+                } else {
+                    f.to_string()
+                }
+            }
+            Data::Int(i) => i.to_string(),
+            Data::Bool(b) => b.to_string(),
+            Data::DateTime(dt) => dt.to_string(),
+            Data::DateTimeIso(s) | Data::DurationIso(s) => s.clone(),
+            Data::Error(e) => format!("#{:?}", e),
+        }
+    };
+    let mut sheets: Vec<(String, String)> = Vec::new();
+    for name in sheet_names {
+        let Ok(range) = wb.worksheet_range(&name) else {
+            continue;
+        };
+        let mut rows: Vec<String> = Vec::new();
+        for row in range.rows() {
+            let fields: Vec<String> = row.iter().map(|c| escape_csv(&fmt_cell(c))).collect();
+            if fields.iter().any(|f| !f.is_empty()) {
+                rows.push(fields.join(","));
+            }
+        }
+        sheets.push((name, rows.join("\n")));
+    }
+    Ok(sheets)
+}
+
 /// Minimal PDF text extraction: inflate FlateDecode streams (raw fallback)
 /// and pull literal/hex strings out of content streams in order.
 fn pdf_extract_text(data: &[u8]) -> String {
-    fn decode_literal(s: &str) -> String {
+    fn glyph_name_to_char(name: &str) -> Option<char> {
+        if name.len() == 1 {
+            return name.chars().next();
+        }
+        if let Some(hex) = name.strip_prefix("uni") {
+            if hex.len() == 4 {
+                if let Ok(cp) = u32::from_str_radix(hex, 16) {
+                    return char::from_u32(cp);
+                }
+            }
+        }
+        if let Some(hex) = name.strip_prefix('u') {
+            if (4..=6).contains(&hex.len()) && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                if let Ok(cp) = u32::from_str_radix(hex, 16) {
+                    return char::from_u32(cp);
+                }
+            }
+        }
+        let ch = match name {
+            "space" => ' ',
+            "exclam" => '!',
+            "quotedbl" => '"',
+            "numbersign" => '#',
+            "dollar" => '$',
+            "percent" => '%',
+            "ampersand" => '&',
+            "quotesingle" => '\'',
+            "parenleft" => '(',
+            "parenright" => ')',
+            "asterisk" => '*',
+            "plus" => '+',
+            "comma" => ',',
+            "hyphen" | "minus" => '-',
+            "period" => '.',
+            "slash" => '/',
+            "zero" => '0',
+            "one" => '1',
+            "two" => '2',
+            "three" => '3',
+            "four" => '4',
+            "five" => '5',
+            "six" => '6',
+            "seven" => '7',
+            "eight" => '8',
+            "nine" => '9',
+            "colon" => ':',
+            "semicolon" => ';',
+            "less" => '<',
+            "equal" => '=',
+            "greater" => '>',
+            "question" => '?',
+            "at" => '@',
+            "bracketleft" => '[',
+            "backslash" => '\\',
+            "bracketright" => ']',
+            "asciicircum" => '^',
+            "underscore" => '_',
+            "grave" => '`',
+            "braceleft" => '{',
+            "bar" => '|',
+            "braceright" => '}',
+            "asciitilde" => '~',
+            "endash" => '\u{2013}',
+            "emdash" => '\u{2014}',
+            "bullet" => '\u{2022}',
+            "ellipsis" => '\u{2026}',
+            "quoteleft" => '\u{2018}',
+            "quoteright" => '\u{2019}',
+            "quotedblleft" => '\u{201C}',
+            "quotedblright" => '\u{201D}',
+            "Euro" => '\u{20AC}',
+            "trademark" => '\u{2122}',
+            "copyright" => '\u{00A9}',
+            "registered" => '\u{00AE}',
+            "degree" => '\u{00B0}',
+            "plusminus" => '\u{00B1}',
+            "multiply" => '\u{00D7}',
+            "divide" => '\u{00F7}',
+            "Agrave" => '\u{00C0}',
+            "Aacute" => '\u{00C1}',
+            "Acircumflex" => '\u{00C2}',
+            "Atilde" => '\u{00C3}',
+            "Adieresis" => '\u{00C4}',
+            "Ccedilla" => '\u{00C7}',
+            "Egrave" => '\u{00C8}',
+            "Eacute" => '\u{00C9}',
+            "Ecircumflex" => '\u{00CA}',
+            "Edieresis" => '\u{00CB}',
+            "Iacute" => '\u{00CD}',
+            "Ntilde" => '\u{00D1}',
+            "Oacute" => '\u{00D3}',
+            "Odieresis" => '\u{00D6}',
+            "Uacute" => '\u{00DA}',
+            "Udieresis" => '\u{00DC}',
+            "agrave" => '\u{00E0}',
+            "aacute" => '\u{00E1}',
+            "acircumflex" => '\u{00E2}',
+            "atilde" => '\u{00E3}',
+            "adieresis" => '\u{00E4}',
+            "ccedilla" => '\u{00E7}',
+            "egrave" => '\u{00E8}',
+            "eacute" => '\u{00E9}',
+            "ecircumflex" => '\u{00EA}',
+            "edieresis" => '\u{00EB}',
+            "iacute" => '\u{00ED}',
+            "ntilde" => '\u{00F1}',
+            "oacute" => '\u{00F3}',
+            "odieresis" => '\u{00F6}',
+            "uacute" => '\u{00FA}',
+            "udieresis" => '\u{00FC}',
+            "germandbls" => '\u{00DF}',
+            _ => return None,
+        };
+        Some(ch)
+    }
+    fn parse_encoding_differences(data: &[u8]) -> std::collections::HashMap<u8, String> {
+        let mut map = std::collections::HashMap::new();
+        let text = String::from_utf8_lossy(data);
+        let mut pos = 0;
+        while let Some(rel) = text[pos..].find("/Differences") {
+            let after = pos + rel + "/Differences".len();
+            let Some(lb) = text[after..].find('[') else {
+                break;
+            };
+            let arr_start = after + lb + 1;
+            let Some(rb) = text[arr_start..].find(']') else {
+                break;
+            };
+            let body = &text[arr_start..arr_start + rb];
+            let mut code: Option<u32> = None;
+            for tok in body.split_whitespace() {
+                if let Some(name) = tok.strip_prefix('/') {
+                    let clean_name = name.split('/').next().unwrap_or(name);
+                    if let Some(c) = code {
+                        if c <= 255 {
+                            let mapped = if clean_name == "fi" {
+                                Some("fi".to_string())
+                            } else if clean_name == "fl" {
+                                Some("fl".to_string())
+                            } else {
+                                glyph_name_to_char(clean_name).map(|ch| ch.to_string())
+                            };
+                            if let Some(s) = mapped {
+                                map.insert(c as u8, s);
+                            }
+                        }
+                        code = Some(c + 1);
+                    }
+                } else if let Ok(n) = tok.parse::<u32>() {
+                    code = Some(n);
+                }
+            }
+            pos = arr_start + rb + 1;
+        }
+        map
+    }
+    fn decode_literal(s: &str, diffs: &std::collections::HashMap<u8, String>) -> String {
         let mut out: Vec<u8> = Vec::new();
         let bytes = s.as_bytes();
         let mut i = 0usize;
@@ -526,6 +828,17 @@ fn pdf_extract_text(data: &[u8]) -> String {
                 }
             }
         }
+        if !diffs.is_empty() && !(out.len() >= 2 && out[0] == 0xfe && out[1] == 0xff) {
+            let mut decoded = String::new();
+            for &b in &out {
+                if let Some(s) = diffs.get(&b) {
+                    decoded.push_str(s);
+                } else {
+                    decoded.push(b as char);
+                }
+            }
+            return decoded;
+        }
         decode_pdf_bytes(&out)
     }
     fn decode_pdf_bytes(bytes: &[u8]) -> String {
@@ -543,10 +856,10 @@ fn pdf_extract_text(data: &[u8]) -> String {
         }
         bytes.iter().map(|b| *b as char).collect()
     }
-    fn decode_hex(s: &str) -> String {
+    fn parse_hex_bytes(s: &str) -> Vec<u8> {
         let clean: Vec<u8> = s
             .bytes()
-            .filter(|b| !b.is_ascii_whitespace())
+            .filter(|b| b.is_ascii_hexdigit())
             .collect();
         let mut out: Vec<u8> = Vec::new();
         let mut i = 0;
@@ -560,9 +873,135 @@ fn pdf_extract_text(data: &[u8]) -> String {
             out.push((hi << 4) | lo);
             i += 2;
         }
+        out
+    }
+    fn decode_utf16be(bytes: &[u8]) -> String {
+        let mut u16s = Vec::with_capacity(bytes.len() / 2);
+        let mut i = 0;
+        while i + 1 < bytes.len() {
+            u16s.push(((bytes[i] as u16) << 8) | bytes[i + 1] as u16);
+            i += 2;
+        }
+        String::from_utf16_lossy(&u16s)
+    }
+    fn parse_tounicode_cmap(content: &str, map: &mut std::collections::HashMap<Vec<u8>, String>) {
+        // Parse beginbfchar..endbfchar entries: <srcHex> <dstUtf16Hex>
+        let mut pos = 0;
+        while let Some(rel) = content[pos..].find("beginbfchar") {
+            let start = pos + rel + "beginbfchar".len();
+            let Some(end_rel) = content[start..].find("endbfchar") else { break };
+            let block = &content[start..start + end_rel];
+            let mut bi = 0;
+            while let Some(l1) = block[bi..].find('<') {
+                let s1 = bi + l1 + 1;
+                let Some(r1) = block[s1..].find('>') else { break };
+                let src = parse_hex_bytes(&block[s1..s1 + r1]);
+                let after1 = s1 + r1 + 1;
+                let Some(l2) = block[after1..].find('<') else { break };
+                let s2 = after1 + l2 + 1;
+                let Some(r2) = block[s2..].find('>') else { break };
+                let dst_bytes = parse_hex_bytes(&block[s2..s2 + r2]);
+                let dst = if dst_bytes.len() >= 2 {
+                    decode_utf16be(&dst_bytes)
+                } else {
+                    dst_bytes.iter().map(|b| *b as char).collect()
+                };
+                if !src.is_empty() && !dst.is_empty() {
+                    map.insert(src, dst);
+                }
+                bi = s2 + r2 + 1;
+            }
+            pos = start + end_rel + "endbfchar".len();
+        }
+        // Parse beginbfrange..endbfrange entries: <startHex> <endHex> <dstStartHex>
+        pos = 0;
+        while let Some(rel) = content[pos..].find("beginbfrange") {
+            let start = pos + rel + "beginbfrange".len();
+            let Some(end_rel) = content[start..].find("endbfrange") else { break };
+            let block = &content[start..start + end_rel];
+            let mut bi = 0;
+            while let Some(l1) = block[bi..].find('<') {
+                let s1 = bi + l1 + 1;
+                let Some(r1) = block[s1..].find('>') else { break };
+                let start_b = parse_hex_bytes(&block[s1..s1 + r1]);
+                let after1 = s1 + r1 + 1;
+                let Some(l2) = block[after1..].find('<') else { break };
+                let s2 = after1 + l2 + 1;
+                let Some(r2) = block[s2..].find('>') else { break };
+                let end_b = parse_hex_bytes(&block[s2..s2 + r2]);
+                let after2 = s2 + r2 + 1;
+                let trimmed = block[after2..].trim_start();
+                let ws_skip = block[after2..].len() - trimmed.len();
+                let val_pos = after2 + ws_skip;
+                if trimmed.starts_with('<') {
+                    let s3 = val_pos + 1;
+                    let Some(r3) = block[s3..].find('>') else { break };
+                    let dst_b = parse_hex_bytes(&block[s3..s3 + r3]);
+                    if !start_b.is_empty()
+                        && start_b.len() == end_b.len()
+                        && start_b.len() <= 2
+                        && dst_b.len() == 2
+                    {
+                        let lo = start_b.iter().fold(0u32, |acc, &x| (acc << 8) | x as u32);
+                        let hi = end_b.iter().fold(0u32, |acc, &x| (acc << 8) | x as u32);
+                        let base_cp = ((dst_b[0] as u32) << 8) | dst_b[1] as u32;
+                        if hi >= lo && hi - lo <= 512 {
+                            for offset in 0..=(hi - lo) {
+                                let code = lo + offset;
+                                let key = if start_b.len() == 1 {
+                                    vec![code as u8]
+                                } else {
+                                    vec![(code >> 8) as u8, code as u8]
+                                };
+                                if let Some(ch) = char::from_u32(base_cp + offset) {
+                                    map.insert(key, ch.to_string());
+                                }
+                            }
+                        }
+                    }
+                    bi = s3 + r3 + 1;
+                } else {
+                    bi = val_pos + 1;
+                }
+            }
+            pos = start + end_rel + "endbfrange".len();
+        }
+    }
+    fn decode_hex(s: &str, cmap: &std::collections::HashMap<Vec<u8>, String>) -> String {
+        let out = parse_hex_bytes(s);
+        if !cmap.is_empty() && !out.is_empty() {
+            let mut decoded = String::new();
+            let mut matched_any = false;
+            let mut k = 0;
+            while k < out.len() {
+                if k + 2 <= out.len() {
+                    if let Some(ch) = cmap.get(&out[k..k + 2]) {
+                        decoded.push_str(ch);
+                        matched_any = true;
+                        k += 2;
+                        continue;
+                    }
+                }
+                if let Some(ch) = cmap.get(&out[k..k + 1]) {
+                    decoded.push_str(ch);
+                    matched_any = true;
+                    k += 1;
+                } else {
+                    decoded.push(out[k] as char);
+                    k += 1;
+                }
+            }
+            if matched_any {
+                return decoded;
+            }
+        }
         decode_pdf_bytes(&out)
     }
-    fn stream_text(content: &str) -> String {
+    fn stream_text(
+        content: &str,
+        cmap: &std::collections::HashMap<Vec<u8>, String>,
+        diffs: &std::collections::HashMap<u8, String>,
+    ) -> String {
         let bytes = content.as_bytes();
         let mut out = String::new();
         let mut i = 0usize;
@@ -603,14 +1042,14 @@ fn pdf_extract_text(data: &[u8]) -> String {
                             }
                         }
                     }
-                    out.push_str(&decode_literal(&String::from_utf8_lossy(&raw)));
+                    out.push_str(&decode_literal(&String::from_utf8_lossy(&raw), diffs));
                     last_was_string = true;
                     i = j;
                 }
                 b'<' if i + 1 < bytes.len() && bytes[i + 1] != b'<' => {
                     match content[i + 1..].find('>') {
                         Some(rel) => {
-                            out.push_str(&decode_hex(&content[i + 1..i + 1 + rel]));
+                            out.push_str(&decode_hex(&content[i + 1..i + 1 + rel], cmap));
                             last_was_string = true;
                             i = i + 1 + rel + 1;
                         }
@@ -652,7 +1091,8 @@ fn pdf_extract_text(data: &[u8]) -> String {
         }
         out
     }
-    let mut stream_texts: Vec<String> = Vec::new();
+    let mut decoded_streams: Vec<String> = Vec::new();
+    let mut cmap: std::collections::HashMap<Vec<u8>, String> = std::collections::HashMap::new();
     let mut search_from = 0usize;
     while let Some(rel) = find_subsequence(&data[search_from..], b"stream") {
         let kw = search_from + rel;
@@ -680,20 +1120,35 @@ fn pdf_extract_text(data: &[u8]) -> String {
         let raw = &raw[..trimmed_end];
         let decoded: Vec<u8> = {
             use std::io::Read as _;
-            let mut d = flate2::read::DeflateDecoder::new(raw);
             let mut buf: Vec<u8> = Vec::new();
-            if d.read_to_end(&mut buf).is_ok() && !buf.is_empty() {
+            let mut z = flate2::read::ZlibDecoder::new(raw);
+            if z.read_to_end(&mut buf).is_ok() && !buf.is_empty() {
                 buf
             } else {
-                raw.to_vec()
+                buf.clear();
+                let mut d = flate2::read::DeflateDecoder::new(raw);
+                if d.read_to_end(&mut buf).is_ok() && !buf.is_empty() {
+                    buf
+                } else {
+                    raw.to_vec()
+                }
             }
         };
         let content = String::from_utf8_lossy(&decoded).into_owned();
-        let text = stream_text(&content);
+        if content.contains("beginbfchar") || content.contains("beginbfrange") {
+            parse_tounicode_cmap(&content, &mut cmap);
+        } else {
+            decoded_streams.push(content);
+        }
+        search_from = data_start + end_rel + 9;
+    }
+    let diffs = parse_encoding_differences(data);
+    let mut stream_texts: Vec<String> = Vec::new();
+    for content in decoded_streams {
+        let text = stream_text(&content, &cmap, &diffs);
         if !text.trim().is_empty() {
             stream_texts.push(text.trim().to_string());
         }
-        search_from = data_start + end_rel + 9;
     }
     stream_texts.join("\n\n")
 }
@@ -823,7 +1278,13 @@ pub(crate) fn execute_read_document(
                 )
             }
         }
-        "xlsx" | "xls" => match xlsx_to_sheets(&bytes) {
+        "xlsx" | "xls" => {
+            let sheets_res = if ext == "xls" {
+                xls_to_sheets(&bytes).or_else(|_| xlsx_to_sheets(&bytes))
+            } else {
+                xlsx_to_sheets(&bytes).or_else(|_| xls_to_sheets(&bytes))
+            };
+            match sheets_res {
             Ok(sheets) => {
                 let sections: Vec<String> = sheets
                     .iter()
@@ -847,7 +1308,8 @@ pub(crate) fn execute_read_document(
                 ),
                 false,
             ),
-        },
+            }
+        }
         "docx" => match docx_to_text(&bytes) {
             Ok(text) => {
                 let body = if text.trim().is_empty() {
@@ -1228,5 +1690,48 @@ mod zip_data_descriptor_tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].0, "a.txt");
         assert_eq!(entries[0].1, b"hello");
+    }
+
+    #[test]
+    fn docx_renders_headings_lists_and_tables_as_markdown() {
+        let xml = r#"<w:body>
+            <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Overview</w:t></w:r></w:p>
+            <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/></w:numPr></w:pPr><w:r><w:t>Item A</w:t></w:r></w:p>
+            <w:tbl>
+                <w:tr><w:tc><w:p><w:r><w:t>Key</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Val</w:t></w:r></w:p></w:tc></w:tr>
+                <w:tr><w:tc><w:p><w:r><w:t>a</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p></w:tc></w:tr>
+            </w:tbl>
+        </w:body>"#;
+        let out = super::docx_paragraphs(xml).join("\n\n");
+        assert!(out.contains("## Overview"), "{out}");
+        assert!(out.contains("- Item A"), "{out}");
+        assert!(out.contains("| Key | Val |\n| --- | --- |\n| a | 1 |"), "{out}");
+    }
+
+    #[test]
+    fn pdf_extract_text_decodes_tounicode_cmap() {
+        let cmap = "beginbfchar\n<0003> <0048>\nendbfchar\nbeginbfrange\n<0004> <0006> <0069>\nendbfrange\n";
+        let content = "BT /F1 12 Tf <0003000400050006> Tj ET";
+        let pdf = format!(
+            "%PDF-1.4\n1 0 obj\n<< /Length {} >>\nstream\n{cmap}\nendstream\nendobj\n2 0 obj\n<< /Length {} >>\nstream\n{content}\nendstream\nendobj\n%%EOF",
+            cmap.len(),
+            content.len()
+        );
+        let text = super::pdf_extract_text(pdf.as_bytes());
+        assert_eq!(text, "Hijk");
+    }
+
+    #[test]
+    fn pdf_extract_text_applies_encoding_differences_and_xls_fallback() {
+        let enc = "<< /Type /Encoding /Differences [1 /Euro /endash /fi /uni00E9] >>";
+        let content = "BT /F1 12 Tf (\\001\\002\\003\\004) Tj ET";
+        let pdf = format!(
+            "%PDF-1.4\n1 0 obj\n{enc}\nendobj\n2 0 obj\n<< /Length {} >>\nstream\n{content}\nendstream\nendobj\n%%EOF",
+            content.len()
+        );
+        let text = super::pdf_extract_text(pdf.as_bytes());
+        assert_eq!(text, "€–fié");
+        // Verify calamine rejects garbage bytes cleanly with a descriptive error.
+        assert!(super::xls_to_sheets(b"not a real xls").is_err());
     }
 }

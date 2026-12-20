@@ -129,12 +129,28 @@ fn sa_set_session_time_zone(session_id: &str, zone: &str) -> bool {
 }
 
 #[rune::function(keep)]
-fn sa_time_context(session_id: &str) -> String {
+pub(crate) fn sa_time_context(session_id: &str) -> String {
+    sa_time_context_at_step(session_id, 0)
+}
+
+pub(crate) fn sa_time_context_at_step(session_id: &str, step: i64) -> String {
+    sa_time_context_impl(session_id, step, false)
+}
+
+pub(crate) fn sa_time_context_in_turn(session_id: &str, step: i64) -> String {
+    sa_time_context_impl(session_id, step, true)
+}
+
+fn sa_time_context_impl(session_id: &str, step: i64, current_persisted: bool) -> String {
     if !time_context_enabled() {
         return String::new();
     }
-    let turn = count_user_turns(session_id);
-    let step = 0i64;
+    let raw_turn = count_user_turns(session_id);
+    let turn = if current_persisted {
+        raw_turn.saturating_sub(1).max(1)
+    } else {
+        raw_turn
+    };
     let now = chrono::Utc::now();
     let now_ms = now.timestamp_millis();
     let (zone_name, browser_zone) = match crate::host::time_zone_for_session(session_id) {
@@ -207,4 +223,18 @@ pub(crate) fn register(m: &mut Module) -> Result<(), rune::ContextError> {
     m.function_meta(sa_set_session_time_zone__meta)?;
     m.function_meta(sa_time_context__meta)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod step_refresh_tests {
+    use super::sa_time_context_at_step;
+
+    #[test]
+    fn time_context_reports_turn_and_step_on_refresh() {
+        let sid = format!("sess_tc_step_{}", std::process::id());
+        let step0 = sa_time_context_at_step(&sid, 0);
+        let step1 = sa_time_context_at_step(&sid, 1);
+        assert!(step0.contains("time-context"), "{step0}");
+        assert!(step1.contains("step 1"), "{step1}");
+    }
 }

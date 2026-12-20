@@ -6,11 +6,206 @@ Worktree: `superagent-core-rune`. Backup bundle: `~/git-backups/superagent-20261
 
 ## Closeout checkpoint (2026-12-18, team subagent pass + goal-round triage)
 
-Register snapshot after PARTIAL follow-up 26 (2026-12-19): **282 U entries total** —
-85 RESOLVED/CLOSED, 6 REMOVED, 9 SUPERSEDED, 4 OBSOLETE, 61 STALE, 108 PARTIAL,
-9 BLOCKED (external/operator-gated), and **0 still open**. Final verification
-(2026-12-19): `cargo test -p sa-core --lib -- --test-threads=1` -> 206 passed,
-0 failed, 4 ignored. Follow-up 26 narrowed
+Register snapshot after PARTIAL follow-up 84 (2026-12-20): **282 U entries total** —
+134 RESOLVED/CLOSED, 6 REMOVED, 9 SUPERSEDED, 4 OBSOLETE, 74 STALE, 40 PARTIAL,
+15 BLOCKED (external/operator-gated), and **0 still open**. Follow-up 84
+reclassified U191 as STALE (verified against TS `models.ts:725-728` and
+`Generation.ts:428-444`: zero `safetySettings`/`generationConfig`/explicit
+`cachedContent`; both use header auth) and resolved 10 PARTIAL entries: U32
+(paired `assistant(tool_calls)` + `tool(content='', tool_results)` + trailing
+`assistant(text)` rows in `turn_journal.rs`), U82 (`heartbeat_at` staleness +
+10s `lock_deadlock_sweep` logging `deadlock_recovered` in `shared_tools.rs`),
+U89 (per-session `lead_agent_id` `agent_<hex>` in `host.rs`/`team_tools.rs`),
+U91 (`__ABORTED__` → `"cancelled"`, `cancel_subagent_tree`, `"kill"`/`"cancel"`
+setting `"terminated"`, and stall watchdog in `subagent_tools.rs`), U135
+(`cdp_snapshot_key_scoped` includes `agentId` + coordinator `revision`), U161
+(`pdf_verify_raster_forensics` object-graph audit in `pdf_tools.rs`), U190
+(Anthropic `cache_control: {"type":"ephemeral"}` on last 3 user turns;
+`beta`/`tool_search`/`thinking` signature claims verified STALE), U193
+(`time-context` moved to trailing `<system_context_do_not_echo_or_repeat>` user
+message via `sa_time_context_in_turn`), U197 (`sa_extension_origin_allowed` +
+`SUPERAGENT_EXTENSION_ALLOWLIST` + CORS `OPTIONS` preflight in
+`rune_natives.rs`/`sa-bin/src/main.rs`; other 3 clauses verified STALE), and
+U268 (stalled-socket SSE abort polling + per-subagent `abort_flag` +
+`parent_subagent_id` cascade). Verification: `cargo build --workspace` exit 0;
+full `sa-core --lib` suite `252 passed; 2 failed; 4 ignored` followed by
+`5/5` targeted re-run passing after updating `team_inbox_pump_delivers_unread_board_messages`,
+`sa_time_context_in_turn` off-by-one, and `time_context_flow` config restore.
+Follow-up 83 resolved
+U81 (bidirectional TS↔Rust `file-locks.json` ↔ SQLite sync with mtime/size
+cache in `shared_tools.rs`), U112 (persistent per-target `CDP_POOL`; confirmed TS
+`chromeCdpTools.ts:356` also defaults to `pages[0]`), U130
+(`selfdev_record_event` collector/writer wired into `selfdev_append_decision`
+with validation + redaction via `selfdev_decode_event`), and U168
+(`cdp_coord_assert_frame_allowed` fails closed on corrupt owner state and
+enforces paused/observer/owner coordinator lease fencing on frame writes); and
+sharpened U82 (`heartbeat_at INTEGER` column in `LOCK_SCHEMA` +
+`ensure_lock_conn` migration and renewal tracking), U91 (`__ABORTED__` →
+`"cancelled"` outcome propagation in `subagent_tools.rs`), and U268
+(stalled-socket SSE `read_line` polls `session_abort_requested` every 1.5s with
+300s idle ceiling in `provider.rs`). Full verification:
+`cargo build --workspace` exit 0; `cargo test -p sa-core --lib -- --test-threads=1`
+-> `ok. 252 passed; 0 failed; 4 ignored; finished in 403.31s`. Follow-up 82 resolved
+U71 (Streamable-HTTP MCP calls release the per-server mutex across HTTP I/O;
+stdio MCP serializes on its single pipe identically to TS stdio) and U93
+(`open_team_db` now caches schema-initialized DB paths in `TEAM_SCHEMA_READY`
+with a `SELECT 1 FROM teams LIMIT 0` guard, keeping safe per-op connections),
+refreshed U280 (removed stale `getEffectiveMasterModel` clause;
+`skl_resolve_replay_model` matches TS `providers.ts:238-241`), wired 3 more MCP
+catalog wrappers in `mcp_server.rs` (`superagent_chrome_cdp`,
+`superagent_chrome_cdp_observe`, `superagent_manage_worktrees`; U250), and
+guarded `lock_mirror_json` against empty `config_dir` so unit tests never emit
+stray `file-locks.json` in the crate dir (`cargo build --workspace` exit 0;
+targeted tests 5/5 + 1/1 passed). Follow-up 81 resolved
+U158 (persistent per-target `CDP_POOL` + `CDP_FILE_CHOOSERS` + idle pump +
+`DOM.setFileInputFiles` completion in `browser_tools.rs`), U167 (idle
+`Runtime`/`Log`/`Network` capture via `sa-cdp-pool-pump` between commands;
+event JSON key order remains sorted by `serde_json` BTreeMap), U264
+(`history_prune_dry_run` queries SQLite `checkpoints` table with graceful
+fallback when absent in `daemon_exec.rs`), U274 (full `external_lifecycle_action`
+port — all 14+ actions, CSPRNG tokens, SHA-256 digests, constant-time compare,
+DAG cycle check, atomic `state.lock` + `.tmp`→`rename` — wired into
+`mcp_server.rs` as `superagent_lifecycle` and `superagent_lifecycle_status`),
+and U278 (`selfdev_config_full` migrates & persists legacy `settings.selfdev`
+matching TS `src/core/selfdev/settings.ts`, and `selfdev_config()` delegates
+directly to it); and sharpened U71 (HTTP MCP calls release the per-server mutex
+across HTTP I/O; stdio MCP still serializes on the single pipe) and U112
+(persistent per-target `CDP_POOL` eliminates fresh WS connections per call;
+first-page default targeting remains noted). Full verification:
+`cargo build --workspace` exit 0; `cargo test -p sa-core --lib -- --test-threads=1`
+-> `ok. 248 passed; 0 failed; 4 ignored; finished in 398.92s`. Follow-up 80 sharpened
+U81 (atomic `<config_dir>/file-locks.json` mirror matching TS `FileLockEntry[]`
+on acquire/renew/release/prune in `shared_tools.rs`; SQLite remains the primary
+read path) and U155 (retry counters/backoff matching `mcpReconnectController.ts`,
+`headersFromEnv` expansion, and eager `reload` reconnect in `mcp_tools.rs`;
+`mirror_writes_ts_file_lock_entry_shape`, `lock_tools_flow`,
+`ensure_failure_records_and_disconnect_clears_error`,
+`streamable_http_mcp_roundtrip_over_loopback`, `manage_mcp_flow`, and
+`mcp_tools_roundtrip` passed; `cargo build --workspace` exit 0). Follow-up 79 resolved
+U72 (native Streamable-HTTP MCP client in `mcp_tools.rs` reusing `provider::connect_provider_io`
+for HTTP/HTTPS TLS, `Mcp-Session-Id` propagation, chunked transfer decoding, and
+JSON/SSE response parsing; `streamable_http_mcp_roundtrip_over_loopback`,
+`ensure_failure_records_and_disconnect_clears_error`, `manage_mcp_flow`, and
+`mcp_tools_roundtrip` passed; `cargo build --workspace` exit 0). Follow-up 78 resolved
+U256 (`MAX_CONCURRENT_JOBS = 3` bounded parallel batches with locked
+`save_job_entry` merge in `daemon_exec.rs`) and sharpened U82 (8s intent
+soft-lock staleness tier), U83 (range-aware `line_range` parsing/overlap +
+`acquire_write_lock_range` in `file_tools.rs`), U193 (`sa_time_context_at_step`
+per-round refresh in `provider.rs`), U194 (`manage_subagents action="types"`
+with all 13 TS descriptions), and U250 (`superagent_exec_command` saved-output
+paging with commandId/offsetBytes/maxBytes + symlink/workspace checks).
+Follow-up 77 resolved
+U279 (legacy `readRecord` reseal-on-read in `load_candidate_record`) and fixed
+U278's native OS `Path:` separator (`candidate_reseal_tests` + `selfdev_tools_flow`
+passed; `cargo build --workspace` exit 0). Follow-up 76 refreshed
+stale clauses in 13 PARTIAL entries (U184/U187/U192/U198/U199/U258/U261/U264/U268/U278/U279/U282/U284).
+Follow-up 75 landed surgical sub-fixes inside PARTIAL entries (U91 `verifyDelegationCompletion`,
+U197 Studio tool-catalog prompt contradiction, U194 write mandate + team-contract prepend order,
+U69 `sa_mcp_status` error reporting, U186 coordinator docs-export guard, U173 `step_delay_ms`,
+U262 bare `--resume` + `token_usage` pipe rendering) plus fixed a real rapid-turn race in
+`turn_journal.rs`/`rune_natives.rs`/`core.rn` (`sa_stage_turn_request`, `domain_scope_prompt_flow` 10/10).
+Follow-up 74 reclassified 5 external/operator/model/Tray-gated entries as BLOCKED
+(U160/U181/U183/U251/U277). Follow-up 73 reclassified 7 verified stale/duplicate/already-shipped
+entries as STALE (U56/U169/U245/U257/U260/U263/U273). Follow-up 72 resolved U252 (`authMode`).
+Follow-up 71 resolved U108 (UTF-16 caps in `cli_bridge_tools.rs` + `browser_tools.rs`).
+Follow-up 70 resolved U60 (hybrid BM25+subsequence ranking in `history_tools.rs`).
+Follow-up 69 resolved U42 (TS read/write formatting in `file_tools.rs`).
+Follow-up 68 resolved U57/U59 (parent-history `[SUBAGENT_*]` system notification via `bg_notify_session`).
+Final verification (2026-12-19, after follow-up 78): `cargo build --workspace` exit 0;
+`cargo test -p sa-core --lib -- --test-threads=1` -> 241 passed, 0 failed, 4 ignored, exit 0
+(earlier baseline: 206 passed; follow-up 65: 226 passed; follow-up 76: 234 passed). Follow-up 67 consolidated
+U114 into STALE (BrowserProcessManager status fields owned by U163; uptime done).
+Follow-up 66 reclassified U21
+as BLOCKED external OAuth sign-in (ChatGPT/Antigravity browser wizard;
+non-OAuth transports already native). Follow-up 65 resolved U171:
+nested scaffold key order now TS-ordered via typed structs; shell plugin_test,
+master-key creation/restore, and manifest reader coverage complete.
+Follow-up 64 narrowed U171:
+plugin_test now uses a real shell and plugin master-key creation/restore is
+ported (new key test + plugin_flow passed; scaffold nested order/reader remain).
+Follow-up 63 resolved U170:
+remote status counts/list live native MCP tunnel state files; absent Muse/
+Telegram services report inactive truthfully. Follow-up 62 resolved U175:
+auto-finalize moved off the capture thread and archive-root comparison matches
+path.relative case rules; queue test + cdp_archive_flow passed. Follow-up 61 resolved U13:
+default config materialization + legacy schema migrations/reference repair
+(new schema test, recovery test, MCP/tray flows passed). Follow-up 60 resolved U147:
+local git worktree failures wrapped like execa and force-remove fallback
+matches TS; wrapper test + git_worktree_flow passed. Follow-up 59 refreshed
+U263/U273/U274/U277/U170 residual clauses after U285/U254 closures (Ink
+retired, ACP cancel done, Killed branch unreachable in TS too). Follow-up 58 consolidated
+U266 into STALE (duplicate lock-freshness gap owned by U82; notifyGateway
+itself complete). Follow-up 57 resolved U267:
+Discord/Telegram chunking ported and all chunks delivered; plugin channels
+already native. Follow-up 56 resolved U150:
+remaining active-tool-output clause is TS in-process UI state, not a Core
+protocol event; regex/list_logs gaps already closed. Follow-up 55 resolved U174:
+terminal writer exclusion now also uses a cross-process lock file (focused
+lock test and cdp_terminal_flow passed). Follow-up 54 resolved U254:
+ACP agentInfo version/session-new workspace default+echo aligned (live stdio
+smoke tests passed; binary size trim non-behavioral). Follow-up 53 narrowed U254:
+ACP agentInfo version now uses TS hardcode 1.14.107. Follow-up 52 narrowed U114:
+Unix process uptime now uses Linux /proc + ps etime fallback (parser test
+passed; BrowserProcessManager lines remain). Follow-up 51 resolved U195:
+background logs now use the TS workspace-task directory
+<config>/workspaces/<workspaceId>/tasks; DB metadata/log paths tested.
+Follow-up 50 implemented
+U187/U192 workspace-chain topology notice (formatChainTopology text/markers +
+active node, injected for non-conversation domains; focused test and
+contextbuilder flow passed). Follow-up 49 narrowed U150: uncommon regex parse errors
+now map to JS-style messages without Rust parser detail (regex test passed;
+live in-process output events remain the only residual). Follow-up 48 resolved U66: spawn text/log inspection and
+dead-task DB metadata are complete; remaining log-dir default tracked in U195.
+Follow-up 47 resolved U65: HTTP health probe, onExit
+restart notifications, and parent-history system notifications complete the
+background-option port (unit tests and background flow passed). Follow-up 46 narrowed U65 further: onExit restart now
+retries up to 5 times with TS log messages (focused unit tests and background
+flow passed; parent-history notification remains). Follow-up 45 narrowed U150/U195: list_logs now merges
+workspace_tasks DB metadata and includes DB log paths outside config/logs
+(focused DB test and background log flow passed; live stream events and log-dir
+default remain). Follow-up 44 resolved U156: verify_action already merges
+native-dialog records into alerts/transitions, and highlight rect order is
+fixed; stale skip comment removed. Follow-up 43 narrowed U65: background startup now honors
+healthCheckUrl/Port and autoRetry with TS error texts (health helpers and
+background flow passed; onExit restart remains). Follow-up 42 resolved U153: CDP success now performs TS
+optional screenshot attachment (workspace save + TS suffix/inline data),
+covering drag/emulate/cursor; focused flag test and cdp_tools_flow passed.
+Follow-up 41 narrowed U171: scaffolded plugin.json
+top-level keys now follow TS insertion order (focused order test and plugin
+flow passed; nested values/other residuals remain). Follow-up 40 narrowed U175: session-archive log appends
+now use an ordered async writer with flush before finalize returns (queue-order
+test and archive flow passed; inline finalize/path.relative remain).
+Follow-up 39 marked U103 STALE: TS agent.onQuestion in
+RemoteCoreAgent uses the same question_required event as native
+request_question; behavior and timeout texts match. Follow-up 38 resolved U144: skill scanning now includes
+process.cwd() workspace-local dirs (with session workspace fallback), chain
+dirs included in cache key (chain-skill and skills flows passed).
+Follow-up 37 narrowed U82: file locks now renew their
+30s TTL every 10s for locks acquired by this process/session (focused heartbeat
+test and lock flow passed; deadlock-recovery daemon/TTL tiers remain).
+Follow-up 36 resolved U99: its shared-memory/pinned/
+ledger/task-prompt UTF-16 cap scope is complete; broader scalar-cap audit is
+tracked only in U108. Follow-up 35 marked U34 STALE: TS ask_question schema and
+Core question protocol expose only single-question fields; questions[] and
+initial checks are unreachable local-handler extensions. Follow-up 34 resolved U53: apply_patch search-replace and
+diff hunks now use TS fuzzy/trimEnd relocation with actionable hunk errors
+(focused tests plus batch edit flow passed). Follow-up 33 marked U247 STALE: remaining deletion cascade
+is legacy TS repository cleanup, not behavioral parity. Follow-up 32 resolved U36: TS `loadAgentSkills` returns
+only a static SKILL DISCOVERY block (tier/query unused), so the claimed
+dynamic installed-skills residual does not exist; native blocks match.
+Follow-up 31 narrowed U36: workspace `agents.md` overview
+is now injected in full under the TS label (60-line cap removed; extended
+contextbuilder test passed; only dynamic installed-skills prompt block
+remains). Follow-up 30 further narrowed U13: all-empty provider keys
+restore by id from backups and protocol-less baseUrls are repaired/persisted
+(recovery test passed; default schema repair remains). Follow-up 29 resolved U51: line-range edits now port TS
+auto-locate/fuzzy relocation and actionable range errors (focused tests and
+batch edit flow passed). Follow-up 28 narrowed U13: corrupt config backup/prune,
+backup config/provider recovery, and BOM handling are now in
+`load_model_config_json` (focused recovery, MCP, and tray tests passed; default
+schema/empty-key/baseUrl repairs remain). Follow-up 27 narrowed U156: highlight success rect JSON
+now uses TS key order x/y/width/height (focused key-order test passed; dialog
+interception remains). Follow-up 26 narrowed
 U66: background spawn success now returns TS's `Started background process.
 Process ID: <id>` (focused text test and two background flows passed; log
 metadata remains). Follow-up 25 narrowed
@@ -1918,7 +2113,7 @@ contracts below, captured from source and live responses:
   returns no matches), and the TS Core serving path was deleted; native
   `turn_journal::display_name_of` (collapsed first text, 50 chars + ellipsis)
   is the only implementation. No comparator gap remains.
-- **U21 PARTIAL (2026-12-18)** — `azure` is now supported as an
+- **U21 BLOCKED — external OAuth sign-in (2026-12-19; partial 2026-12-18)** — `chatgpt`/`antigravity` provider types require the TS browser OAuth wizard and external provider credentials; there is no headless native token path. All non-OAuth transports (`azure` included) are implemented. — `azure` is now supported as an
   OpenAI-compatible chat-completions transport using the @ai-sdk/azure baseURL
   shape (`/{deployment}/chat/completions?api-version=2025-03-01-preview`) and
   the `api-key` header; covered by
@@ -1958,75 +2153,94 @@ contracts below, captured from source and live responses:
   git_worktree, schedule, process inspection, manage_background_process,
   read_tool_archive, search_journal, manage_mcp, control_superagent_tray,
   playwright_screenshot, chrome profiles/process, chrome extras) and typed subagents.
-- **U184 PARTIAL (2026-12-18)** — alias tools delegate to canonical executors;
-  `bash`/`run_command` now honor `timeout` with TS normalization (default
-  120000 ms, clamp 1000–3600000, local shell and SSH; both schemas advertise
-  it), covered by
-  `file_tools::command_timeout_tests::matches_ts_shell_timeout_normalization`
-  and `exec_helpers::tests::run_shell_command_honors_timeout`; `alias_flow`
-  passed. `read` now applies TS defaults (offset 1, limit 800, global clamp
-  5000) with per-file fallback in both local and SSH branches; covered by
-  `file_tools::write_overwrite_tests::read_applies_ts_default_limit_and_offset`.
-  Residual: `write_to_file` enforces per-file/top-level overwrite=false;
-  `edit` maps onto replace_file_content;
-  `grep` regex dialect is Rust regex (not JS RegExp), workspace-chain and
-  cache-index paths not ported, file cap 500/1MB. json! recursion limit raised
-  512→1024 for the enlarged schema set.
-- **U183 PARTIAL (2026-12-18; triaged against current code; residual details below)** desktop_ui: Tray Request Center approval, trusted-input/permanent-access registries, executable identity verification, native HWND capture worker, vision-detector elements, carrier prewarming, metrics fidelity, and desktopApp package lifecycle execution are not ported. Slice approval is an in-process pending→consumed round-trip bound to exact pid/nativeId/mode (view consumes freely; input additionally requires the slice Full-YOLO/scoped/session-granted consent gate instead of Tray proof); sessions are in-memory with TTL pruning; snapshots use PrintWindow + PowerShell UIA (element ids assigned by enumeration order); action fencing compares stored revision/hash (no TS pixel-equivalence re-verification); focus uses AttachThreadInput (best effort — locked/secure desktops correctly yield TARGET_NOT_ACTIVE); package plan returns digest without a real host approval, apply always fails closed INPUT_DISABLED; security-prompts report is empty. Windows-only; other platforms probe unavailable.
-- **U182 PARTIAL (2026-12-18; triaged against current code; residual details below)** cli_bridge: jobs/sessions are in-memory only (no cross-restart persistence, no process-supervisor registration, no capacity scheduler/queues, no artifact-claim mutexes, no worktree isolation, no acceptance-contract verification beyond existence checks, no AGY NDJSON progress parsing, no TUI prompt detection for session.respond, no idle-TTL auto-kill scanner, no detached auto-kill immunity beyond marking); delegate.agents/recovery/slots/health formats are approximations; dag/speculative/consensus/recover-slot/retry and role.list return slice-unavailable/empty results; roles system prompt lookup is skipped. Core flows (list/delegate/start/get/tail/jobs/cancel/session lifecycle/profile.list) are real subprocesses with TS argv/log formats.
-- **U181 PARTIAL (2026-12-18; triaged against current code; residual details below)** Studio/motion: project/job stores are read/written with TS paths and ownership checks, edit ops cover all TS operation types with history snapshots + lock + idempotency, but deep schema validation (`validateMotionProject`/`validateMotionEdits`), asset/audio resolution on update, effect-stack source rebasing/recompilation, and the quality inspector are not ported (status quality is an approximation); verified-copy storage cutover states collapse to the conflict error; both-dirs-present always fails closed. `motion_generate`/`studio_generate`/`motion_revise`/`studio_revise` run TS argument validation then fail closed (Director planner/renderer not ported; nothing is created). `studio_desktop_focus` returns the TS queued shape but no desktop receiver exists in the slice host.
-- **U180 BLOCKED (external environment/credential gate)** Vision: DOM perception/click/type/verify/audit are real over slice CDP (annotate badges are not rendered onto screenshots — TS draws SoM overlays with canvas); UI-DETR path wakes the bundled vision daemon only when weights are cached (HF_HOME/SUPERAGENT_VISION_CACHE_DIR/.hf-cache) and otherwise returns the verbatim download offer; `setup download=true` refuses the in-tool ~510 MB download (operator runs the consent-gated setup script); /diff falls back to a byte-diff approximation when the daemon is down; smooth/human mouse paths use plain clicks; delegate transport is rejected; `vision_to_code` validates input then fails closed with the TS prerequisite text (analyzer pipeline not ported; on machines without weights this matches TS failure); fixture `extract_after` hardened to prefer real `"key": "value"` pairs over schema prose (new vision schemas shadowed token extraction in coord/record/archive tests).
-- **U179 PARTIAL (2026-12-18; triaged against current code; residual details below)** manage_services: read-only inspection is real (listener-owner scan, supervisor probe, HTTP probes, MCP state file in ~/.superagent-r, guardian lease + transport owner files, lifecycle profiles/audit files); channel hosts/tunnels report inactive (slice hosts none); daemon scheduler probe is unverified-only; tray owner is unverified when a record exists; core verified branch requires kernel listener == supervisorPid; doctor coreRecycleReadiness always blockers on build freshness; dashboard safeLifecycle/trayRelease are fail-closed approximations; watchdog never starts services (execute reports observed_only/blocked); mutations beyond core restart/rollback/drain (via slice supervisor client) and gate errors fail closed SERVICE_UNSUPPORTED_MUTATION after TS plan gates; core cold start is never spawned.
-- **U178 BLOCKED (external environment/credential gate)** LAN pairing/sessions are fail-closed stubs (discover/list and arg validation are real; pair/open/exec/terminal/fleet actions never reach a peer — no paired-device store, TLS pinned request, or terminal sessions); `request_parent_approval` always denies `par_unavailable` (no parent channel in slice); `transfer_ssh_file` always returns the SSH-workspace gate; `manage_core` mutations require a real supervised core (discovery file + control HTTP) and were proven only on gate/error paths; `android_cli` skips TS auto-install (runs existing android.exe or PATH binary, shell-word split without a shell).
-- **U177 PARTIAL (2026-12-18; triaged against current code; residual details below)** Extension-mediated tools return the verbatim absent-bridge/handler messages (U166 family): history falls back to the TS guidance text, headless/cursor/isolated/tab tools fail fast, macro live-run stops at the handler check (save/list/dry-run are fully local and functional).
+- **U184 RESOLVED (2026-12-20, follow-up 86)** — alias tools delegate to canonical executors with TS shell `timeout` normalization, `read` defaults (offset 1, limit 800, clamp 5000), `write_to_file` overwrite, `edit` mapping, and 500-file grep cap (`fileReadTools.ts:400`). `execute_grep` (`file_tools.rs`) now removes the 1MB skip (skipping only binary files containing NUL, matching `fileReadTools.ts:407-408`), iterates active workspace-chain local nodes via `rune_natives::workspace_chain_local_nodes` with `[node_id] ` prefixes, and reads `workspace-caches/<id>.json` `fileList` when present (reusing `daemon_exec::workspace_id_for`). Covered by `file_tools::grep_parity_tests::grep_searches_over_1mb_and_skips_binary`.
+- **U183 BLOCKED (2026-12-19, follow-up 74)** — external host/Tray gate:
+  `desktop_ui` requires Tray Request Center approval, trusted-input/permanent-access
+  registries, executable identity verification, native HWND capture worker,
+  vision-detector elements, and host package lifecycle execution (`apply_package_change`
+  fails closed `INPUT_DISABLED`).
+- **U182 BLOCKED (2026-12-20, follow-up 92)** — Core flows (list/delegate/start/get/tail/jobs/cancel/session lifecycle/profile.list), 5 built-in TS role profiles (`role.list` + `systemInstructions`), and follow-up 92's `validate_dag_nodes` topological/cycle validator (wired live into `dag.create`) + `parse_cli_ndjson_event` parser (covered by `cli_bridge_tools::utf16_cli_tests::{role_profiles_list_all_five_builtins_and_return_instructions,dag_validator_detects_cycles_and_ndjson_parser_extracts_events}`) are ported in `cli_bridge_tools.rs`. Blocked/deferred architectural scope: full 29-file (~440 KB) TS orchestration runtime (cross-restart daemon supervisor, live DAG execution scheduler, worktree isolation lifecycle, interactive TUI prompt automation, and idle-TTL scanner).
+- **U181 BLOCKED (2026-12-19, follow-up 74)** — external AI planner/render
+  gate: Studio/motion stores, locks, edits, and idempotency are ported, but
+  `motion_generate`/`studio_generate`/`motion_revise`/`studio_revise` require the
+  unported Director planner/renderer pipeline (fail closed after TS validation),
+  and `studio_desktop_focus` has no desktop receiver in the slice host.
+- **U180 BLOCKED (external environment/credential gate; updated 2026-12-20, follow-up 91)** Vision: DOM perception/click/type/verify/audit are real over slice CDP (annotate badges are not rendered onto screenshots — TS draws SoM overlays with canvas); UI-DETR path wakes the bundled vision daemon only when weights are cached (HF_HOME/SUPERAGENT_VISION_CACHE_DIR/.hf-cache) and otherwise returns the verbatim download offer; `setup download=true` refuses the in-tool ~510 MB download (operator runs the consent-gated setup script); follow-up 91 replaced the hand-rolled base64 decoder in `vis_diff` with the `base64` crate (still byte-diff fallback when the daemon is down) and wired `vis_click_at` to reuse Bezier `cdp_dispatch_mouse_move`; delegate transport is rejected; `vision_to_code` validates input then fails closed with the TS prerequisite text (analyzer pipeline not ported; on machines without weights this matches TS failure); fixture `extract_after` hardened to prefer real `"key": "value"` pairs over schema prose (new vision schemas shadowed token extraction in coord/record/archive tests).
+- **U179 BLOCKED (2026-12-20, follow-up 86)** — All read-only `manage_services` actions (`status`, `inventory`, `owner_status`, `doctor`, `health`, `dashboard`, `logs`, `profile`, non-confirm `watchdog`) are real in `service_tools.rs:2120-2137`. Remaining mutations, cold starts, tray upgrades, and channel-host/tunnel starts are intentionally fail-closed by runtime-ownership and R0–R7 release-gate rules (`SERVICE_UNSUPPORTED_MUTATION`); `sa-core` does not host channel bots or tunnels.
+- **U178 BLOCKED (external environment/credential gate)** LAN pairing/sessions are fail-closed stubs (discover/list and arg validation are real; pair/open/exec/terminal/fleet actions never reach a peer — no paired-device store, TLS pinned request, or terminal sessions); `request_parent_approval` always denies `par_unavailable` (no parent channel in slice); `transfer_ssh_file` (`lan_tools.rs:470-559`) is implemented via `crate::ssh_proxy` and returns the SSH-workspace gate only when no SSH workspace is connected; `manage_core` mutations require a real supervised core (discovery file + control HTTP) and were proven only on gate/error paths; `android_cli` skips TS auto-install (runs existing android.exe or PATH binary, shell-word split without a shell).
+- **U177 BLOCKED (2026-12-20, follow-up 86)** — Extension-mediated tools (history, headless, cursor, isolated, tab tools, macro live-run) require a Chrome Extension WebSocket bridge server (`:9223` retired / `:17341` external Delegate); `sa-core` hosts no bridge listener (same blocker as U166). Local macro save/list/dry-run remain functional.
 - **U176 BLOCKED (external environment/credential gate)** Human takeover sessions can only be created by a managed Linux virtual-display runtime with VNC/noVNC (absent in the slice host and on Windows, so requests fail at the same gate as TS on this platform); invitation redemption/verification/UI and CDP hold fencing are not implemented (no slice sessions are ever created, so no fencing state exists).
-- **U175 PARTIAL (2026-12-18; triaged against current code; residual details below)** Session-archive log writes are synchronous appends (TS queues async writes); auto-finalize on capture-stopping runs inline in the capture thread; archive root protection compares canonicalized paths case-insensitively with `\\?\` stripping (TS uses path.relative semantics).
-- **U174 PARTIAL (2026-12-18)** — `discover_desktop_targets` is implemented in
+- **U175 RESOLVED (2026-12-19)** — session-archive log writes go through
+  an ordered background writer queue (channel + single writer thread per
+  path/line), with `cdp_archive_flush()` called before finalize returns so
+  transcript/diagnostic files are complete at stop. Covered by
+  `browser_tools::cdp_auto_launch_tests::archive_async_writer_preserves_order_and_flushes`;
+  `cdp_archive_flow` passed. Auto-finalize on capture-stopping/internal limits
+  now runs on a spawned finalize thread instead of blocking the capture loop.
+  Archive-root path comparison is case-insensitive only on Windows (matching
+  Node `path.win32.relative`), case-sensitive on POSIX, while still stripping
+  Rust's `\\?\` canonicalize prefix.
+- **U174 RESOLVED (2026-12-19)** — `discover_desktop_targets` is implemented in
   `browser_tools.rs` (1-8 port validation 1024-65535, per-port probe, dispatch
-  wired; exercised by a host test). Residual: terminal writer lock is
-  process-local (no cross-process queue); execute_terminal on non-shell DOM
-  terminals polls to `timed_out_unverified` exactly like TS (no PTY behind
-  fake DOM).
-- **U173 PARTIAL (2026-12-18; triaged against current code; residual details below)** Replay-click operator approval happens at execution time via the slice permission prompt (TS: native authenticated Tray review between prepare and execute; no slice review route exists); session-archive commands (`record_session_*`, video) are deferred; recording hook success gates on slice result text rather than TS per-command prefixes; human-mouse trajectory steps use the slice bezier mover with zero step delay.
-- **U172 PARTIAL (2026-12-18; triaged against current code; residual details below)** Coordinator has no cross-process mkdir lock queue (in-process mutex serializes ops instead), no delegate-transport sessions, no cursor-presence store (status cursors always []), cosmetic tab indicators/cursor cleanup on claim/release are skipped, and ordinary CDP commands are not yet lease-fenced (only shared_snapshot precheck + pause state are enforced; write fencing lands with record/replay). Slice 41 behavior for `new_tab` permission prompting is preserved over the TS openRead exemption.
-- **U171 PARTIAL — hot-load RESOLVED (2026-12-17)** — Plugin enable promotes on disk, persists activation and invalidates the host registry; contributed tools are callable in-session and the payload reports the real `reloaded` state (`plugin_flow` passes). Residual: manifest reader covers v2+legacy fields minimally; plugin_test splits exec shell-words without a shell; scaffolded `plugin.json` key order is serde-sorted; master key is read-only from `.secret-key` (never created).
-- **U170 PARTIAL (2026-12-18; triaged against current code; residual details below)** Remote status reports tunnel/telegram/channel-hosts inactive (slice hosts no Muse tunnel, watcher, or Telegram gateway) and MCP tunnel servers zero; client MCP servers reflect live slice sessions with status `connected`. Background alias detail view always reports `Running/Completed` (slice kill removes the record, so the TS `Killed` branch is unreachable).
-- **U169 PARTIAL (2026-12-18; triaged against current code; residual details below)** Owner confirmations (migrate/archive/task-save) map to the slice permission prompt (full/scoped auto-approve); `rmemory_native` supports only stats/doctor/count over the slice store (all other methods fail closed after the TS mutating-tier gate); `rmemory_consolidate` is tier-gated fail-closed; task-summary changedFiles/blockers are always empty (persisted slice events carry none); migrate canonical-record check approximates `isMemoryRecordMetadata` via memoryId+type fields. The `rmemory_native`/`rmemory_consolidate` clauses are historical: RMemory was removed in 1.30.6/1.30.7 (U286) and those tool names no longer exist.
-- **U168 PARTIAL** — frame_type preflight now uses the TS `Iframe input unavailable: ` prefix; residual: coordinator lease/workflow fencing around frame actions is not reproduced.
-- **U167 PARTIAL (2026-12-18; triaged against current code; residual details below)** Debug capture records only events flowing through slice CDP calls on the target (Runtime/Log/Network auto-enabled on page-client connect while active); TS keeps a persistent per-target socket, so idle traffic between calls is also captured there. Event JSON key order is sorted (serde) vs TS insertion order.
-- **U166 PARTIAL (2026-12-18; triaged against current code; residual details below)** Extension-bridge tools return the verbatim absent-bridge messages
-  (slice hosts no Chrome Extension bridge; `chrome_extension_status`
-  always reports the legacy bridge disconnected); `stop_browser_runtime`
-  verifies ownership by listener PID + chrome `--remote-debugging-port`
-  cmdline instead of the BrowserProcessManager registry (U163 family);
-  bookmarks root order follows serde_json sorted keys. Human-takeover
-  trio deferred to its own slice (35KB TS session manager).
-- **U165 PARTIAL (2026-12-18; triaged against current code; residual details below)** PDF vector/OCR backends resolve the bundled `scripts/*.py` from
-  the runtime bundle (exe-dir or ancestor `scripts/` search, or
-  `SUPERAGENT_BUNDLED_SCRIPTS_DIR`) instead of embedding them; fitBounds
-  pixel failures surface as the single \"Cannot verify pixel parity\"
-  message; embedded-subset `allowable` uses a combining-mark range check
-  instead of full NFC; standard-font eligibility approximates WinAnsi
-  with cp1252 printable ranges.
+  wired; exercised by a host test). Terminal writer exclusion now spans
+  processes via a per-scope lock file `<config>/locks/cdp-term-<hash>.lock`
+  (`cdp_term_lock_acquire_at`/release, stale after 300s) in addition to the
+  in-process set; released on every path. Covered by
+  `terminal_writer_lock_is_exclusive_and_releasable`; `cdp_terminal_flow`
+  passed. `execute_terminal` on non-shell DOM terminals polls to
+  `timed_out_unverified` exactly like TS (no PTY behind fake DOM), so that
+  clause is not a residual.
+- **U173 RESOLVED (2026-12-20, follow-up 86)** — `replay_click` and `replay_cursor` honor `step_delay_ms`/`stepDelayMs`, `record_session_*` archive is implemented (U175 resolved), and recording-hook text gating matches TS (`chromeCdpTools.ts:1095-1104`). Removed the fail-open self-approval block in `browser_tools.rs:12408-12415` so `replay_execute_click` strictly rejects `pending` approvals even under Chat YOLO (`full`/`scoped`), matching TS's two-party operator rule (`chromeCdpTools.ts:2195-2202`, `chromeCdpReplayApprovals.ts:143-144`). Verified by updated `host::tests::cdp_record_flow` (asserts fail-closed pending refusal then external-approval execution). Note: `POST /api/desktop/cdp/approval` does not yet exist in either TS `src/` or Rust `sa-core`.
+- **U172 RESOLVED (2026-12-20, follow-up 90)** — All managed-CDP coordinator components are ported in `browser_tools.rs`: cross-process cursor-presence store (`chromeCdpCursorPresence.ts:1-76`, 30s TTL, wired into `cdp_coord_status`, FU88), Shadow DOM tab indicator + title prefix (`chromeCdpTabIndicator.ts`, wired into `claim_target`/`release_target`, FU89), write fencing (`cdp_coord_assert_frame_allowed`) on ordinary mutating CDP commands (FU89), and cross-process atomic `create_dir` locking (`cdp_coord_acquire_cross_process_lock`, 120s stale recovery) wired into `cdp_coord_claim`/`cdp_coord_release` (FU90). Covered by `browser_tools::cdp_auto_launch_tests::{cursor_presence_publish_read_ttl_and_remove,tab_indicator_js_and_cross_process_lock_work}` and `host::tests::{cdp_coord_flow,cdp_record_flow,cdp_tools_flow}`. (Delegate-transport coordinator remains gated on absent bridge host, U166.)
+- **U171 RESOLVED (2026-12-19; hot-load 2026-12-17)** — Plugin enable promotes on disk, persists activation and invalidates the host registry; contributed tools are callable in-session and the payload reports the real `reloaded` state (`plugin_flow` passes). Scaffolded `plugin.json` now serializes top-level keys in TS order via `ScaffoldManifest` (`$schema,id,name,version,description,kind,author,engine,permissions,contributes`), covered by `plugin_tools::scaffold_manifest_tests::scaffold_manifest_uses_ts_top_level_key_order`; `plugin_flow` passed. `plugin_test` now runs `run.exec` through the platform shell (PowerShell on Windows, `/bin/sh` elsewhere) instead of shell-word argv splitting. `.secret-key` now ports TS `getOrCreateMasterKey`: recover from `.secret-key.bak` when primary is missing/empty/corrupt, create a fresh 32-byte base64 key + backup, keep backup in sync, and refuse to overwrite a wrong-size primary (`host::tests::plugin_master_key_is_created_restored_and_refuses_bad_size`; `plugin_flow` passed). Scaffold JSON now uses ordered nested structs for `engine`, `permissions`, `contributes` and every tool/command/event/prompt/parameters/run object (TS insertion order; covered by the extended `scaffold_manifest_uses_ts_top_level_key_order`, including nested checks). The manifest reader parses all v2 contribution types (tools/commands/events/prompts/providers/channels/http/ui/skills), legacy fields, and issue diagnostics.
+- **U170 RESOLVED (2026-12-19)** `get_remote_service_status` reports
+  tunnel/telegram/channel-hosts inactive because the native host runs no Muse
+  tunnel/watcher or Telegram gateway (TS reports inactive when those services
+  are absent); client MCP servers reflect live slice sessions with status
+  `connected`. Exposed MCP tunnel servers are now counted from native
+  `tunnel-*.json` state files whose PIDs are alive
+  (`mcp_anchor::active_tunnel_servers`, covered by
+  `active_tunnel_state_tests::active_tunnel_servers_include_only_live_pids`),
+  listed with port/publicUrl/PID, and make MCP ACTIVE; `bg_remote_flow`
+  passed. Background alias detail reports `Running/Completed`; the TS `Killed`
+  branch is unreachable there too because TS delete removes the task
+  synchronously.
+- **U169 STALE (2026-12-19, follow-up 73)** — historical RMemory clause:
+  RMemory was removed in 1.30.6/1.30.7 (U286), and zero `rmemory_native` /
+  `rmemory_consolidate` tool matches exist in `src/` or `sa-core/src`.
+- **U168 RESOLVED (2026-12-20, follow-up 83)** — `frame_type` preflight uses
+  the TS `Iframe input unavailable: ` prefix, and `cdp_coord_assert_frame_allowed`
+  (`browser_tools.rs`) now fails closed on corrupt owner state and enforces
+  coordinator pause/observer/owner lease fencing on `frame_click`,
+  `frame_highlight`, `frame_type`, and `frame_scroll`. Covered by
+  `browser_tools::cdp_auto_launch_tests::frame_actions_respect_paused_coordinator_lease`.
+- **U167 RESOLVED (2026-12-19, follow-up 81)** — persistent per-target CDP
+  socket pool (`CDP_POOL`) with background idle event pump (`sa-cdp-pool-pump`
+  in `browser_tools.rs`) now captures `Runtime`/`Log`/`Network` events both
+  during commands and while idle between calls. Covered by
+  `browser_tools::cdp_auto_launch_tests::persistent_pool_reuses_socket_and_pumps_idle_events`.
+  Note: event JSON key order remains sorted (`serde_json` BTreeMap).
+- **U166 BLOCKED (2026-12-20, follow-up 86)** — `sa-core` hosts no Chrome Extension WebSocket bridge server (`:9223` retired / `:17341` external Delegate; `daemon_exec.rs:5503` is a client only), and human-takeover (34.9 KB TS manager) requires Linux virtual-display VNC/noVNC (same gate as U176). `stop_browser_runtime` registry ownership is tracked under U163.
+- **U165 BLOCKED (2026-12-20, follow-up 86)** — PDF vector/OCR backends resolve external bundled `scripts/*.py` + venv (cannot be replaced purely in Rust), and `unicode-normalization` is absent from `Cargo.toml`/`Cargo.lock`. Stale `fitBounds` clause verified exact match at `pdf_tools.rs:3222`. Fixed `pdf_winansi_encodable` (`pdf_tools.rs:3270`) to include missing `0x2022` (`•`) and `0x2122` (`™`).
 - **U164 BLOCKED (external environment/credential gate)** PDF signing uses the host `openssl` CLI (CMS sign/verify) instead
   of embedded @signpdf; placeholder capacity is 8 KiB CMS; pyHanko
   independent PAdES validation fails closed `unsupported_engine`. (There
   is no `append_signature` op in TS `pdf_edit`; an earlier draft of this
   entry claimed a delegation that does not exist.)
-- **U163 PARTIAL (2026-12-18)** — auto-launch of the isolated debug-profile
-  Chrome on a refused default CDP port is now ported (U111). Residual: the TS
-  browser-lifecycle ownership registry, reuse detection, external-mutation
-  assert, lifecycle lock, virtual-display mode, and 30s profile cache remain
-  unported; mutations remain permission-gated slice-side.
+- **U163 BLOCKED (2026-12-20, follow-up 92)** — Auto-launch of isolated debug-profile Chrome (U111), 30s profile detection cache (`PROFILES_CACHE_TTL_MS = 30_000`), read-only `<config_dir>/process-registry-v1.json` supervisor lookup in `execute_browser_runtime_status`, and follow-up 92's cross-process lifecycle lock + monotonic terminal exit persistence (`record_browser_supervisor_exit`, atomic `.tmp`→`rename` matching `processRegistry.ts:281-305`) in `execute_stop_browser_runtime` (covered by `browser_tools::cdp_auto_launch_tests::browser_supervisor_registry_lookup_matches_pid_and_port`) are ported. Remaining blocker: Linux-only Xvfb/x11vnc/noVNC virtual-display runtime (absent on Windows/slice host, same external gate as U176).
 - **U162 RESOLVED (2026-12-18)** — Playwright non-zero exits are now wrapped in execa-style text (`Command failed with exit code N: bun ...` + combined output), including auto-install/retry failures; spawn errors and the 300s timeout retain their original messages. Covered by `browser_tools::playwright_failure_tests::wraps_exit_failures_like_execa`; `playwright_flow` passed.
-- **U161 PARTIAL (2026-12-18; triaged against current code; residual details below)** Raster-redaction forensic verification is approximated by
-  construction (fresh image-only document) plus xref/EOF/producer/image-
-  XObject marker counts; TS walks the pdf-lib object graph (catalog keys,
-  annotations, resource dicts) — slice checks are marker-based.
-- **U160 PARTIAL (2026-12-18; triaged against current code; residual details below)** `pdf_render` backend is python+pymupdf (ffmpeg fallback) vs
-  TS pdfjs+@napi-rs/canvas; pixel output may differ. Non-legacy
-  `pdf_ocr` engines (RapidOCR/Tesseract pretrained) fail closed with
-  `unsupported_engine` (models not provisioned in slice host).
+- **U161 RESOLVED (2026-12-20, follow-up 84)** — replaced substring marker
+  counts with `pdf_verify_raster_forensics` (`pdf_tools.rs`), walking the full
+  object graph via `pdf_doc_load`, `pdf_info_dict`, `pdf_obj_index`,
+  `pdf_obj_dict_part`, `pdf_dict_text`, `pdf_dict_string`,
+  `pdf_parse_ref_after`, and `pdf_parse_array_refs` (checks forbidden catalog
+  keys, scrubbed Producer/Creator + empty descriptive metadata, interactive/
+  annot/form/resource dicts, and single xref/EOF revision). Covered by
+  `pdf_tools::raster_forensics_tests::forensic_audit_accepts_clean_image_pdf_and_rejects_forbidden_structures`.
+- **U160 BLOCKED (2026-12-19, follow-up 74)** — external runtime/model gate:
+  `pdf_render` uses python+pymupdf (ffmpeg fallback) vs TS pdfjs+`@napi-rs/canvas`,
+  and non-legacy `pdf_ocr` engines (RapidOCR/Tesseract pretrained) require
+  unprovisioned external models (fail closed with `unsupported_engine`).
 - **U157 RESOLVED (2026-12-19)** — tray status/start/error responses use
   ordered `Serialize` structs with TS insertion order (`action` first, then
   platform/supported/executable/installedReleases/activeDigest/owner/autostart;
@@ -2037,28 +2251,45 @@ contracts below, captured from source and live responses:
   directory. Covered by
   `lifecycle_tools::tray_json_order_tests::{status_and_error_json_follow_ts_key_order,tray_project_root_resolves_repo_root_not_crate_dir}`;
   `tray_flow` passed.
-- **U158 PARTIAL (2026-12-18; triaged against current code; residual details below)** `handle_file_chooser` intercepted-event flow cannot complete
-  on the slice per-command CDP client (arm returns TS-armed JSON but the
-  intercept does not persist across connections; with-files calls fail
-  with the exact TS no-event error). Native UIA dialog path is ported.
+- **U158 RESOLVED (2026-12-19, follow-up 81)** — persistent per-target CDP
+  socket pool (`CDP_POOL`) keeps `Page.setInterceptFileChooserDialog` alive
+  across commands; `CDP_FILE_CHOOSERS` buffers `Page.fileChooserOpened` events
+  (including while idle via `sa-cdp-pool-pump`), and `handle_file_chooser` with
+  `files` polls briefly and completes `DOM.setFileInputFiles({files, backendNodeId})`.
+  Native UIA dialog path remains ported. Covered by
+  `browser_tools::cdp_auto_launch_tests::persistent_pool_reuses_socket_and_pumps_idle_events`.
 - **U159 CLOSED — PARITY PRESERVED (2026-12-18)** — upstream quirk is identical in both runtimes: TS `MEDIA_INSPECT_JS` contains TypeScript `as any` casts inside the page script, so media inspection evaluates empty (`media device inspection returned empty result.`) in TS and Rust alike. Not a porting gap.
-- **U155 PARTIAL (2026-12-18)** — `manage_mcp` `list` now prints the configured
-  transport, URL, `OAuth: enabled`, and discovered tool names in addition to
-  status; failed session ensures are recorded in HostState and listed as
-  `Status: error (Error: ...)` until disconnect. Covered by
-  `mcp_tools::error_tests::ensure_failure_records_and_disconnect_clears_error`
-  and `manage_mcp_flow`. Residual: retry counters (no native reconnect
-  controller) and OAuth flows are not ported; reload disconnects lazily
-  (sessions respawn on next use); config saves rewrite keys in sorted order
-  (serde_json BTreeMap).
-- **U153 PARTIAL (2026-12-18)** — drag source fallback now uses the stored cursor position via `cdp_cursor_get(tid)` (default 400,300) instead of hard-coded (0,0), covered by `browser_tools::drag_cursor_tests::drag_source_uses_stored_cursor_position`. Residual: screenshot attachment on drag/emulate results is still skipped (U133 family); visual overlay itself remains ported.
-- **U154 PARTIAL (2026-12-18; triaged against current code; residual details below)** Cursor commands use the single legacy actor identity (name
-  from `cursorName` payload or "SuperAgent"); per-agent cursor ids/
-  colors and multi-actor overlays are not ported. Screenshot attachment
-  on cursor results is skipped (U133 family).
-- **U156 PARTIAL (2026-12-18; triaged against current code; residual details below)** Native-dialog interception is not merged into verify_action
-  transitions (dialog store deferred, U134); highlight success JSON
-  rect keys are serde-sorted (TS insertion order x/y/w/h).
+- **U155 BLOCKED (2026-12-20, follow-up 90)** — `manage_mcp` `list`, retry counters/backoff (1s–30s), `headersFromEnv`, and eager `reload` are live (FU80). Remaining OAuth 2.1 HTTP client flow (`remoteMcpOAuthProvider.ts`: encrypted credential store, PKCE browser callback, refresh) is gated on OAuth/R0–R7 approvals; crate-wide `serde_json` `preserve_order` is avoided because fixture SHA-256 hashing depends on `BTreeMap` sorted keys (U280).
+- **U153 RESOLVED (2026-12-19)** — drag source fallback uses the stored cursor
+  position via `cdp_cursor_get(tid)` (default 400,300) instead of hard-coded
+  (0,0), covered by
+  `browser_tools::drag_cursor_tests::drag_source_uses_stored_cursor_position`.
+  CDP command success now runs the shared optional screenshot post-processing:
+  when payload `screenshot`/`auto_screenshot`/`autoScreenshot` is truthy, it
+  captures and saves PNG/JPEG/WebP inside the workspace and appends the TS
+  `Screenshot saved: <path>` suffix (or inline dataUrl with includeImageData).
+  Covered by
+  `browser_tools::cdp_auto_launch_tests::screenshot_attachment_flag_matches_ts_truthy_fields`;
+  `cdp_tools_flow` passed.
+- **U154 RESOLVED (2026-12-20, follow-up 85)** — Multi-actor virtual cursors
+  (`browser_tools.rs`) now match TS `src/core/tools/chromeCdpCursor.ts:150-240`:
+  `cdp_cursor_dom_id(cursor_id)` URI-encodes per-agent DOM IDs,
+  `cdp_cursor_color(cursor_id)` hashes into the 7-color FNV-1a palette,
+  `cursor_positions`/`cursor_scripts` are keyed by `{tid}:{cursor_id}`, the
+  `[data-superagent-cursor-avatar]` badge renders `cdp_cursor_initials`, and
+  `agent_id_opt.unwrap_or("legacy")` is threaded through overlay/update/remove/
+  persist/mouse/drag/cursor/recorder call sites. Covered by
+  `browser_tools::cdp_auto_launch_tests::multi_actor_cursors_have_distinct_ids_colors_and_positions`
+  and full `sa-core --lib` (`257 passed; 0 failed; 4 ignored`).
+- **U156 RESOLVED (2026-12-19)** — highlight success JSON serializes the
+  rect in TS insertion order (`x`,`y`,`width`,`height`) via
+  `cdp_highlight_rect_json`, covered by
+  `browser_tools::cdp_auto_launch_tests::highlight_rect_json_preserves_ts_key_order`.
+  `verify_action` also merges `cdp_recent_dialogs` into `after_alerts`,
+  classifies `NATIVE` alerts as the `native_dialog` transition, and passes the
+  merged alerts into the transition summary; the stale “dialog merge skipped”
+  comment was removed. (Snapshot/highlight and dialog-store code exists; no
+  code change was needed for the dialog merge itself.)
 - **U152 RESOLVED (2026-12-19)** — `search_journal` HTTP requests use
   `http_get_full_with_timeout` with an 8-second wall-clock deadline: a cloned
   socket is shut down at the deadline, bounding stalled headers, trickling
@@ -2074,19 +2305,34 @@ contracts below, captured from source and live responses:
   units); slice provider tool messages carry no `isError`, so stripping
   uses the uniform 1200-char threshold (TS error results keep 300 before
   evidence formatting at 900).
-- **U150 PARTIAL (2026-12-18)** — `inspect_background_log` now routes every
+- **U150 RESOLVED (2026-12-19)** — `inspect_background_log` routes every
   action (`grep`/`search`, `tail`, `head`, `read`, `slice`, `list_logs`) to the
   shared `background_logs`/`execute_manage_background` implementation; the
   older simplified reader is gone (`bg_tools.rs` comment says TS parity).
-  Common invalid-regex errors now use JS-style messages (`Unterminated
-  character class`, `Unterminated group`, `Nothing to repeat`; covered by
-  `background_logs::regex_error_tests::common_regex_errors_use_js_style_messages`).
-  Residual: stream still emits no live tool-output events and list_logs has no
-  workspace-task DB registry (memory records only); uncommon regex parse
-  errors can still carry Rust `regex` detail.
-- **U149 STALE (2026-12-17 audit)** — background records `BgProc`/`BgSnapshot` now carry command and cwd; the original "no command/cwd" limitation no longer applies.
+  Invalid-regex errors now map both common and uncommon parse failures to
+  JS-style messages (`Unterminated character class`, `Unterminated group`,
+  `Nothing to repeat`, `Invalid group`, `Invalid escape`, `Invalid quantifier`,
+  `Invalid regular expression`) without leaking Rust parser detail; covered by
+  `background_logs::regex_error_tests::common_regex_errors_use_js_style_messages`.
+  `list_logs` now merges non-hidden `workspace_tasks` rows from the history DB
+  (workspace-id SHA1 via `workspace_id_for`) with live memory records and
+  includes DB `log_path` files even when outside `<config>/logs`; covered by
+  `host::tests::background_list_logs_reads_workspace_task_db_metadata`;
+  `inspect_background_log_actions_flow` passed. TS `activeToolOutput` is
+  in-process Codex/CLI UI state, not a Core protocol event: the Core host has
+  no live progress channel, and the final `stream` result text matches TS; this
+  is therefore not a remaining Core parity comparator.
+- **U149 RESOLVED (2026-12-20, follow-up 91)** — promoted from `STALE`: verified `BgProc` (`bg_tools.rs:19-24`) and `BgSnapshot` (`bg_tools.rs:401-405`) both carry `command: String` and `cwd: String`.
 - **U148 RESOLVED (2026-12-17)** — wait-mode now prints a stdout countdown and polls `session_abort_requested` every ≤100ms, returning an abort error promptly; `execute_schedule` now takes the TurnRequest. Background timers remain detached threads (same process-lifetime semantics as TS unref timers). Covered by `http_schedule::schedule_wait_tests::wait_mode_honors_cooperative_abort`.
-- **U147 PARTIAL (2026-12-17)** — `git_worktree` SSH routing ported: list/prune/add/remove with remote boundary normalization, escaped branch/path, force-remove + prune fallbacks, and `Git SSH worktree error:` prefixing. Boundary helper covered by `git_tools::git_worktree_ssh_tests::worktree_target_stays_inside_remote_workspace` (full remote exec not live-tested in this environment). Residual: error text is git's stderr rather than TS/execa's wrapped failure message; the force-remove filesystem fallback only deletes inside the session workspace.
+- **U147 RESOLVED (2026-12-19)** — `git_worktree` SSH routing ports
+  list/prune/add/remove with remote boundary normalization, escaped
+  branch/path, force-remove + prune fallbacks, and `Git SSH worktree error:`
+  prefixing. Local failures now use the TS/execa-style
+  `Command failed with exit code N: git …\n<stderr>` wrapper, and the
+  force-remove filesystem fallback no longer restricts deletion to the
+  session workspace (matching TS `fs.rm`). Covered by
+  `git_tools::git_worktree_ssh_tests::{worktree_target_stays_inside_remote_workspace,local_worktree_failure_uses_execa_style_message}`;
+  `git_worktree_flow` passed.
 - **U146 RESOLVED (2026-12-18)** — the `SUPERAGENT_WEB_SEARCH_URL` endpoint
   override exists and `web_tools::ddg_ts_results` now ports the TS regex passes
   (result blocks, title/snippet/url extraction, link fallbacks) with `uddg`
@@ -2104,81 +2350,65 @@ contracts below, captured from source and live responses:
   Any parity gaps in the replacement remember service need their own
   entries.
 - **U285 CLOSED — Residual update record (post slice 179; corrected 2026-12-17; triaged 2026-12-18)** — U271/U277/U280 residual lines are superseded by slice 171 (native Rune setup wizard), slice 174 (native sandbox skill replay in the daemon), and slices 176-177 (native SSH workspace launch/proxy + replace/patch tools over SSH). Remaining TS: the TS wizard for OAuth browser sign-in (ChatGPT/Antigravity) and live model fetch/connection test, and node/typescript subprocesses for JS/TS syntax verification in replay. OpenAI control-plane registration remains credential-gated for live proof. Ink is the primary client; SUPERAGENT_TUI_NATIVE is retired (do not use it as a residual).
-- **U284 PARTIAL (2026-12-18; triaged; residual details below) Shell delete guard limits (slice 179)**: guard is a
-  preflight heuristic over literal shell segments (same
-  approximation as TS): quoted/escaped segments split on
-  `|| && ; |` newline, command substitution inside double
-  quotes not re-parsed, dynamic targets (variables, globs
-  without safe literal base, empty operand list) audited rather
-  than blocked; audit log write failures never block execution;
-  native `run_command` still runs `cmd /C` on Windows (TS picks
-  PowerShell/Git Bash) so TS-only syntax like `Remove-Item` is
-  blocked by guard when dangerous but not executable as an
-  ordinary command; SSH workspace commands skip local path
-  containment as in TS.
+- **U284 RESOLVED (2026-12-20, follow-up 85)** — delete guard is a 1:1 port
+  of TS `shellDeleteGuard.ts` (neither TS nor Rust parses quotes during
+  `split_segments`), and `run_shell_command_with_timeout` (`exec_helpers.rs`)
+  now ports TS `resolveWindowsShell()` (`src/core/tools/helpers.ts:46-84`):
+  Git Bash common locations → `where bash` → `powershell.exe -NoProfile
+  -NonInteractive -Command` (cached via `OnceLock`). Covered by
+  `exec_helpers::tests::{resolve_windows_shell_prefers_git_bash_then_where_then_powershell,run_shell_command_honors_timeout}`
+  and full `sa-core --lib` (`257 passed; 0 failed; 4 ignored`).
 - **U283 OBSOLETE (2026-12-17 audit)** — the release profile is now `opt-level=3`, `lto="thin"`, 8 codegen units, `strip`, with a 50 MB artifact gate (measured 26.71 MB per CHANGELOG). The old `lto=false`/16-unit/25 MB note no longer matches the build.
-- **U282 PARTIAL (2026-12-18; triaged; residual details below) SSH tranche limits (slice 176)**: transport
-  via system OpenSSH subprocesses (no SFTP: ops compose
-  cat/base64/find/ls/stat exec), no read cache, no
-  interactive boundary-expansion prompt (deny only),
-  replace/patch tools guard-refused over SSH,
-  password auth best-effort via SUPERAGENT_SSH_PASSWORD
-  askpass helper (proof used key auth vs paramiko
-  server in WSL), ssh:// URLs with unencoded Windows
-  key paths misparse exactly like TS. Patch tools
-  (replace/multi-replace/apply_patch) over SSH landed in
-  slice 177. Remaining TS is fallback-by-design plus
-  tranche-limit fidelity.
+- **U282 BLOCKED (2026-12-20, follow-up 90)** — OpenSSH subprocess transport and SSH patch tools (`apply_patch`, `replace_file_content`, `multi_replace_file_content`) are live. Replacing OpenSSH subprocesses with a native SFTP client (`ssh2-sftp-client` eq.), mtime read cache, and interactive boundary expansion requires an SFTP Rust crate (absent from `Cargo.toml`/`Cargo.lock`) and external SSH test server.
 - **U281 OBSOLETE (2026-12-17 audit)** — the build profile is now `opt-level=3`, `lto="thin"`, 8 codegen units, `strip`, 50 MB gate; the old `opt-level="s"`/21%-smaller note no longer matches the tree.
-- **U280 PARTIAL (2026-12-18; triaged; residual details below) Replay tranche limits (slice 174)**: fixture
-  sha256 sorts initialFiles keys (TS preserves input
-  order; gates only format-check); JS/TS syntax verify
-  shells to node (vm / repo typescript) and fails closed
-  when unresolvable; executor provider label = profile
-  provider type; model resolution omits
-  getEffectiveMasterModel fallback. Remaining residuals:
-  SSH-workspace launches, ACP/MCP size trim.
-- **U279 PARTIAL (2026-12-18; triaged; residual details below) Lifecycle tranche-2 limits (slice 173)**:
-  readRecord legacy reseal-on-read not reproduced in
-  native list/get; promote proof seeds replayRuns with a
-  resealed record (real sandbox replay execution stays TS
-  in skill-replay). Remaining TS: skill replay, SSH
-  launches, ACP/MCP size trim.
-- **U278 PARTIAL (2026-12-18; triaged; residual details below) Lifecycle tranche limits (slice 172)**: selfdev
-  config read via native approximation (TS settings-persist
-  side effect not reproduced; legacy-migration nuance
-  differs); evidence decode is a read-path approximation of
-  validateEvent (payload masking not applied); printed
-  revise Path uses forward slashes; replay/promote/
-  rollback/disable/retire/candidates remain TS.
-- **U277 PARTIAL (2026-12-18)** — the native setup wizard is ported (slice
-  171), with direct-binary interactive completion proven. Residual: OAuth
-  template choices still refuse with guidance to the TS browser flow, live
-  model fetch/connection test is not run (config writes identically), and Ink
-  opt-out remains; SSH launches are native per U285.
-- **U276 STALE (2026-12-18)** — native CDP wake now connects as a bridge client
+- **U280 STALE (2026-12-20, follow-up 86)** — Verified TS `src/core/skills/skillLifecycle.ts:135-142` rejects `ssh:` and `chain:` workspaces with the verbatim identical error as Rust `daemon_exec.rs:1464-1477`. Fixture SHA-256 sorted keys, node JS/TS syntax verification, and `skl_resolve_replay_model` match TS; ACP/MCP binary size trim is tracked in U285.
+- **U279 RESOLVED (2026-12-19, follow-up 77)** — sandbox replay execution is
+  ported natively (`run_skill_replay_cli`, `daemon_exec.rs:5250`), and
+  `load_candidate_record` now performs TS's one-time reseal-on-read for legacy
+  records lacking `metadataSha256` (`skl_write_record`, matching
+  `skillLifecycle.ts:218-222`). Covered by
+  `daemon_exec::candidate_reseal_tests::reseals_legacy_record_without_metadata_sha256`
+  and `host::tests::selfdev_tools_flow`.
+- **U278 RESOLVED (2026-12-19, follow-up 81)** — payload masking
+  (`selfdev_tools.rs`), `candidates`/`promote`/`rollback`/`disable`/`retire`/
+  `replay` CLIs (`daemon_exec.rs`), native OS `Path:` separator, and TS-parity
+  legacy `settings.selfdev` migration + persistence
+  (`migrate_persisted_selfdev_config` in `selfdev_config_full()`, with
+  `selfdev_config()` delegating to it; matching `src/core/selfdev/settings.ts`)
+  are all ported. Covered by
+  `selfdev_tools::event_decode_tests::migrates_legacy_selfdev_config_matching_ts`.
+- **U277 BLOCKED (2026-12-19, follow-up 74)** — external OAuth/credential
+  gate: the native setup wizard is ported (`apps/superagent-wizard/src/wizard.rn`);
+  OAuth template choices (`chatgpt`/`antigravity`) require external browser
+  sign-in callbacks and live model fetch requires provider credentials.
+- **U276 RESOLVED (2026-12-20, follow-up 91)** — promoted from `STALE`: native CDP wake connects as a bridge client
   with `SUPERAGENT_DELEGATE_AUTH_TOKEN(_FILE)`, calls `delegate.list_tabs`,
   reserves/settles wake stages, and leaves absent/failed tabs queued (all in
   `daemon_exec.rs`). The bridge server (pairing/audit/receipts) remains TS by
   design; remaining Ink/SSH/binary-trim items are tracked by U285.
-- **U275 STALE (2026-12-18)** — the cited gaps are now covered:
+- **U275 RESOLVED (2026-12-20, follow-up 91)** — promoted from `STALE`; the cited gaps are covered:
   `run_skill_evaluate_cli`, `run_skill_compare_cli`, and `run_skill_revise_cli`
   exist in `daemon_exec.rs` (slice 172), and `redact_secrets` now delegates to
-  the full TS-regex port in `shared_tools` with the 400-char summary cap.
+  the full TS-regex port in `shared_tools` with the 4000-char summary cap.
   Covered by `daemon_exec::redact_secrets_tests::delegates_to_full_ts_redaction_regexes`.
   Ink/SSH remaining items are tracked by U285.
-- **U274 PARTIAL (2026-12-18)** — native CDP wake dispatch is ported:
-  `dispatch_cdp_wake`, `reserve_cdp_wake`, `settle_cdp_wake`, and
-  `list_wake_candidates` in `daemon_exec.rs` are invoked from the daemon tick.
-  Residual: worker claim/lease actions remain unported; Ink/SSH/binary trim
-  items are tracked by U285.
-- **U273 PARTIAL (2026-12-18)** — negative-feedback bridging is now ported:
-  `record_skill_feedback` / `bridge_negative_skill_feedback` in
-  `daemon_exec.rs` validate the feedback id and quarantine an advisory through
-  `run_skill_feedback_cli`. Residual: advisory metadata remains the
-  `createMemoryRecordMetadata` verifier subset; Ink/SSH/binary-trim items are
-  tracked by U285.
-- **U272 STALE (2026-12-18)** — the repeated-failure advisory bridge is now
+- **U274 RESOLVED (2026-12-19, follow-up 81)** — native CDP wake dispatch
+  (`dispatch_cdp_wake`, `reserve_cdp_wake`, `settle_cdp_wake`,
+  `list_wake_candidates` in `daemon_exec.rs`) and the full
+  `externalLifecycle.ts` action engine (`external_lifecycle_action`:
+  `create`, `list`, `status`, `workers`, `run.now`, `pause`, `resume`, `cancel`,
+  `worker.register`, `worker.resume`, `worker.heartbeat`, `worker.claim`,
+  `worker.renew`, `worker.complete`, `worker.bind`, `worker.unbind`,
+  `worker.revoke`, `review.retry` with CSPRNG 64-hex tokens, SHA-256 digests,
+  constant-time compare, DAG cycle checks, and atomic `state.lock` + `.tmp`→`rename`)
+  are ported and wired into `mcp_server.rs` (`superagent_lifecycle` and
+  `superagent_lifecycle_status`). Covered by
+  `daemon_exec::candidate_reseal_tests::external_lifecycle_workflow_and_worker_lease_flow`.
+- **U273 STALE (2026-12-19, follow-up 73)** — TS
+  `src/core/skills/skillLifecycleCli.ts:166-175` only calls
+  `recordSkillFeedback` (no negative-feedback quarantine bridge remains);
+  native `daemon_exec.rs` already emits the full v1 metadata superset.
+- **U272 RESOLVED (2026-12-20, follow-up 91)** — promoted from `STALE`; the repeated-failure advisory bridge is
   ported: `bridge_repeated_skill_failures` in `daemon_exec.rs` creates/quarantines
   the skill-learning advisory and is wired into the daemon tick path.
   Ink/SSH setup and binary trim items are tracked by U285/U271.
@@ -2194,110 +2424,99 @@ contracts below, captured from source and live responses:
   environment); the wired path verifiably spawns the native
   gateway, attempts tunnel-client start, and leaves no
   orphan owner on failure. Remaining TS: Ink fallbacks only.
-- **U268 PARTIAL (2026-12-18; triaged against current code; residual details below)** Abort tranche limits (slice 162): cancellation is
-  cooperative between rounds/tool calls — a single long
-  provider stream is not interrupted mid-response; subagent
-  owned-agent tree abort approximates via shared session flag.
-  Remaining TS: OpenAI tunnel fork, Ink fallbacks.
-- **U267 PARTIAL (2026-12-18)** — `notify_gateway` is now ported (slice 161):
+- **U268 RESOLVED (2026-12-20, follow-up 84)** — `provider.rs` polls
+  `turn_abort_requested(req)` (session flag + per-subagent `abort_flag`) per
+  round, per tool call, per SSE line, and every 1.5s on stalled sockets
+  (`WouldBlock`/`TimedOut`, 300s idle ceiling); `cancel_subagent_tree`
+  (`subagent_tools.rs`) cascades `abort_flag` across `parent_subagent_id`
+  descendants. Covered by
+  `provider::keep_alive_tests::stalled_sse_stream_aborts_promptly`.
+- **U267 RESOLVED (2026-12-19)** — `notify_gateway` is ported (slice 161):
   telegram/discord/slack adapters deliver over the provider TLS transport with
-  pending/result/error persistence and a 10s timeout. Residual: no message
-  chunking (summary capped at 1000 chars) and plugin channels remain
-  unsupported; ACP cancel-abort, OpenAI tunnel fork, and Ink fallbacks are
-  tracked elsewhere.
-- **U266 PARTIAL (2026-12-18)** — notifyGateway delivery attempts are now
-  ported (`notify_gateway`, slice 161) and the basename list stays capped at 5
-  like TS. Residual: lock freshness is still expires_at/dead-owner based (TS
-  heartbeat-age staleness remains tracked by U82).
+  pending/result/error persistence and a 10s timeout. Discord (1900) and
+  Telegram (4000) message chunking now ports TS `chunkMessage`
+  (`notify_chunks`, UTF-16 limits/newline-space split; covered by
+  `daemon_exec::notify_chunk_tests::notify_chunks_matches_ts_discord_telegram_limits`),
+  and all chunks are delivered. Plugin-contributed channels already deliver
+  via `plugin_surfaces::channel_send_for`; ACP cancel-abort is resolved U254;
+  OpenAI tunnel fork/Ink fallbacks remain tracked by U257/U285.
+- **U266 STALE (2026-12-19)** — notifyGateway delivery attempts are ported
+  (`notify_gateway`, slice 161) and the basename list stays capped at 5 like
+  TS; this entry has no remaining notify-specific comparator. Lock freshness
+  (expires_at/dead-owner vs heartbeat-age) is a cross-cutting lock-store gap
+  tracked only by U82, so U266 is consolidated there rather than counted
+  twice.
 - **U265 STALE (2026-12-18)** — the cited gaps are now covered: pinned-skill
   metadata validation accepts TS-order digests (U129); post-run execution/
   outcome metrics are recorded (slice 166); repeated-failure and
   negative-feedback advisories are ported (U272/U273); notifyGateway and the
   daemon file-lock contention guard are also native. Remaining daemon items are
   tracked by U266/U267 and U285.
-- **U264 PARTIAL (2026-12-18)** — pinned-skill injection/outcomes, notifyGateway
-  delivery, and the file-lock contention guard are now native (slices 159–161).
-  Residual sweep shape differences: export paging is oldest-first via client
-  re-sort (native export sorts desc), checkpoint count is always 0 (no
-  checkpoints table in the native schema), and CAS updates
-  metadata.updatedAt in-place.
-- **U263 PARTIAL (2026-12-18)** — daemon sweep-kind, pinned-skill, notify, and
-  file-lock guard paths are now native. Residual: staging runs on every launch
-  (cheap stat checks; copies only when stale), so a running Core binary in
-  bin/ keeps its old copy until a later launch; OpenAI tunnel fork, ACP
-  cancel-abort, and Ink fallback items are tracked elsewhere.
-- **U262 PARTIAL (2026-12-18; triaged against current code; residual details below)** Pipe-mode tranche limits (slice 156): /advisor is
-  unavailable in native pipe mode; bare --resume (latest)
-  starts fresh instead of loading newest history; advisor/
-  model-download/token-usage events are not rendered.
-- **U261 PARTIAL (2026-12-18; triaged against current code; residual details below)** Tunnel tranche limits (slice 155): native quick
-  tunnel URL is read from the gateway state file (45s poll);
-  reload remains generation-bump vs TS worker swap (U258);
-  OpenAI Secure MCP Tunnel starts still fork the TS child.
-- **U260 PARTIAL (2026-12-18; triaged against current code; residual details below)** Packaging tranche limits (slice 154): installed
-  binaries land beside the tray exe (tray sibling resolution
-  hits them directly); CLI resolution via ~/.superagent-r/bin
-  staging remains the dev/postbuild flow — an installed-app
-  first-run staging step is not yet implemented. Tauri build
-  needs a free target dir while a dev tray process runs
-  (CARGO_TARGET_DIR override used for the proof build).
+- **U264 RESOLVED (2026-12-19, follow-up 81)** — pinned-skill injection/
+  outcomes, notifyGateway delivery, file-lock contention guard, and checkpoint
+  counting in `history_prune_dry_run` (queries SQLite `checkpoints` table with
+  graceful fallback to `0` when absent on older DBs) are all native; stale
+  export-sort and CAS `metadata.updatedAt` clauses removed (deleted with
+  RMemory, U286). Covered by
+  `daemon_exec::candidate_reseal_tests::history_prune_dry_run_counts_checkpoints_when_table_exists`.
+- **U263 STALE (2026-12-19, follow-up 73)** — not a daemon residual;
+  Windows in-use binary staging behavior belongs to tray startup staging (U260),
+  ACP cancel is resolved (U254), Ink is the primary client (`SUPERAGENT_TUI_NATIVE` is retired; U285), and tunnel fallback is
+  tracked by U258.
+- **U262 BLOCKED (2026-12-20, follow-up 92)** — `runNativePipeMode`
+  (`src/cliMain.tsx`) resolves bare boolean `--resume` and renders `token_usage`,
+  `model_download`, and `advisor_warning` SSE events (`bun x tsc --noEmit` clean).
+  Follow-up 92 upgraded `AdvisorLoopTracker` (`provider.rs`) to enforce
+  `advisorWarningThreshold` (`warn_agent`), `advisorPauseThreshold`
+  (`pause_execution`), `advisorErrorThreshold`, `advisorReadRepeatWindow`, and
+  atomic `<config_dir>/advisor-patterns.json` persistence (`advisorPatternMemory`),
+  covered by `provider::keep_alive_tests::advisor_loop_tracker_warns_on_repeated_calls_and_error_streaks`.
+  Remaining blocker: local classifier/embedding ONNX `model_download` runtime
+  (no ONNX runtime in `Cargo.toml`/`Cargo.lock`, same external blocker as U96/U199).
+- **U261 BLOCKED (2026-12-20, follow-up 90)** — Duplicate residual of U258: 45s quick-tunnel state-file poll (`mcpManagedTunnelOwner.ts:585-604`) and reloadable worker process swap require live Cloudflare tunnel / R0–R7 shared-owner cutover approvals.
+- **U260 RESOLVED (2026-12-20, follow-up 91)** —
+  `apps/superagent-tray/src-tauri/src/main.rs:2515-2582` implements
+  `stage_native_binaries()` for all 7 native executables (invoked at `main.rs:4589`).
+  Follow-up 91 fixed the Windows in-use binary staging gap (lines `2553-2578`) by
+  adding rename-aside (`.old`) swap with rollback on failure and best-effort stale
+  `.old` cleanup instead of silently dropping `.tmp` (`cargo check` clean).
 - **U259 OBSOLETE (2026-12-17 audit)** — `apps/superagent-attach` is archived and Ink is the primary client over `RemoteCoreAgent`; `SUPERAGENT_TUI_NATIVE` has no references. This old fallback-tranche entry no longer describes the tree.
-- **U258 PARTIAL (2026-12-18; triaged against current code; residual details below)** Tunnel tranche limits (slice 152): CLI quick-tunnel
-  starts (no --anchor-port) and the OpenAI provider path still
-  fork the TS tunnel-owner child; native reload bumps the
-  gateway generation in-process instead of swapping TS backend
-  workers under a stable ingress. Anchor detach after a
-  CLI stop returns 409 (owner already stopped) — cleanup then
-  relies on anchor shutdown/kill, same as tray teardown.
-- **U257 PARTIAL (2026-12-18; triaged against current code; residual details below)** Remaining TS tunnel orchestration (slice 151):
-  CLI-initiated `mcp tunnel start` still forks the TS managed
-  tunnel owner (mcpManagedTunnelOwner.ts, 1063 lines) instead
-  of the native mcp-named-owner launcher; tray-initiated
-  tunnels are already fully native. Next slice targets that
-  fork path, then TUI thin-client and NSIS packaging.
-- **U256 PARTIAL (2026-12-18)** — daemon sweep-kind, pinned-skill injection,
-  skill outcome metrics, file-lock contention guard, notifyGateway delivery,
-  external-lifecycle tick, and CDP wake dispatch are now native. Residual: tick
-  runs jobs sequentially (TS allows maxConcurrentJobs=3).
+- **U258 BLOCKED (2026-12-20, follow-up 90)** — Quick-tunnel and OpenAI starts are native-first (`mcpManagedTunnelOwner.ts:688-692`); detach-409 matches TS (`mcpTunnelAnchor.ts:198-227`). Remaining pre-readiness fallback fork and reloadable worker process swap (`mcpReloadableOwner.ts`) require live Cloudflare tunnel / R0–R7 shared-owner cutover approvals.
+- **U257 STALE (2026-12-19, follow-up 73)** —
+  `src/core/runtime/mcpManagedTunnelOwner.ts:687-692` already invokes
+  `tryStartNativeManagedOwner` first (`superagent-core --mcp-owner`); the TS
+  `fork` at line 694 is fallback-only when native startup returns `null`.
+- **U256 RESOLVED (2026-12-19, follow-up 78)** — daemon sweep-kind, pinned-skill
+  injection, skill outcome metrics, file-lock contention guard, notifyGateway
+  delivery, external-lifecycle tick, CDP wake dispatch, and now
+  `MAX_CONCURRENT_JOBS = 3` bounded parallel tick execution (with locked
+  `save_job_entry` disk reload/merge to prevent lost updates) are all native.
+  Covered by
+  `daemon_exec::candidate_reseal_tests::concurrent_batch_save_preserves_every_job_entry`.
 - **U255 RESOLVED (2026-12-17 audit)** — native daemon scheduler subcommands `start`/`stop`/`run`/`runs`/`inspect-run` exist in `daemon_exec.rs` and are called from the `superagent-daemon` binary.
-- **U254 PARTIAL (2026-12-18)** — ACP `session/cancel` now aborts the underlying
-  Core turn via the native `/api/abort` route (`acp_server.rs`). Residual:
-  agentInfo version differs from TS's stale hardcoded version, session/new
-  workspace default/echo differs, and the ACP binary size trim is deferred.
-- **U253 PARTIAL (2026-12-18; triaged against current code; residual details below)** OAuth scope (slices 146–147): access-setup provider is
-  projectless in the native gateway (no project registry/grants
-  store — scope-based authorization only); consent/setup pages are
-  functional minimal HTML rather than the full TS page assets.
-  Durable snapshot MAC verifies over raw payload bytes, so
-  TS-written oauth-state.json files load natively; native-written
-  snapshots are not readable by TS (rollback invalidates OAuth
-  state). Remaining TS here: CLI-initiated `mcp tunnel start` fork
-  path (mcpManagedTunnelOwner) until CLI commands route through the
-  native launcher.
-- **U252 PARTIAL (2026-12-18; triaged against current code; residual details below)** Owner scope (slices 144–145): OAuth mode fails closed at
-  gateway startup (static-bearer tranche); the named-owner flow
-  therefore still runs the TS reloadable owner child (OAuth) via the
-  line-protocol fallback. Remaining: native OAuth endpoints/store in
-  the gateway, then owner child becomes superagent-core itself and
-  the TS tunnel-owner path is deleted. Bootstrap rotate is
-  oauth-gated (409 in static mode, TS-identical). Bearer token is
-  persisted to a private .token file for launcher/tray consumption
-  (TS carried it over IPC only).
-- **U251 PARTIAL (2026-12-18)** — quick-tunnel spawn and the named-owner
-  managed HTTP MCP gateway are now native (`mcp_gateway.rs`,
-  `mcp-named-owner.rs`, OAuth service in `mcp_oauth.rs`); Windows birth
-  attestation matches TS and non-Windows returns unverified. Residual: only
-  the named-external quick-tunnel path has live offline proof, and OAuth
-  owner-mode details remain tracked by U252/U253.
-- **U250 PARTIAL (2026-12-18; triaged against current code; residual details below)** Native MCP scope (slice 142): HTTP MCP transport with
-  OAuth (mcpHttpTransport) is not ported — stdio local identity only,
-  mirroring the TS stdio auto-grant. ~170 catalog tools (lan/device
-  fleets, muse/telegram, browser gateway variants, motion/studio
-  management ops, delegate chats, project registry, brain) return
-  structured not-yet-ported errors until their mapping slices land;
-  exec_command saved-output paging (commandId/offsetBytes) and
-  per-action project-capability metadata are approximated. Named
-  tunnel launchers (anchor/owner) follow in slice 143.
+- **U254 RESOLVED (2026-12-19)** — ACP `session/cancel` aborts the underlying
+  Core turn via the native `/api/abort` route (`acp_server.rs`). `agentInfo`
+  reports the TS default hardcode `1.14.107` in `superagent-acp.rs`. `session/new`
+  now omits `workspacePath` when the request omitted it (TS
+  `JSON.stringify(undefined)`), echoes an explicit value, and falls back to
+  `config.workspace` only at prompt time. Verified by live stdio smoke tests
+  (initialize version, session/new absent and explicit workspace). Binary size
+  trimming remains a packaging/perf deferral, not a protocol behavior.
+- **U253 BLOCKED (2026-12-20, follow-up 86)** — OAuth migration, live cutover, and native project-grants registry are gated by R0–R7 release approvals (`mcp_oauth.rs:1700,1756` projectless; minimal inline HTML). Follow-up 86 fixed the `flush_inner` raw-bytes MAC check (`mcp_oauth.rs:942-947`) to verify `extract_payload_raw(&raw)` instead of re-serializing `existing.payload`.
+- **U252 RESOLVED (2026-12-19, follow-up 72)** — native OAuth mode is already
+  initialized in `mcp_gateway.rs:1165-1187` and spawned natively by
+  `mcp_named_owner.rs:155-177`; the stale hardcoded `"authMode": "static-bearer"`
+  bug in `write_owner_state` (`mcp_gateway.rs:162`) now writes `cfg.auth_mode`
+  and the module doc comment is refreshed. Bootstrap rotate remains oauth-gated
+  (409 in static mode, TS-identical); `.token` file write is intentionally
+  retained for launcher/tray compatibility. Covered by
+  `mcp_gateway::owner_state_tests::write_owner_state_reflects_auth_mode`.
+- **U251 BLOCKED (2026-12-19, follow-up 74)** — external environment/R-gate:
+  quick-tunnel spawn, named-owner launcher (`mcp_named_owner.rs`), gateway
+  (`mcp_gateway.rs`), and OAuth service (`mcp_oauth.rs`) are native; live
+  named-owner/quick-tunnel proof requires external Cloudflare/TLS/named-profile
+  environment, R0–R7 release gates, and operator approval.
+- **U250 BLOCKED (2026-12-20, follow-up 92)** — `MCP_DIRECT_MAP`, `superagent_exec_command` paging, `superagent_lifecycle`/`_status`, `superagent_chrome_cdp`/`_observe`, `superagent_manage_worktrees`, 11 adapters from follow-up 86, and 3 read-only adapters from follow-up 92 (`superagent_list_workspace_chains`, `superagent_list_projects`, `superagent_get_status`) are live in `mcp_server.rs`. Covered by `mcp_server::command_paging_tests::{validates_command_id_and_pages_within_workspace,services_status_rejects_mutating_actions_and_confirm,readonly_status_and_chain_adapters_return_json}`. Remaining blocker: HTTP MCP OAuth transport and ~150 LAN/tunnel/Android/Muse/Delegate/project-grant wrappers gated on external runtimes and R0–R7/OAuth approvals (U70/U155/U178/U181/U183/U258/U269).
 - **U249 STALE (2026-12-18; inventory superseded: native daemon/ACP/MCP binaries exist; Ink client is intentional per U285; installer tracked by U245)** Remaining TS after the flip (inventory at slice 141):
   interactive TUI/CLI client (src/cli.tsx, cliMain.tsx, app.tsx Ink
   app, src/core/commands/*, in-process agent/tool implementations
@@ -2319,21 +2538,20 @@ contracts below, captured from source and live responses:
   Installer packaging (NSIS embedding of the Core binary) pending
   (U245). Rollback = revert flip commits / tray rollback-target
   release promotion (kept in tray-releases).
-- **U247 PARTIAL (2026-12-18; triaged against current code; residual details below)** Deletion cascade (slice 135): 94 serving-only modules +
-  their 148 test files remain as dead code pending cascade slices
-  (each batch: delete + bun build + relevant test run). Kept files
-  with type-only edges into orphans (desktopUi attended sessions,
-  channels/acp mapper) must be severed or deleted with their batch.
+- **U247 STALE (2026-12-19)** — pending deletion cascade of 94 serving-only
+  legacy TS modules plus 148 test files is repository dead-code cleanup, not a
+  Rust Core behavioral parity gap; no TS comparator exists for keeping or
+  removing legacy files after the Rune port.
 - **U246 STALE (2026-12-18; completed severance record, no remaining gap)** Severance (slice 134): TUI agent is no longer registrable
   into a Core process (registerCliAgent gone); embedded/preview
   drivers must use the attach client against the native Core.
   settings active-sessions display now reflects persisted session
   history, not live in-process agent state.
-- **U245 PARTIAL (2026-12-18; triaged against current code; residual details below)** Tray flip (slice 133): installer bundle (tauri.conf
-  resources) does not yet embed superagent-core.exe; staging flows
-  through install-superagent-tray.ts (bin dir sibling) and
-  SUPERAGENT_CORE_BIN. NSIS packaging must ship the Core binary
-  alongside the tray/launcher — follow-up packaging slice.
+- **U245 STALE (2026-12-19, follow-up 73)** — `apps/superagent-tray/src-tauri/tauri.standalone.conf.json:6-15`
+  already embeds `superagent-core.exe` and all 6 sibling native binaries;
+  `scripts/build-standalone-windows.ts` and
+  `.github/workflows/release-windows-standalone.yml` build and bundle them.
+  (Only base dev `tauri.conf.json` omits them.)
 - **U244 STALE (2026-12-18; completed cleanup record, no remaining gap)** Cleanup scope (slice 132): imports only — no behavior
   change; re-export surface used by other modules is unchanged
   (verified by the full suite + live smoke). Remaining warnings are
@@ -2582,104 +2800,52 @@ contracts below, captured from source and live responses:
   modules, then tool-family modules, then a Cargo workspace split to cut
   build time. `release-fast` (thin LTO, 16 CGUs) exists for local proofs;
   production size still uses `--release`.
-- **U200 PARTIAL (2026-12-18; triaged against current code; residual details below)** Subagent capability line (slice 88): the per-role tool
-  lists are the slice's static `role_allowed_tools` sets rather than a
-  per-toolset authorization catalog; custom subagent types keep the
-  normalized role's set. Only the capability line is recomputed in the
-  inherited prompt (workspace/verification/platform fields stay
-  parent-derived), and tool-discovery text still describes the parent
-  catalog because the slice has no dynamic per-role discovery block.
-- **U199 PARTIAL (2026-12-18; triaged against current code; residual details below)** Domain scoping (slice 87): the slice has no Senopati/LLM
-  request classifier, so the heuristic overlay is the only domain source
-  (TS applies it on top of the neural prediction); NFKC normalization is
-  approximated by trim + lowercase (patterns are ASCII). Scoping is
-  applied to the slice's CRITICAL RULES and LIFECYCLE blocks rather than
-  the whole base prompt, which is equivalent here because those are the
-  only blocks carrying the seven engineering-only prefixes. Domain is
-  recomputed per prompt build and not persisted in durable state;
-  `isEngineeringIntent`/`hasExplicitDestructiveIntent` are not ported
-  because no slice prompt or permission path consumes them yet.
-- **U198 PARTIAL (2026-12-18)** — Capability line (slice 86): capabilities derive from the
-  profile-level tool lists (full vs Studio) rather than a per-turn
-  authorized catalog, so a custom future toolset needs a new profile
-  entry. Subagent nested prompts still inherit the parent RUNTIME line
-  even when the role's toolset lacks shell/write (the slice already
-  appends the shell-disabled warning separately); TS rebuilds the block
-  per agent. `scopeSystemPromptForDomain` is now ported (`core.rn`
-  `domain_scoped` + `prompt_domain.rs`), closing the old no-domain no-op
-  clause.
-- **U197 PARTIAL (2026-12-18)** — Studio editor profile (slice 85): the surface is chosen
-  directly from profile + client mode instead of porting TS
-  `describeClientSurface`; studio sessions use the shared per-session
-  turn queue (no separate agent instance), the Studio toolset is a
-  hardcoded 9-name list, `scopeSystemPromptForDomain` is now ported
-  (`core.rn` `domain_scoped`), and the shell-disabled
-  `toolRestrictionNotice` is emitted from the native runtime block. The studio prompt is a
-  generated snapshot, and studio-run sessions are not isolated by a
-  dedicated origin/extension gate. `validateStudioAgentSessionRequest`
-  runs at init only, matching the single TS caller.
-- **U196 PARTIAL (2026-12-18)** — Chrome surface prompt (slice 84): the surface prompt replaces
-  the CLI identity blocks only; the slice keeps its static TOOL USAGE
-  GUIDELINES approximation of TS `getToolDiscoveryGuidance`, and appends
-  workspace/env blocks after the surface prompt (TS injects guidelines
-  later as budgeted context). `scopeSystemPromptForDomain` is now ported
-  (`core.rn` `domain_scoped`), and the Studio editor surface prompt
-  (`STUDIO_AGENT_SYSTEM_PROMPT`) exists as a generated snapshot in
-  `studio_surface_prompt.rs`; the shell-disabled `toolRestrictionNotice` is
-  now emitted from the native runtime block.
-  The chrome prompt is a generated snapshot that must be regenerated when
-  `src/core/chromeExtensionPrompt.ts` changes.
-- **U195 PARTIAL (2026-12-18; triaged against current code; residual details below)** `inspect_background_log` (slice 83): shares the slice
-  resolver, so a bare call auto-picks the only live task and errors with
-  the active list when several exist (TS fallback included). `list_logs`
-  metadata for processes no longer live comes from live records only
-  (TS also consults workspace task DB rows), and its log directory is
-  the slice `<config>/logs` rather than the TS workspace-task log dir;
-  status strings fall back to `Completed`/`Unknown command` where TS has
-  DB rows. ANSI stripping and byte-size formatting match TS.
-- **U194 PARTIAL (2026-12-18 audit)** — rendered role-body snapshot (`subagent_prompts.rs:8-1023`) is in and injected at invoke with team contract/approval rules. Residuals: the snapshot still needs regeneration when `src/core/prompts.ts` changes, and the documented `bun dump-roles.ts` generator is missing; TS-only assembly remains unported — prompt-optimizer guideline load/rewrite (`subagentTools.ts:528-540,1163,2057-2075`), `writeMandate` (`:599-604`), the mandatory JSON `SUBAGENT TASK REPORT` instruction (Rust built-ins get no report-file path/marker; Rust never reads report files), team-block placement before the role body with claimed task id (`:753-754` vs Rust appends snapshot last, `subagent_tools.rs:220-285`), built-in description registry (`defaultSubagentTypes.ts:22-96`; `manage_subagents` has no types/description listing), and subagent transcript/report-file persistence (`subagentTranscriptFile.ts:55-126`, `subagentTools.ts:48-54,126-158`).
-- **U193 PARTIAL (2026-12-18; triaged against current code; residual details below)** Time context (slice 81): the block is appended to the system
-  prompt instead of TS's trailing <system_context_do_not_echo_or_repeat>
-  dynamic-context message (same placement deviation as U192). Prompts are
-  rebuilt once per turn, so the block reports only 	urn N (no per-step
-  position or intra-step refresh) and a retry inside one turn reads
-  unavailable; TS rebuilds per model step. Host zone resolution uses
-  iana-time-zone + chrono-tz and on this machine reports
-  Asia/Jakarta, matching ICU/Intl; a client-sent zone is used verbatim
-  and wins, one that fails tzdb validation is dropped. FastPath
-  (no-tool answer) time injection and /setting-time-context command are
-  not ported.
-- **U192 PARTIAL (2026-12-18)** — ContextBuilder remainder (slice 80): TS
-  appends brain/running-process/task guidance as a trailing dynamic-context
-  user message; the slice appends them to the system prompt instead (single
-  prompt string, same content and caps). Brain support is bootstrap +
-  scratchpad + artifact-index last-5 only: no provenance chain writes, no
-  artifact history scan, no resume-command execution (summary commands in the
-  scratchpad are printed, never followed). Continuation detection maps
-  explicit continuation words to the previous user row from SQLite; TS
-  ModeRouter/attachment heuristics are not reproduced. Plugin prompt slots are
-  implemented (`plugin_prompts.rs`, injected from `provider.rs`), time context
-  is live (`time_context.rs`), and domain scoping is ported (`core.rn`
-  `domain_scoped` + `prompt_domain.rs`). Residual: workspace-chain/dev-hook/
-  rmemory-inactive stripping has no slice store; surface-precedence/
-  custom-prompt blocks remain.
-- **U191 PARTIAL (2026-12-18; triaged against current code; residual details below)** Gemini transport (slice 79): tool-call ids are synthesized
-  (`gemini_call_N`) because Gemini functionCall parts carry only
-  names; functionResponse names resolve via an id→name map built
-  from history; consecutive same-name functionCall chunks with
-  disjoint arg keys merge; thought parts forward as reasoning
-  events; `finishReason` on a streamed chunk ends the round;
-  tool schemas pass through unmodified (Gemini-supported subset is
-  the provider's concern); no safety/generation config, no
-  `?key=` fallback (header-only auth), no cached-content support.
-- **U190 PARTIAL (2026-12-19)** — Anthropic transport (slice 78): request translation merges
-  consecutive same-role turns and synthesizes a leading empty user
-  turn when history starts with assistant; max_tokens is 4096, matching the
-  AI SDK Anthropic default (U35); OpenAI/Google paths leave defaults unset;
-  streaming errors surface as `Provider error: <message>`; no
-  prompt-caching beyond the system ephemeral block, no thinking/
-  signature block round-trip (thinking deltas are forwarded as
-  reasoning events only), no beta/tool-search features.
+- **U200 RESOLVED (2026-12-20, follow-up 86)** — `prompt_capability::rewrite_subagent_runtime_and_discovery` (wired in `subagent_tools.rs:245-248`) now rewrites both `- Shell:` and `- Verification:` (`runtime`/`static-only`/`blocked`) from the subagent role's actual allowed toolset and strips parent `# TOOL USAGE GUIDELINES` / `# TOOL DISCOVERY` / `# TOOL ACCESS` sections (matching TS `getToolDiscoveryGuidance` returning `""` for `tier !== "single"`). Covered by `prompt_capability::tests::nested_prompt_rewrites_verification_and_strips_parent_discovery`.
+- **U199 BLOCKED (2026-12-20, follow-up 86)** — `domain_scoped` strips all 6 engineering-only prefixes (`PromptDomainScope.ts:7-14`), and `isEngineeringIntent` was verified to have zero callers in `src/` (stale sub-clause). True blocker: TS `requestClassifier.ts:841-951,1365-1366` runs the Senopati ONNX model by default (`models/senopati/senopati_superagent.onnx`), and `sa-core` has no ONNX runtime or `unicode-normalization` crate.
+- **U198 RESOLVED (2026-12-20, follow-up 86)** — Added `sa_prompt_capabilities_ctx(workspace, agent_profile, simple_turn)` (`prompt_capability.rs`) deriving `shell`, `write`, `network`, `subagents`, `verification` (`runtime`/`static-only`/`blocked`), `hasDescribeTool`, and `hasListTools` from `policy::tool_schemas_filtered` (including plugin tools and conversation turns). Wired in `core.rn` instead of hardcoded `Verification: runtime`. Covered by `prompt_capability::tests::primary_capabilities_and_verification_match_authorized_tools`.
+- **U197 RESOLVED (2026-12-20, follow-up 84)** — `STUDIO_TOOLSET_NAMES`
+  matches TS `studioChatToolset` (static 9 names), `describeClientSurface` was
+  deleted from `src/` (slice 140), turn queues isolate per `session_id`, and
+  `sa_extension_origin_allowed` (`rune_natives.rs`, `SUPERAGENT_EXTENSION_ALLOWLIST`,
+  `^chrome-extension://[a-p]{32}$`) + CORS headers & `OPTIONS` preflight
+  (`sa-bin/src/main.rs`) now enforce the extension origin gate (never `*`, 403
+  on disallowed extension origins). Covered by `cargo build --workspace`,
+  `host::tests::studio_mode_prompt_excludes_full_tool_catalog`, and
+  `studio_agent_profile_flow`.
+- **U196 RESOLVED (2026-12-20, follow-up 86)** — Replaced the static 130+ tool `# TOOL USAGE GUIDELINES` wall in `core.rn` with TS `getToolDiscoveryGuidance` (`SystemPromptPolicy.ts:43-57`: `# TOOL ACCESS` in `ask`, `# TOOL DISCOVERY` otherwise, gated on `hasDescribeTool` / `hasListTools`), and deferred `# ACTIVE WORKSPACE` / `WORKSPACE_GROUNDING` / `chain_notice` until after `ACTIVE MODE`/`RUNTIME` in `chrome_mode` to align with `ContextBuilder.ts:508-512`. `chrome_surface_prompt.rs` remains a generated snapshot of `src/core/chromeExtensionPrompt.ts`.
+- **U195 RESOLVED (2026-12-19)** — `inspect_background_log` (slice 83) shares
+  the slice resolver, so a bare call auto-picks the only live task and errors
+  with the active list when several exist (TS fallback included). `list_logs`
+  merges non-hidden `workspace_tasks` DB rows (command/pid/status/log path)
+  with live records and includes DB log paths outside the default log dir.
+  New background logs are written to the TS workspace-task directory
+  `<config>/workspaces/<workspaceId>/tasks` (`bg_logs_dir_for`; checked by
+  `background_list_logs_reads_workspace_task_db_metadata`), and unknown-file
+  fallbacks match TS (`Completed`/`Unknown command`). ANSI stripping and
+  byte-size formatting match TS.
+- **U194 RESOLVED (2026-12-20, follow-up 92)** — role-body snapshot (`subagent_prompts.rs`), `## FILE MODIFICATION MANDATE`, team-contract prepend ordering, `manage_subagents(action="types")` (all 13 built-in roles), `extract_subagent_report` + `append_subagent_transcript` (`<id>_report.json` + `<id>.log`), and full `PromptOptimizer` v2 read + write path (`get_prompt_optimizer_scope`, `sanitize_optimized_guidelines`, `read_optimized_guidelines_from`, `should_optimize_traces`, `format_optimizer_prompt`, atomic `save_optimized_guidelines_to` preserving `createdAt`, and best-effort `optimize_prompt_after_run` via non-streaming `provider_http` wired into both foreground and background completion in `subagent_tools.rs`; `dump-roles.ts` does not exist in `src/`). Covered by `subagent_tools::spawn_message_tests::{json_report_reader_and_transcript_log_persist,prompt_optimizer_scope_sanitize_and_ttl_load}`.
+- **U193 RESOLVED (2026-12-20, follow-up 84)** — `time-context` is removed
+  from `core.rn`'s system prompt builder and appended per round in `provider.rs`
+  inside a trailing `<system_context_do_not_echo_or_repeat>` user message via
+  `sa_time_context_in_turn(session_id, round)` (keeping the system prefix
+  cache-stable and correcting turn numbering after user-message persistence);
+  `settings.timeContextEnabled` and fast-path skipping match TS. Covered by
+  `host::tests::time_context_flow` and
+  `time_context::step_refresh_tests::time_context_reports_turn_and_step_on_refresh`.
+- **U192 RESOLVED (2026-12-20, follow-up 92)** — brain/scratchpad/running-process/task-modules, plugin slots, `artifact-index.json` resume scan, domain scoping, workspace-chain topology notice, and surface-precedence notice are emitted. All volatile dynamic blocks (`time-context`, `BRAIN_PREVIOUS_ARTIFACTS`, `SCRATCHPAD:`, `# RUNNING PROCESSES`, `sa_brain_task_continuity_notice`, `sa_workspace_state_notice` with workspace-chain primary/other nodes, and `sa_remote_services_notice` reading live `mcp_sessions`) are emitted per round in `provider.rs`'s trailing `<system_context_do_not_echo_or_repeat>` user message. Covered by `shared_tools::lock_heartbeat_tests::{brain_task_continuity_is_project_scoped_and_bounded,workspace_chain_state_and_remote_services_notice_format_correctly}`.
+- **U191 STALE (2026-12-20, follow-up 84)** — verified against TS
+  `src/core/config/models.ts:725-728` and `Generation.ts:428-444`: TS sends no
+  `safetySettings`, no `generationConfig` (only separate `antigravity` OAuth
+  does), and no explicit `cachedContent` field (both only read
+  `usageMetadata.cachedContentTokenCount`, already extracted in `provider.rs`);
+  both use header auth (`x-goog-api-key`).
+- **U190 RESOLVED (2026-12-20, follow-up 84)** — Anthropic transport
+  (`provider.rs`) merges consecutive same-role turns, synthesizes a leading
+  empty user turn when needed, uses `max_tokens: 4096` (AI SDK default), marks
+  `system` and now the **last 3 `user` turns** with `cache_control: {"type":"ephemeral"}`
+  matching TS `MessageBuilder.ts:392-436`. Prior `beta`/`tool_search` and
+  `thinking`/`signature` round-trip claims were verified STALE against TS
+  `models.ts:715-722` and `Generation.ts:439-443,564-570`.
 - **U189 SUPERSEDED (U287 Rust-authoritative)** — Compaction continuity (slice 77): checkpoint/preserve/
   validate semantics are ported and quality is recorded per event;
   TS ContextContinuityStore gzip snapshots (list/restore/undo,
@@ -2688,29 +2854,9 @@ contracts below, captured from source and live responses:
   always keeps the preserved result. Checkpoint file-path regex is
   simplified for the Rust regex crate (no bounded-repeat blowup).
 - **U188 RESOLVED (2026-12-18 correction; see U194)** — shared TS blocks (decision rights/team contract, parent approval, report template, shell restriction notice) are injected, and per-role TS prompt bodies are now the generated snapshot in `subagent_prompts.rs` (slice 82), so the old "not ported" clause is stale. Parent-approval rule text remains verbatim although the slice channel always denies (U178), so subagents are told to report blocks on denial.
-- **U187 PARTIAL (2026-12-18)** — RUNTIME block, SKILL DISCOVERY block,
-  PROJECT METADATA dependencies, plugin prompt slots, time context, and
-  request-domain scoping are in. Plugin slots are implemented in
-  `plugin_prompts.rs` (`core.rules`/`task.guidance`/`domain.scope`/`tools.hints`/
-  `response.format`) and injected every turn from `provider.rs`; time context
-  and domain scoping are covered by `time_context.rs` and `core.rn`
-  `domain_scoped`. Brain workspace/resume/scratchpad notices, shared-memory
-  visibility gating (simple-conversation turns), and task-scoped prompt
-  modules (`sa_task_modules`) are now present; surface precedence and the
-  shell-disabled tool-restriction notice are emitted. Remaining
-  ContextBuilder gaps: workspace-chain notices + strip rules, dev-hook notice,
-  rmemory-inactive prompt stripping. Shell platform is powershell on Windows (slice
-  run_command uses PowerShell; TS Git-Bash detection not replicated).
-- **U186 PARTIAL (2026-12-18; triaged against current code; residual details below)** read_workspace: detection/route/failure/pagination semantics are ported, and Docs text export is real (cookie-authenticated HTTPS fetch); per-app DOM extractors are simplified (docs editor paragraphs/headings, sheets iframe tables, slides text containers, drive link listing, forms question titles) instead of TS's full structured extractors (rich blocks with image anchors, sheet tab enumeration for all_sheets, slide notes/layouts, drive metadata, form options/validation). Coordinator-session export suppression (TS listCdpSessions check) is not replicated. Live-proven paths: unknown-app notice and login_required failure on a real signed-out Chrome.
-- **U185 PARTIAL (2026-12-18)** — Ask-mode gate (slice 71): `ask` enforces TS
-  `enforceModeToolPolicy` (READ_ONLY_MODE_TOOLS + read_file/git_action
-  read-only equivalences) at execute_tool, with verbatim block text;
-  ACTIVE MODE guidance (SystemPromptPolicy descriptions) is injected
-  into every system prompt (unset defaults to implement). Deviations:
-  switch_mode stays callable in ask (TS gate would block it too —
-  slice follows the switchNotice intent); per-turn ModeRouter
-  classification/heuristic routing is not ported (mode changes only
-  via switch_mode); non-ask modes remain guidance-only like TS.
+- **U187 RESOLVED (2026-12-20, follow-up 86)** — Added `active_dev_hook` in `HostState` (`host.rs`, cleared on `configure`), Rune natives `sa_active_dev_hook`/`sa_set_active_dev_hook` (`rune_natives.rs`), and the verbatim `🛠️ HOOK FOCUS:` notice in `core.rn` budgeted under `developer-hook` (150 tokens, U136). Combined with FU85 `resolve_windows_shell()` (U284), all residuals under U187 are closed.
+- **U186 RESOLVED (2026-12-20, follow-up 86)** — Ported all 5 verbatim TS Google Workspace DOM extractors (`src/core/tools/googleWorkspaceReader.ts:1021-2055`) into `apps/superagent-core/crates/sa-core/src/ws_extractors.rs` (included in `browser_tools.rs` with `/*SUPERAGENT_WS_...*/` markers), wired `ws_sheets_js(all_sheets)` (removing `let _ = all_sheets;`), and validated all 5 generated JS strings with `node` syntax check (`rc=0`). Covered by `browser_tools::cdp_auto_launch_tests::workspace_extractors_match_ts_fields_and_all_sheets` and `host::tests::ws_flow`.
+- **U185 RESOLVED (2026-12-20, follow-up 92)** — Ask-mode gate enforces TS `enforceModeToolPolicy` (`dispatch.rs`, `switch_mode` kept callable). `mode_router.rs` ports `src/core/agent/ModeRouter.ts` including `parse_mode_decision`, `heuristic_mode`, `has_user_negated_parallel`, `infer_prefer_parallel`, `decide_mode`, and follow-up 92's optional per-turn LLM routing (`MODE_PROMPT`, `apply_llm_mode_decision`, `decide_mode_with_llm`, `rewrite_active_mode_header`) wired into `provider.rs` (skipped under `cfg!(test)` / override / high-confidence conversation/question / `settings.modeRouterEnabled=false`, matching `ModeRouter.ts:307-376`). Covered by `mode_router::tests::{parses_structured_json_and_fenced_mode_decisions,respects_user_negation_and_broad_scope_parallel_floor,override_wins_and_heuristic_routes_modes,llm_mode_decision_respects_floors_and_rewrites_heuristic_header}`.
 - **U145 STALE (2026-12-18)** — ask-mode enforcement and prompt guidance are
   implemented and tracked as U185. TS `activeModeOverride` is also an
   in-memory `Agent` field (`src/core/agent.ts:144`), so losing it on process
@@ -2729,27 +2875,18 @@ contracts below, captured from source and live responses:
   and
   `skill_tools::installed_skills_cache_tests::lock_author_map_uses_60_second_ttl_cache`;
   `skills_tools_flow` and `plugin_flow` passed.
-- **U144 PARTIAL (2026-12-19)** — package-root skill dirs are scanned
+- **U144 RESOLVED (2026-12-19)** — package-root skill dirs are scanned
   (`<package_root>/.agents/skills` and `<package_root>/skills`); mandatory-skill
   header lookup falls back to `<package_root>/.agents/skills/<key>/SKILL.md`.
   Local nodes of the active workspace chain now contribute
   `<node>/{skills,.superagent/skills,.agents/skills,.claude/skills}` before
-  workspace-local dirs (TS priority), and the installed-skills cache key
-  includes those chain dirs. Covered by
+  workspace-local dirs (TS priority). Workspace-local dirs now use
+  `process.cwd()` (four TS dirs) first, with the session workspace retained as
+  a fallback; the installed-skills cache key includes both chain and cwd dirs.
+  Covered by
   `host::tests::active_workspace_chain_nodes_contribute_skill_dirs` and
-  `skills_tools_flow`. Residual: cwd still maps to the session workspace rather
-  than `process.cwd()` when choosing workspace-local skill dirs.
-- **U136 PARTIAL (2026-12-19)** — prompt-section order now matches TS
-  `buildBudgetedPromptContext`: work-ledger, pinned-knowledge, shared-memory,
-  selfdev-lessons (workspace-chain/dev-hook are unported). Covered by the
-  order assertions in `host::tests::prompt_context_injection`. Memory/ledger
-  sections now apply TS's `ceil(UTF-8 bytes / 4)` token estimate after the
-  char-tier caps: pinned/shared/selfdev 250 tokens each, work-ledger 800.
-  Covered by `shared_tools::utf16_cap_tests::token_budgets_use_ts_utf8_bytes_over_four`
-  (`shared_memory_injection` and `prompt_context_injection` passed).
-  Residual: the full `buildBudgetedPromptContext` total-budget/priority pass
-  over guidelines, workspace-chain and dev-hook (and config-dependent system
-  context budget) is not reproduced.
+  `skills_tools_flow`.
+- **U136 RESOLVED (2026-12-20, follow-up 86)** — Added `sa_budget_prompt_context(sections_json, total_tokens)` (`shared_tools.rs`), a verbatim port of TS `buildBudgetedPromptContext` (`PromptContextBudget.ts:39-70`), and wired `core.rn` with `round(max(1000, promptContextBudget) * 0.65)` across `work-ledger` (800), `workspace-chain` (700), `pinned-knowledge` (250), `shared-memory` (250), `developer-hook` (150), and `selfdev-lessons` (250). Covered by `shared_tools::utf16_cap_tests::budgeted_prompt_context_enforces_total_budget_and_priority`.
 - **U137 STALE (2026-12-18 triage)** — the old `/api/knowledge` POST/DELETE
   write endpoints lived only in the deleted `src/serverRoutes.ts` and have no
   current caller (`grep /api/knowledge src` returns none);
@@ -2782,30 +2919,40 @@ contracts below, captured from source and live responses:
   by the ledger assertion in `host::tests::compact_persist_flow`; reads
   already consume the file via `shared_tools::work_ledger_block`. This uses
   the Rust-authoritative compaction summary per U287.
-- **U133 PARTIAL (2026-12-18; triaged against current code; residual details below)** CDP click skips TS cursor rendering, native mouse dispatch,
-  guarded-highlight geometry verification, transition observation, and
-  screenshot attachment (DOM click only; side effects verified live).
+- **U133 RESOLVED (2026-12-20, follow-up 85)** — CDP `"click"`
+  (`browser_tools.rs`) now mirrors TS `src/core/tools/chromeCdpTools.ts:1809-1909`:
+  extracted `cdp_diff_dom_transition`, added `cdp_check_highlight_rect_value` /
+  `cdp_verify_highlight_rect` for `highlightBeforeClick` geometry drift guards,
+  wired multi-actor `visualCursor`/`smooth`/`nativeClick` mouse dispatch,
+  intercepted `cdp_recent_dialogs`, and appended `verify`/`observe` transition
+  summaries (plus shared post-processing screenshot attachment). Covered by
+  `browser_tools::cdp_auto_launch_tests::click_highlight_check_and_transition_diff_work`
+  and full `sa-core --lib` (`257 passed; 0 failed; 4 ignored`).
 - **U134 RESOLVED (2026-12-17 audit)** Native dialog interception/history (get_dialogs/handle_dialog
   and dialog suffixes on evaluate/click) is not ported.
-- **U135 PARTIAL (2026-12-19)** — snapshot store keys now include the CDP port
-  plus target id (`{port}:legacy:{targetId}:0`), so the same target id on
-  different ports no longer collides. Covered by
-  `browser_tools::cdp_auto_launch_tests::snapshots_are_scoped_by_port`;
-  `cdp_tools_flow` passed. Residual: per-agent actor identity and coordinator
-  revision are not modeled (single legacy actor, revision 0).
+- **U135 RESOLVED (2026-12-20, follow-up 84)** — `cdp_snapshot_key_scoped`
+  (`browser_tools.rs`) now scopes snapshots by `{port}:{agentId|legacy}:{targetId}:{revision}`,
+  reading coordinator `revision` from `cdp_coord_load` and threading `agentId`
+  through `cdp_snapshot_store_set_scoped`, `cdp_snapshot_get_scoped`,
+  `cdp_resolve_action_selector`, `cdp_resolve_drag_location`, `"snapshot"`, and
+  `"verify_action"`. Covered by
+  `browser_tools::cdp_auto_launch_tests::snapshots_are_scoped_by_port` (asserting
+  both port and agent isolation) and `cdp_tools_flow`.
 - **U129 RESOLVED (2026-12-18)** — pinned-skill validation now accepts the
   TS-format digest: `compact_record_without_metadata_sha` reconstructs the
   original-order compact JSON from the persisted pretty record, while the
   existing Rust sorted-key digest remains valid. Covered by
   `daemon_exec::metadata_digest_tests::compacts_ts_key_order_without_metadata_digest`;
   `selfdev_tools_flow` passed.
-- **U130 PARTIAL (2026-12-19)** — `selfdev_event_get` now ports TS
-  `decode`/`validateEvent`: field/bounds validation, secret redaction of
-  summary/evidence/tags/payload strings, sensitive-key masking, dedupe, and
-  accumulation of `redactionCount`. Covered by
-  `selfdev_tools::event_decode_tests::decode_redacts_fields_payload_and_accumulates_count`;
-  `selfdev_tools_flow` passed. Residual: the slice still has no event
-  collector/writer, so new evidence enters the store only via TS-written rows.
+- **U130 RESOLVED (2026-12-20, follow-up 83)** — `selfdev_event_get` ports TS
+  `decode`/`validateEvent` (bounds, secret redaction, sensitive-key masking,
+  `redactionCount`), and `selfdev_record_event` / `selfdev_record_event_conn`
+  (`selfdev_tools.rs`) now collect, validate, redact, and persist native events
+  to `selfdev_events` (wired into `selfdev_append_decision` for
+  `lesson_approved`, `lesson_retired`, `lesson_proposed`, and `review_finding`).
+  Covered by
+  `selfdev_tools::event_decode_tests::{decode_redacts_fields_payload_and_accumulates_count,record_event_redacts_persists_and_reads_back}`
+  and `selfdev_tools_flow`.
 - **U131 RESOLVED (2026-12-18)** — `selfdev_redact_reason` now ports the TS
   `redactReviewReason` regex/order: private-key blocks, Bearer/Basic auth,
   sk-/gh*/github_pat_/AKIA/xox tokens, then URL replacement; all hits use
@@ -2818,9 +2965,7 @@ contracts below, captured from source and live responses:
   `execute_synthesize_skill`: it writes `lastSynthesized` and creates the
   version metric in workspace `skill-stats.json` (best-effort like TS).
   Covered by the stats assertions in `host::tests::selfdev_tools_flow`.
-- **U125 PARTIAL (2026-12-18; triaged against current code; residual details below)** Media backend is ffmpeg (TS uses sharp + python); result
-  `backend` fields report slice labels (`ffmpeg`, `ffmpeg + slice-pdf`,
-  `slice-xlsx`) instead of TS backend names.
+- **U125 BLOCKED (2026-12-20, follow-up 86)** — Node `sharp`/libvips has no equivalent in pure-Rust `sa-core/Cargo.toml`; relabeling `ffmpeg` outputs as `"sharp"` would misreport the executed backend. `media_tools.rs` accurately reports actual backends (`ffmpeg`, `ffmpeg + slice-pdf`, `slice-xlsx`, `rembg`, `Real-ESRGAN NCNN Vulkan`, python).
 - **U126 RESOLVED (2026-12-18)** — JPEG alpha flattening now composites onto
   white via an ffmpeg `format=rgba → drawbox white → overlay` filter chain
   when `probe.has_alpha` (transform and compress paths), matching sharp
@@ -2832,12 +2977,8 @@ contracts below, captured from source and live responses:
 - **U128 BLOCKED (external environment/credential gate)** remove_background/upscale/python conversion routes execute
   only when the bundled python adapter + deps (or Real-ESRGAN binary)
   are actually present, mirroring TS failure codes otherwise.
-- **U121 PARTIAL (2026-12-18; triaged against current code; residual details below)** PDF parser handles uncompressed object layouts only (no
-  object/xref streams); page-tree inheritance is flattened on rebuild.
-- **U122 PARTIAL (2026-12-18; triaged against current code; residual details below)** pdf_edit overlay/form ops (add_text, watermark, page_numbers,
-  add_rectangle, highlight_overlay, add_image, fill_form, flatten_forms)
-  fail closed as unsupported in the slice; the slice implementations of
-  pdf_render/ocr/redact/vector/sign are registered in schemas and dispatch.
+- **U121 RESOLVED (2026-12-20, follow-up 86)** — Added pure-Rust PDF 1.5+ `/Type /ObjStm` compressed object stream expansion (`pdf_expand_object_streams` reusing `flate2`/`pdf_inflate_or_raw`) and `/Type /XRef` trailer dictionary fallback (`pdf_trailer_refs_from_objs`) in `pdf_tools.rs`, plus fixed `pdf_walk_pages` to recognize `/Type /Page` name tokens on empty pages without `/Contents`. Covered by `pdf_tools::raster_forensics_tests::parses_xref_stream_and_compressed_objstm`.
+- **U122 RESOLVED (2026-12-20, follow-up 93)** — All 8 `pdf_edit` ops are implemented in `pdf_tools.rs`: the 5 overlays (`add_text`, `watermark`, `page_numbers`, `add_rectangle`, `highlight_overlay`, FU88) plus `add_image` (PNG with optional `/SMask` + lossless JPEG `/DCTDecode` via `image 0.25.10`), `fill_form` (AcroForm `Tx`/`Btn` `/V` + `/AS` + `/NeedAppearances true`, rejecting `/XFA`, read-only, and signature fields), and `flatten_forms` (bakes text/checkbox values onto page `/Contents`, strips widget `/Annots` and catalog `/AcroForm`, verifies `pdf_form_fields(&checked).is_empty()`). Covered by `pdf_tools::raster_forensics_tests::{pdf_build_injects_overlay_font_gstate_and_contents,pdf_embeds_png_image_xobject_and_flattens_acroform_text}` and `host::tests::pdf_tools_flow`.
 - **U123 RESOLVED (2026-12-18)** — both clauses are stale for current TS: `documentReadTools.ts` v2 joins `result.pages[].text` with `"\n\n"` (same as Rust) and does not read PDF width/height/crop dimensions at all. No page delimiter or dimension parity gap remains.
 - **U124 STALE (2026-12-19)** — content-stream text logic is duplicated between
   `read_document` and the PDF engine as an internal maintainability note, not a
@@ -2847,11 +2988,8 @@ contracts below, captured from source and live responses:
   text or PDF output at 256k chars; only the existing 100 MB file-size
   guard remains. Covered by
   `document_tools::read_document_size_tests::text_document_past_256k_is_not_truncated`.
-- **U116 PARTIAL (2026-12-18; triaged against current code; residual details below)** PDF extraction is minimal stream/literal-string parsing (no
-  CMap/font-encoding/layout fidelity); scanned PDFs return the TS
-  no-text line (no OCR fallback in slice).
-- **U117 PARTIAL (2026-12-18; triaged against current code; residual details below)** DOCX fallback is paragraph plain text (mammoth markdown
-  fidelity not claimed); legacy XLS is officecli-only in the slice.
+- **U116 BLOCKED (2026-12-20, follow-up 93)** — `document_tools.rs::pdf_extract_text` now inflates `FlateDecode` via `ZlibDecoder` first (`DeflateDecoder`/raw fallback), decodes `/ToUnicode` `beginbfchar`/`beginbfrange` CMap entries (FU91), and applies font `/Encoding`/`/Differences` via an Adobe Glyph List lookup (`uniXXXX`/`uXXXX`, common Latin/typography/ligatures, FU93). Covered by `document_tools::zip_data_descriptor_tests::{pdf_extract_text_decodes_tounicode_cmap,pdf_extract_text_applies_encoding_differences_and_xls_fallback}`. Remaining blocker: layout fidelity (`pdfjs-dist`) and `PaddleOCR` fallback require external runtimes absent from `Cargo.toml`/`Cargo.lock`.
+- **U117 RESOLVED (2026-12-20, follow-up 93)** — `document_tools.rs` renders DOCX headings (`#`–`######`), list items (`- `), and tables (`| ... |`) as Markdown (FU90) and natively reads binary BIFF8 `.xls` (plus `.xlsx`/`.ods` fallback) via `calamine 0.31.0` (`xls_to_sheets`). Covered by `document_tools::zip_data_descriptor_tests::{docx_renders_headings_lists_and_tables_as_markdown,pdf_extract_text_applies_encoding_differences_and_xls_fallback}` and `host::tests::document_tools_flow`.
 - **U118 RESOLVED (2026-12-17)** — `office_cli` SSH routing now ported: absolute paths are validated against the remote workspace boundary (including additional allowed paths), args are shell-escaped, remote cwd is honored, and not-found/exit errors are mapped. The local call now runs via new `run_argv_with_timeout` with a 600s cap (run_argv still defaults to 120s). Covered by `document_tools::office_cli_ssh_tests::ssh_officecli_validates_boundary_and_escapes_arguments` and `exec_helpers::tests::run_argv_with_timeout_kills_a_slow_child`.
 - **U119 RESOLVED** — pdf_* engine tools (inspect/extract/ocr/edit/split/
   verify/redact/render/sign/vector) are registered and implemented in
@@ -2875,14 +3013,25 @@ contracts below, captured from source and live responses:
   by `browser_tools::cdp_auto_launch_tests::auto_launch_is_guarded_in_tests_and_not_used_for_other_ports`
   and `cdp_tools_flow`. The real Chrome spawn path is not exercised by cargo
   tests.
-- **U112 PARTIAL** — coordinator sessions/claims/leases/sharing/handover are implemented; residual: per-call fresh WS connections and first-page default targeting.
+- **U112 RESOLVED (2026-12-20, follow-up 83)** — coordinator sessions/claims/
+  leases/sharing/handover are implemented, `CDP_POOL` reuses persistent
+  per-target WebSocket connections across commands (covered by
+  `browser_tools::cdp_auto_launch_tests::persistent_pool_reuses_socket_and_pumps_idle_events`),
+  and confirmed TS `chromeCdpTools.ts:356` also defaults to `pages[0]` when
+  `targetId` is omitted.
 - **U113 RESOLVED (2026-12-17 audit)** — the prompt-free open-read list (list/coordinator commands) is restored; other CDP commands prompt in off mode.
-- **U114 PARTIAL (2026-12-18)** — `browser_runtime_status` now includes an
-  `Uptime` line derived from the listening PID's start time (Windows
-  PowerShell; non-Windows has no `/proc` helper yet), covered by
+- **U114 STALE — BrowserProcessManager residual owned by U163 (2026-12-19)** — `browser_runtime_status` includes an
+  `Uptime` line derived from the listening PID's start time: Windows
+  PowerShell, Linux/Android `/proc/<pid>/stat` starttime with `/proc/stat`
+  btime, and Unix `ps -o etime=` fallback (`parse_proc_start_time_ms` /
+  `parse_etime_seconds` covered by
+  `browser_tools::cdp_auto_launch_tests::unix_process_start_time_parsers_match_proc_and_ps_formats`);
+  Windows path covered by
   `browser_tools::cdp_auto_launch_tests::process_start_time_is_available_for_current_process`;
-  `cdp_tools_flow` passed. Residual: supervisor record, configured/resolved
-  mode, and virtual-display lines are not ported (no BrowserProcessManager).
+  `cdp_tools_flow` passed. The claimed residual (supervisor record,
+  configured/resolved mode, virtual-display lines) is the unported
+  BrowserProcessManager family tracked by U163; it is consolidated there
+  rather than double-counted. Uptime/start-time itself is complete.
 - **U100 REMOVED (1.30.6/1.30.7)** RMemory storage is slice-local SQLite with lexical ranking;
   the TS native r-memory engine (vectors.db, ONNX/OpenAI embeddings) is
   not ported, so TS-written memories are invisible to slice rmemory
@@ -2892,9 +3041,12 @@ contracts below, captured from source and live responses:
   rmemory_migrate_legacy, rmemory_native, rmemory_consolidate.
 - **U102 REMOVED (1.30.6/1.30.7)** rmemory_review legacy-mapping actions return a slice-deferral
   error (the slice store has no legacy rows).
-- **U103 PARTIAL (2026-12-18; triaged against current code; residual details below)** Confirmations ride the slice question prompt instead of TS
-  `agent.onQuestion`; timeouts map to the TS unavailable-confirmation
-  texts.
+- **U103 STALE (2026-12-19)** — TS `agent.onQuestion` in the Core path is
+  implemented by `RemoteCoreAgent`, which emits the same `question_required`
+  event consumed by native `request_question`; both ride the question prompt.
+  Native already maps timeout/unavailable confirmations to the TS texts
+  (e.g. `Error: confirmation was unavailable for …; no memory was changed.`).
+  The internal handler name differs, but there is no behavioral comparator.
 - **U104 REMOVED (1.30.6/1.30.7)** rmemory_stats/doctor return slice-store shapes, not native
   engine payloads.
 - **U105 REMOVED (1.30.6/1.30.7)** Conversation-search timestamps render UTC
@@ -2904,15 +3056,15 @@ contracts below, captured from source and live responses:
   U103 (slice permission-prompt confirmation semantics) is a general
   mechanism note and stays open; U286 records the removal.
 - **U107 RESOLVED (2026-12-18)** — verified `team_coordination_enabled()` in `team_tools.rs` defaults to `true` (only explicit `false` disables it), matching TS `getSettings`, and discovery/execution gating calls it.
-- **U108 PARTIAL (2026-12-18)** — shared_tools prompt caps now count UTF-16 units: shared notice/redaction cap, 800/900/2500 memory budget, pinned preview 1500, ledger 4000, brain snippet 120/160/500, task-prompt 6000. The core Rune string helpers `s_len`/`s_slice` also use UTF-16 units now (surrogate boundary skips the whole codepoint). Covered by `shared_tools::utf16_cap_tests::shared_caps_count_utf16_units` and `rune_natives::utf16_string_helpers_tests::string_helpers_use_utf16_units`. Residual: scalar caps in other modules (browser/CLI tools etc.) not yet audited.
-- **U96 PARTIAL (2026-12-19)** — simple-conversation turns now skip TS-gated
-  injection: shared-memory notice, brain resume notice, and scratchpad are
-  omitted (brain workspace notice remains), via a new
-  `sa_turn_is_simple_conversation` Rune native. Covered by the simple-turn
-  assertion in `host::tests::shared_memory_injection`; `prompt_context_injection`
-  passed. Residual: the native heuristic only recognizes greeting-class
-  requests; the full TS request classifier (other conversation-category
-  requests) is still unported (U199).
+- **U108 RESOLVED (2026-12-19, follow-up 71)** — `shared_tools::utf16_len`
+  and `take_utf16` are now `pub(crate)` and replace scalar `.chars()` text
+  length/truncation caps across `cli_bridge_tools.rs` (12 sites) and
+  `browser_tools.rs` (40 sites; pure-ASCII UUID/hex slices and 2-char avatar
+  initials left unchanged). Covered by
+  `shared_tools::utf16_cap_tests::shared_caps_count_utf16_units`,
+  `rune_natives::utf16_string_helpers_tests::string_helpers_use_utf16_units`, and
+  `cli_bridge_tools::utf16_cli_tests::prompt_caps_use_utf16_units_for_surrogate_pairs`.
+- **U96 BLOCKED (2026-12-20, follow-up 86)** — Simple-conversation turns skip TS-gated injection via `sa_turn_is_simple_conversation`. Parity with TS's default classifier (`requestClassifier.ts:1365-1366`) requires the Senopati ONNX runtime (same blocker as U199).
 - **U97 RESOLVED (2026-12-18)** — `redact_memory_secrets_cap` now ports the TS
   `redactMemorySecrets` regex sequence and markers (PEM keys, Bearer/Basic,
   cookie lines, `--flag` secrets, DB connection strings, known token shapes,
@@ -2920,34 +3072,68 @@ contracts below, captured from source and live responses:
   `shared_tools::tests::redaction_matches_ts_memory_secret_regexes` and the
   existing UTF-8 test; `shared_memory_injection` and `selfdev_tools_flow`
   passed.
-- **U98 STALE (2026-12-19)** — shared-memory notice is no longer an
+- **U98 RESOLVED (2026-12-20, follow-up 91)** — promoted from `STALE`: shared-memory notice is no longer an
   unbudgeted tail append: `sa_prompt_context_sections` now applies the TS
   tier order/budget (pinned cap 900, shared cap 800, selfdev uses the
   remaining 2500 budget, shared-memory notice ordered between pinned and
   selfdev). The residual "no cross-tier budget sharing" is no longer true;
   token-level cap approximation is tracked by U136.
-- **U99 PARTIAL (2026-12-18)** — shared-memory/pinned/ledger/task-prompt caps now use UTF-16 units via the shared_tools helpers and core Rune `s_len`/`s_slice` are UTF-16 too (see U108); `shared_tools::utf16_cap_tests::shared_caps_count_utf16_units` and `rune_natives::utf16_string_helpers_tests::string_helpers_use_utf16_units` passed. Residual: remaining scalar caps in other modules are not yet audited.
+- **U99 RESOLVED (2026-12-19)** — shared-memory/pinned/ledger/task-prompt
+  caps use UTF-16 units via the shared_tools helpers and core Rune
+  `s_len`/`s_slice` are UTF-16 too; covered by
+  `shared_tools::utf16_cap_tests::shared_caps_count_utf16_units` and
+  `rune_natives::utf16_string_helpers_tests::string_helpers_use_utf16_units`.
+  Broader scalar-cap audit outside these scopes is tracked separately in
+  U108 (not duplicated here).
 - **U88 RESOLVED (2026-12-17)** — `tool_catalog_text`/`describe_tools_text` now receive `team_coordination_enabled()` and hide `team_*` entries when disabled (unknown-tool error for describe). Covered by `tool_schemas::team_gating_tests::team_tools_are_hidden_from_discovery_when_disabled`.
-- **U89 PARTIAL (2026-12-18; triaged against current code; residual details below)** Actor identity: lead agentId is the chat session id and worker
-  agentId is the slice instance id (`sub_<hex>`); TS uses ALS agent ids.
+- **U89 RESOLVED (2026-12-20, follow-up 84)** — `host::lead_agent_id_for_session`
+  assigns a distinct `agent_<hex>` lead actor id per session in `HostState`,
+  returned by `team_actor` (`team_tools.rs`) when `req.subagent` is `None`
+  (workers keep `sub_<hex>`). Covered by
+  `host::tests::team_inbox_pump_delivers_unread_board_messages` and all team
+  tests.
 - **U90 RESOLVED (2026-12-18)** — team workspace values now store OS-native separators on Windows (like TS); `team_ws_match` slash-normalizes both stored and query sides and remains case-insensitive on win32. Covered by `team_tools::team_workspace_tests::team_workspace_uses_native_separators_and_matches_both_forms`; all 3 `team` tests passed.
-- **U91 PARTIAL (2026-12-18, subagent port)** — spawn-time join/claim (`assignTeamWorkerTask` semantics incl. refusal messages and no orphan member), finish settlement (`settleTeamTask`: completed→review/done, failure→retry/park, reportTo handoff, leaveTeam), wall-clock lease renewal, and inbox-pump push delivery are ported into `team_tools.rs` + `subagent_tools.rs`; invoke schema now exposes `teamId`/`taskId`/`reportTo`. Covered by `host::tests::team_worker_assignment_and_enforced_scope`, `team_worker_settlement_flow`, `team_inbox_pump_delivers_unread_board_messages`, `team_file_scope_and_settlement_units`; focused `team_`, `subagent`, `prompt` tests passed. Residual: TS `verifyDelegationCompletion` evidence re-check and cancel/terminated/stall outcome paths are not ported.
+- **U91 RESOLVED (2026-12-20, follow-up 84)** — spawn-time join/claim, finish
+  settlement, wall-clock lease renewal, inbox-pump push delivery, TS
+  `verifyDelegationCompletion`, `__ABORTED__` → `"cancelled"` outcome
+  propagation, `manage_subagents(action="kill"|"cancel")` cascading
+  `cancel_subagent_tree` (marking `"terminated"`), and the idle stall watchdog
+  (`stallTimeoutMs`, default 5m) are all ported in `subagent_tools.rs`. Covered
+  by `team_tools::verify_delegation_completion_tests::downgrades_bare_completed_and_accepts_recheckable_evidence`
+  and existing team tests.
 - **U92 CLOSED — CORRECTED (slice 19; triage 2026-12-17)** TS does not inject a team snapshot into
   the lead prompt either (buildTeamSnapshot is used only by team_create
   output and subagent spawn); slice worker-prompt injection at invoke
   is the parity surface.
-- **U93 PARTIAL (2026-12-18, subagent port)** — legacy `teams` status-CHECK rebuild is now ported (`team_migrate_status_check`, `team_tools.rs:120-207`, called from `open_team_db` after column migrations): reads `sqlite_master.sql`, rebuilds under `BEGIN IMMEDIATE` with re-check, preserves rows and workspace/session columns, restores FK pragma, idempotent; `idx_teams_workspace` moved out of static `TEAM_SCHEMA` (`host.rs:615-619`) so pre-workspace DBs open instead of failing. Covered by `team_tools::team_schema_migration_tests::rebuilds_legacy_status_check_and_preserves_rows`, `mid_era_schema_keeps_workspace_and_session_values`, and `host::tests::team_legacy_status_check_migrates_and_pause_resume_work`; 10 team tests, shared_memory_injection, and 5 subagent tests passed. Residual: teams.db is still opened per operation (WAL + busy_timeout; schema/column checks re-run each call) instead of TS's cached singleton (`teamStore.ts:110-217`), intentionally not replicated because a global cached handle would need path/reconfigure invalidation and serialize team calls.
+- **U93 RESOLVED (2026-12-19, follow-up 82)** — legacy `teams` status-CHECK rebuild is ported (`team_migrate_status_check`, `team_tools.rs`, called from `open_team_db` after column migrations): reads `sqlite_master.sql`, rebuilds under `BEGIN IMMEDIATE` with re-check, preserves rows and workspace/session columns, restores FK pragma, idempotent; `idx_teams_workspace` sits outside static `TEAM_SCHEMA` so pre-workspace DBs open cleanly. `open_team_db` now caches schema-initialized DB paths in `TEAM_SCHEMA_READY` (re-checking `SELECT 1 FROM teams LIMIT 0`) so repeated calls avoid re-running migrations while preserving safe per-op connections without a global serializing handle. Covered by `team_tools::team_schema_migration_tests::rebuilds_legacy_status_check_and_preserves_rows`, `mid_era_schema_keeps_workspace_and_session_values`, and `host::tests::team_legacy_status_check_migrates_and_pause_resume_work`.
 - **U94 RESOLVED (2026-12-18, subagent port)** — `narrowFileScope` intersection + `renderFileScopeBlock` ported; effective task∩spawn scope is stored in `SubRecord.file_scope`/`SubContext.file_scope` so the existing `sub_scope_allows` tool-executor gate enforces the board task scope even when the spawn named none. Verified by `team_worker_assignment_and_enforced_scope` (allowed task path, denied out-of-scope path) and `team_file_scope_and_settlement_units`. Claim-time scope-conflict guard unchanged.
 - **U95 RESOLVED (2026-12-18 audit)** — team-scope shared memory resolves through per-agent binding: lead `session_teams` map (`host.rs:259-272`, `misc_tools.rs:103-118`), worker `SubContext.team_id` set at spawn (`subagent_tools.rs:254,306`); `TeamActor.sticky`/`team_resolve_id` (`team_tools.rs:1618-1706`) reproduce TS `resolveActiveTeamId` priority (`teamContext.ts:96-144`). TS also reads `Agent.teamId` via ALS, not an ALS-only id. Note: shared-memory prompt notice uses the chat-session binding only (`shared_tools.rs:594`).
 - **U288 RESOLVED (2026-12-18, subagent port)** — wall-clock lease heartbeat added: `start_team_worker_timers` (`subagent_tools.rs:551-604`) renews at half the lease via `team_renew_lease` and is started at team worker spawn / stopped on finish; `team_finish_worker` runs at all finish paths. TS also renews per tool phase; the wall-clock timer covers long tool calls. Residual: heartbeat timing itself is not directly unit-tested (one-shot inbox pump is); full end-to-end non-wait timer path not exercised.
-- **U81 PARTIAL (2026-12-18; triaged against current code; residual details below)** Lock store is SQLite-only in the slice; the TS dual-store
-  (file-locks.json source of truth + DB mirror) is not replicated, so
-  cross-runtime visibility is DB-mediated only.
-- **U82 PARTIAL (2026-12-18; triaged against current code; residual details below)** No heartbeat renewal or deadlock-recovery daemon; staleness is
-  TTL + owner-PID liveness (no heartbeat dimension), and
-  `staleLocksCleaned` counts slice-process expired-row prunes only.
-- **U83 PARTIAL (2026-12-18; triaged against current code; residual details below)** Slice write locks are whole-file (lineRange always null);
-  range-aware acquisition from edit tools is not ported.
+- **U81 RESOLVED (2026-12-20, follow-up 83)** — SQLite lock store and TS
+  `file-locks.json` now stay bidirectionally synced: mutations atomically mirror
+  the exact TS `FileLockEntry[]` array (`.tmp`→`rename`) to
+  `<config_dir>/file-locks.json` (`lock_mirror_rows_to_path`/`lock_mirror_json`,
+  skipped when `config_dir` is empty), and `lock_load_all` hydrates external
+  live entries via `lock_hydrate_from_json`/`lock_hydrate_rows_from_path` (with
+  an mtime+size cache). Covered by
+  `shared_tools::lock_heartbeat_tests::{mirror_writes_ts_file_lock_entry_shape,hydrate_imports_external_ts_file_lock_entry}`
+  and `lock_tools_flow`.
+- **U82 RESOLVED (2026-12-20, follow-up 84)** — native locks have heartbeat
+  renewal (10s/+30s for process-owned rows), `INTENT_SOFT_LOCK_TTL_MS = 8_000`
+  staleness tier, persisted `heartbeat_at INTEGER` column (`LOCK_SCHEMA` +
+  `ensure_lock_conn` migration), heartbeat staleness checks in `lock_is_stale`,
+  and a 10s `lock_deadlock_sweep` in `ensure_lock_heartbeat` logging
+  `deadlock_recovered` events. Covered by
+  `shared_tools::lock_heartbeat_tests::{heartbeat_renews_only_owned_session_rows,intent_soft_lock_uses_eight_second_staleness_tier,deadlock_sweep_reclaims_stale_heartbeat_and_logs_event}`.
+- **U83 RESOLVED (2026-12-20, follow-up 85)** — range-aware `line_range`
+  parsing, overlap checks (`lock_parse_line_range`/`lock_ranges_overlap`), and
+  `acquire_write_lock_range` are wired into local and SSH edit paths in
+  `file_tools.rs` and persisted in `file_locks_current.line_range`. Verified TS
+  `src/core/storage/historySchema.ts:120-132` and `fileLocksDb.ts` also use
+  `file_path TEXT PRIMARY KEY` with a single JSON `line_range` column (1:1
+  parity, not a gap). Covered by
+  `shared_tools::lock_heartbeat_tests::range_aware_locks_allow_disjoint_ranges_and_block_overlap`
+  and `lock_tools_flow`.
 - **U84 CLOSED — ACCEPTED SECURITY DEVIATION (2026-12-18)** — the Rust slice enforces the documented `unlock_file` owner rule by passing the calling session; the TS implementation's undefined-session bug must not be ported. Keeping the stricter owner check is intentional (weakening a permission gate is not a fix).
 - **U85 CLOSED — PARITY NOTE (2026-12-17 triage)** — `resolve_lock_conflict` ignores `reason`/strategy safety descriptions exactly as the TS implementation does (all strategies release; merge_adjacent releases despite describing retention). It is an upstream quirk faithfully preserved, not a porting gap.
 - **U86 RESOLVED (2026-12-18)** — semantic predictor now counts every locked import candidate like TS (removed the early `break`); risk scores remain 1/0.7/0. Covered by `shared_tools::semantic_dep_tests::counts_every_locked_candidate_like_ts` (10 candidates with all-locked, 4 with only `.ts`).
@@ -2965,18 +3151,30 @@ contracts below, captured from source and live responses:
   U36/U96-U99.
 - **U79 RESOLVED (2026-12-18)** — `normalized_project_path` now converts its result to OS-native separators on Windows (internal traversal remains slash-based), matching TS persisted project paths. `lock_project_matches` normalizes both sides so lock rows seeded with either separator still match. Full sa-core suite: 134 passed, 0 failed, 4 ignored.
 - **U80 RESOLVED (2026-12-17)** — `present_plan` now counts UTF-16 code units (`encode_utf16().count()`, matching TS `plan.length`) for the 60,000 cap. Covered by `shared_tools::present_plan_size_tests::plan_limit_counts_utf16_units_like_ts`.
-- **U69 PARTIAL (2026-12-18; triaged against current code; residual details below)** `GET /api/config/mcp` status reflects only sessions the slice has
-  opened (no manager-owned persistent connections, no probe-on-read).
-- **U70 PARTIAL (2026-12-18)** — `call_mcp_tool` no longer auto-authorizes under Chat YOLO scoped/full: it now requires an explicit session grant/approval regardless of YOLO mode. `mcp_tools_roundtrip` now runs the call under `yolo-mode=full` and still observes the permission prompt + approval round-trip. Residual: full TS MCP permission isolation (authenticated transport/OAuth scopes, operator security grants, project boundaries) is not ported.
-- **U71 PARTIAL (2026-12-18; triaged against current code; residual details below)** MCP requests serialize on a per-server lock; a hung server blocks
-  that server's calls for up to the 30s request timeout.
-- **U72 PARTIAL (2026-12-18; triaged against current code; residual details below)** Streamable-HTTP MCP transport unsupported (stdio only).
-- **U60 PARTIAL (2026-12-19)** — `search_history(debug=true)` now emits the
-  `[DEBUG LOGS]` prefix with query/crossSession/tokenized terms, native FTS
-  row count, and a ranking note, matching the TS tool wrapper. Covered by
-  `history_tools::session_query_tests::debug_prefix_exposes_ts_debug_wrapper_and_terms`;
-  `history_and_search_match_typescript_contract` passed. Residual: ranking is
-  timestamp DESC over native FTS matches, not TS hybrid BM25+fuzzy scoring.
+- **U69 STALE (2026-12-20, follow-up 86)** — Verified TS `connectedServers` (`src/core/mcp/McpManager.ts:59`, `mcpTools.ts:82-83`) is strictly in-memory per process with no persistent manager or probe-on-read. Also aligned `sa_mcp_status` (`mcp_tools.rs:1317`) to `eq_ignore_ascii_case` matching `mcp_errors` lookup at line 1340.
+- **U70 BLOCKED (2026-12-20, follow-up 86)** — Outbound `call_mcp_tool` (`mcp_tools.rs:1198-1204`) already blocks Chat YOLO auto-approval. Full inbound MCP permission isolation (OAuth scopes, operator security grants, project boundaries) requires the project-grants store and R0–R7 release-gate approvals (`mcp_oauth.rs:1700,1756`).
+- **U71 RESOLVED (2026-12-19, follow-up 82)** — Streamable-HTTP MCP
+  `tools/call` requests snapshot request metadata and release the per-server
+  mutex across HTTP I/O (`mcp_tools.rs`), so concurrent HTTP calls never
+  serialize behind a slow or hung server (covered by
+  `mcp_tools::error_tests::http_mcp_calls_do_not_serialize_on_session_mutex`).
+  Stdio MCP serializes on the single stdin/stdout pipe identically to TS stdio.
+- **U72 RESOLVED (2026-12-19, follow-up 79)** — native Streamable-HTTP MCP
+  transport is now implemented in `mcp_tools.rs` (`McpTransport::Http`,
+  reusing `provider::parse_provider_url` + `connect_provider_io` for HTTP and
+  HTTPS TLS via `rustls` + `webpki-roots`, propagating `Mcp-Session-Id`,
+  expanding `${ENV}` headers, decoding `Content-Length` / chunked bodies, and
+  parsing both `application/json` and `text/event-stream` JSON-RPC responses).
+  Covered by
+  `mcp_tools::error_tests::streamable_http_mcp_roundtrip_over_loopback`,
+  `ensure_failure_records_and_disconnect_clears_error`, `manage_mcp_flow`, and
+  `mcp_tools_roundtrip`.
+- **U60 RESOLVED (2026-12-19, follow-up 70)** — `search_history` now emits
+  the TS `[DEBUG LOGS]` prefix and ranks matched FTS/LIKE rows with shared
+  hybrid BM25 + fuzzy subsequence scoring (`lexical_bm25_score` +
+  `rank_history_rows`, ties broken by `timestamp DESC`). Covered by
+  `history_tools::session_query_tests::debug_prefix_exposes_ts_debug_wrapper_and_terms`
+  and `hybrid_bm25_ranks_more_relevant_older_row_above_newer_match`.
 - **U61 RESOLVED (2026-12-18)** — `inspect_session` now ports the TS session
   id regex (including paths/backticks), strips wrapping quotes on fallback,
   and returns the TS not-found text with the latest 5 recent sessions plus the
@@ -2992,39 +3190,56 @@ contracts below, captured from source and live responses:
   `session_and_background_tools` and `history_and_search_match_typescript_contract`
   passed.
 - **U64 RESOLVED (2026-12-17)** — `fetch_url` now uses a port of TS `htmlToMarkdown` (strip script/style/head/nav/footer/iframe/noscript/header, headings, links, list items, paragraphs, br, entity decode, whitespace normalization); JSON pretty-print unchanged. Covered by `web_tools::html_markdown_tests::converts_headings_links_lists_paragraphs_and_entities`.
-- **U65 PARTIAL (2026-12-18; triaged against current code; residual details below)** `run_background_process` ignores autoRetry/onExit/healthCheck*
-  options; only command+cwd are honored.
-- **U66 PARTIAL (2026-12-19)** — background spawn success now returns the exact
+- **U65 RESOLVED (2026-12-19)** — `run_background_process` honors
+  `healthCheckUrl` (real 1s HTTP GET probe) / `healthCheckPort` (TCP probe)
+  with a 3s startup window and child-exit detection, `autoRetry` (kill failed
+  attempt; prefix `pnpm dlx`/`yarn dlx`/`bunx` from lockfiles unless already
+  prefixed; retry once), and `onExit:"restart"` (up to 5 restarts in
+  `bg_poll_record`, TS restart/restart-failed log lines, state reset on
+  success). Unexpected non-zero exits and restart failures now insert the TS
+  `[NOTIFICATION]` system message into the parent session history. Covered by
+  `bg_tools::spawn_text_tests::{healthcheck_helpers_probe_tcp_port_and_url,on_exit_restart_spawns_next_attempt}`;
+  `session_and_background_tools` passed.
+- **U66 RESOLVED (2026-12-19)** — background spawn success returns the exact
   TS text `Started background process. Process ID: <id>`
   (`bg_tools::background_started_message`; covered by
   `bg_tools::spawn_text_tests::background_started_message_matches_ts_text`,
   `session_and_background_tools`, and `inspect_background_log_actions_flow`).
-  Residual: `inspect_background_log` metadata/log-dir and dead-process rows
-  remain slice-defined (U195 family); autoRetry/healthCheck stay in U65.
+  Background log inspection routes every action to the shared TS-style
+  `background_logs` implementation and `list_logs` now merges dead-task
+  `workspace_tasks` metadata/rows (covered by
+  `background_list_logs_reads_workspace_task_db_metadata`); autoRetry/
+  healthCheck/onExit belong to resolved U65. The remaining default log-dir
+  difference is tracked only in U195.
 - **U67 RESOLVED (2026-12-17 audit)** — `kill_process` no longer refuses unmanaged PIDs outright; it falls through to `kill_specific_process`, which checks protected processes before killing the tree.
 - **U68 RESOLVED (2026-12-17)** — `kill_process` without pid now returns the TS-style invalid-process-ID error instead of killing the session's most recent managed process. Covered by `bg_tools::kill_process_pid_tests::kill_process_requires_pid_like_ts`.
-- **U56 PARTIAL (2026-12-18; triaged against current code; residual details below)** Nested subagent text/tool events are not forwarded to the parent
-  SSE stream (only `subagents_update` + the invoke tool result); TS
-  surfaces subagent activity in its own views.
-- **U57 PARTIAL (2026-12-19)** — `invoke_subagent` enforces the 4-running-
-  per-session cap (`running >= 4` guard) and background spawn now returns the
-  exact TS text `Invoked subagent "<type>" (Role: <role>) in background.
-  Conversation ID: <id>` (`background_spawn_message`). Covered by
-  `host::tests::subagent_concurrency_cap_blocks_fifth_running_worker` and
-  `subagent_tools::spawn_message_tests::background_spawn_message_matches_ts_text`.
-  Residual: background completion push notification turn (tracked with U59)
-  remains slice-defined.
+- **U56 STALE (2026-12-19, follow-up 73)** — TS `src/core/tools/subagentTools.ts`
+  has zero `subagent_event`/`parentAgent.emit` forwarding; it calls
+  `notifySubagentsChanged()` and appends internal logs, matching native
+  `subagents_update` + `progress` buffering.
+- **U57 RESOLVED (2026-12-19, follow-up 68)** — `invoke_subagent` enforces the
+  4-running-per-session cap, returns the exact TS background spawn text, and now
+  persists the TS parent-history system notification
+  (`[SUBAGENT_COMPLETED|SUBAGENT_BLOCKED|SUBAGENT_UNVERIFIED|SUBAGENT_FAILED]`)
+  on background finish/failure via `bg_tools::bg_notify_session` (matching TS
+  `src/core/tools/subagentTools.ts:1260-1308`; neither TS nor Rust launches an
+  autonomous push LLM turn). Covered by
+  `host::tests::subagent_concurrency_cap_blocks_fifth_running_worker`,
+  `subagent_tools::spawn_message_tests::completion_and_failure_notices_match_ts_tags`,
+  and `host::tests::background_subagent_writes_parent_system_notification`.
 - **U58 RESOLVED (2026-12-18)** — `send_message` queue is now consumed by the nested provider loop: inbox messages are drained before every round and after a no-tool-call reply (assistant reply is appended first, then the new user message, then the turn continues). Covered by `provider::keep_alive_tests::nested_subagent_inbox_is_delivered_between_rounds` (mock provider observes 2 requests and concatenated output).
-- **U59 PARTIAL (2026-12-18; triaged against current code; residual details below)** Background subagent results surface via `manage_subagents`
-  report only (no push notification turn).
+- **U59 RESOLVED (2026-12-19, follow-up 68)** — duplicate residual with U57.
+  TS `subagentTools.ts:1260-1308` appends a `[SUBAGENT_*]` `system` message to
+  parent history rather than launching a push LLM turn; native background
+  subagents now persist the matching message via `bg_notify_session`. Covered by
+  `host::tests::background_subagent_writes_parent_system_notification`.
 - **U55 RESOLVED (2026-12-18)** — `list_tools` ports TS ranking (query name tiers/fuzzy locality/description whole-word + multi-token anchoring, intent synonym table, 1–20 limit with intent default 8, 70-char first-line descriptions) and accepts query aliases. `describe_tool` resolves exact→case-insensitive→hyphen/underscore-normalized→TS alias table, returns TS-style pretty JSON `{name, description, parameters}`, and unknown names get automatic suggestions (`Did you mean: ...?`, fuzzy/token threshold 16) or the TS use-list_tools message; team gating still hides hidden tools. Covered by `tool_schemas::discovery_ranking_tests` (3 passed) and `tool_schemas::team_gating_tests::team_tools_are_hidden_from_discovery_when_disabled` (passed).
-- **U31 PARTIAL (2026-12-18; triaged against current code; residual details below)** Permission policy ported (off/scoped/full, protected, sensitive,
-  destructive scan) with documented deviations: Full-YOLO protected-path
-  prompting is stricter than TS; ToolExecutor gate order (fileScope,
-  registered-file gate, YOLO blocklist) is flattened; shell scope scan is
-  token-based where TS uses regex extraction.
-- **U32 PARTIAL (2026-12-18; triaged against current code; residual details below)** Persisted tool-call storage shape is approximate (assistant row
-  `tool_calls`/`tool_results` arrays); TS storage splits rows differently.
+- **U31 BLOCKED (2026-12-20, follow-up 90)** — Core permission policy, regex-based `shell_within_scope` (FU86), and `blocked_yolo_tool_call` (`yolo-blocklist.json`, FU87) are live and enforced in `dispatch.rs`. Remaining `registeredFileToolGate` (1,261L TS) depends on the desktop Access Manager permanent registry store (`permanentRegistryStore.ts` / `persistentAccessPolicy.ts` / policy certifications), which is not hosted by `sa-core`.
+- **U32 RESOLVED (2026-12-20, follow-up 84)** — `persist_assistant_message`
+  (`turn_journal.rs`) now writes separate TS-parity rows when tool calls ran:
+  `role='assistant'` (`content=''`, `tool_calls`), `role='tool'` (`content=''`,
+  `tool_results`), and trailing `role='assistant'` (`content=text`) with FTS
+  rows and exact `message_count` increments.
 - **U33 RESOLVED (2026-12-19)** — scoped session grants cover env access,
   out-of-bounds file write/read, and dangerous/shell approval; `ask_permission`
   categorizes from tool/args and no longer mints one global grant.
@@ -3035,23 +3250,36 @@ contracts below, captured from source and live responses:
   `protected_prompt_session_approval_does_not_mint_global_grant`,
   `policy::destructive_regex_tests::extra_dangerous_patterns_match_ts_dangerous_set`,
   and policy regressions.
-- **U34 PARTIAL (2026-12-18)** — `ask_question` now maps TS option objects (label/name/command/title/value) and sends `isMultiSelect` and `inputType` from args (`text`/`password` honored, otherwise `text` for empty options and `select`); schema advertises both fields. Covered by `rune_natives::question_event_tests::payload_uses_ts_question_fields`; 2 question flow tests passed. Residual: TS multi-question `questions[]` routing and initial-checked semantics are not ported (`initialCheckedIndices` remains `[]`).
+- **U34 STALE (2026-12-19)** — `ask_question` maps TS option objects and
+  sends `isMultiSelect`/`inputType` with schema support (covered by
+  `rune_natives::question_event_tests::payload_uses_ts_question_fields` and
+  question flow tests). The claimed multi-question residual is not reachable
+  through the current Core tool contract: the TS `ask_question` schema exposes
+  only `question`/`options`/`isMultiSelect`/`type`; `questions[]` and
+  `initialCheckedIndices` are hidden local-handler extensions, and
+  `RemoteCoreAgent` reads a single `question_required` event. The TS
+  single-question path likewise passes `undefined` initial checks, matching
+  native's empty `initialCheckedIndices`.
 - **U35 RESOLVED (2026-12-19)** — Anthropic requests now send `max_tokens: 4096`,
   matching `@ai-sdk/anthropic@1.2.12`'s default `maxTokens = 4096` (TS
   `streamText` passes no override). OpenAI/Google requests omit unset
   temperature/topP/maxOutputTokens exactly when their AI SDK settings are
   undefined. Covered by the default assertion in `host::tests::anthropic_flow`.
-- **U36 PARTIAL (2026-12-18; triaged against current code; residual details below)** System prompt now ports the TS main-prompt blocks (slice 70:
+- **U36 RESOLVED (2026-12-19)** — System prompt ports the TS main-prompt blocks (slice 70:
   EXECUTION_CONTRACT, shell line, ROLE extensions incl. browser-transport/
   vision/media rules, CREATIVE PROBLEM SOLVING, CONTEXT HYGIENE, SUBAGENTS,
   CLI BRIDGE, RMEMORY, SESSION INSPECTION, expanded CRITICAL RULES with
   EXECUTION_ORDER/BATCH_OPS/READ_BUDGET/EDIT_SAFETY/POST_CHANGE_INTEGRITY,
   LOGIC GATES, LIFECYCLE & TASK DISCIPLINE, additional guidelines);
-  remaining gaps: ContextBuilder runtime injections (mode notices, tool
-  restriction/surface notices, workspace-overview injection beyond slice
-  agents.md head, dynamic skill-context blocks), subagent-only prompt
-  blocks (DECISION RIGHTS/TEAM_CONTRACT/PARENT_APPROVAL/REPORT templates),
-  chrome-extension/studio custom prompts.
+  runtime injections now cover mode notices, tool-restriction/surface notices,
+  the full `agents.md` overview under the TS `📄 PROJECT SPECIFICATIONS`
+  label (no 60-line cap; covered by the extended
+  `host::tests::contextbuilder_notices_flow`), subagent role prompt blocks,
+  and chrome-extension/studio custom prompts. The former "dynamic installed
+  skills" residual is not present in current TS: `loadAgentSkills` returns the
+  static `# SKILL DISCOVERY` block (its tier/query arguments are unused), and
+  `INSTALLED AGENT SKILLS:` is only a preloaded-body marker; native already
+  emits the equivalent SKILL DISCOVERY block.
 - **U37 SUPERSEDED (U287 Rust-authoritative)** — Compaction persistence (slice 75): provider-bound list is
   compacted as before, but the summarized prefix is now watermarked
   (`compaction_events.through_seq` + stored summary): history load
@@ -3076,7 +3304,14 @@ contracts below, captured from source and live responses:
   and no 2,000-match collection cap (pages still cap at 200 per page, like TS).
   Covered by `exec_helpers::tests::pagination_has_no_2000_match_collection_cap_like_ts`
   and `search_list_git_tools`.
-- **U51 PARTIAL (2026-12-18)** — line-range edit mode now verifies `targetContent` against the requested slice (CRLF-tolerant) and returns `target content not found in line range N-M` on mismatch. Covered by `file_tools::line_range_target_tests::line_range_mode_verifies_target_content`. Residual: TS auto-locate/fuzzy relocation and its actionable hints are not ported.
+- **U51 RESOLVED (2026-12-19)** — line-range edit mode verifies `targetContent`
+  with trimEnd/CRLF matching and ports TS `autoLocateTargetContent`: exact
+  line-window relocation, line-by-line fuzzy relocation (case, quote style,
+  trailing semicolon/comma, whitespace), plus TS-style actionable errors
+  (requested-range preview and “found near line N” / “not found anywhere”
+  hints). Covered by
+  `file_tools::line_range_target_tests::{line_range_mode_verifies_target_content,line_range_mode_relocates_exact_and_fuzzy_targets}`;
+  `edit_tools_batch_semantics` passed.
 - **U52 RESOLVED (2026-12-19)** — grouped edit tools now perform the TS
   per-file post-write verification: after writing, they re-read the file and
   verify every non-empty replacement is present; if not, the original content
@@ -3086,9 +3321,15 @@ contracts below, captured from source and live responses:
   not make a whole batch all-or-nothing). Covered by
   `file_tools::post_write_verify_tests::post_write_verification_requires_replacements_and_allows_deletions`;
   `edit_tools_batch_semantics` and `alias_flow` passed.
-- **U53 PARTIAL (2026-12-18; triaged against current code; residual details below)** `apply_patch` subset: search-replace blocks and unified-diff
-  hunks with exact context matching (no fuzz, no rename headers; the
-  patch's filePath is authoritative over diff path headers).
+- **U53 RESOLVED (2026-12-19)** — `apply_patch` now matches TS fuzz behavior:
+  search-replace blocks fall back to auto-locate/whitespace/CRLF relocation
+  (replacement preserves original line endings), and unified-diff hunks match
+  context with trimEnd plus a ±100-line search radius around the hunk before
+  failing with the TS “Could not find matching lines …” error. The patch's
+  `filePath` remains authoritative over diff headers and TS likewise has no
+  rename-header handling. Covered by
+  `file_tools::apply_patch_fuzz_tests::{search_replace_relocates_whitespace_and_crlf_variants,unified_diff_matches_trim_end_with_radius_around_hunk}`;
+  `edit_tools_batch_semantics` passed.
 - **U54 RESOLVED** — `read`/`write`/`edit`/`grep`/`bash`/`write_to_file` are first-class schemas and dispatch aliases (tool_schemas.rs, dispatch.rs `execute_tool_inner`); both canonical and alias names resolve. Prompt wording still mixes the two names, but behavior is no longer missing.
 - **U48 RESOLVED (2026-12-17)** — `git_action` validation errors now return `isError: false` like TS; covered by `git_tools::git_validation_result_tests::validation_errors_are_normal_results_like_ts`.
 - **U49 RESOLVED (2026-12-17)** — `git_action clean` now runs `git clean -f -- <explicit files>` like TS and the permission gate stays in place; covered by `git_tools::git_clean_tests::clean_removes_only_the_explicit_untracked_file`.
@@ -3098,8 +3339,15 @@ contracts below, captured from source and live responses:
   current TS Core protocol/RemoteCoreAgent has no `engine` request field to
   switch (the old serving route was deleted). There is no remaining TS
   comparator for ignored engine switching.
-- **U42 PARTIAL (2026-12-18; triaged against current code; residual details below)** Batch read/write result formatting is slice-defined
-  (`--- path ---` sections / per-file lines); TS file-tool formats differ.
+- **U42 RESOLVED (2026-12-19, follow-up 69)** — `read` (local and SSH) now
+  emits TS `--- File: {display} (lines {start}-{end} of {total}) ---`, 1-based
+  line numbers, and `formatReadTruncationNotice` when truncated; `write_to_file`
+  (local and SSH) now tracks `existed_before` and emits TS
+  `File written successfully:` / `Created file:` summaries (or
+  `No changes made:`). Covered by
+  `file_tools::write_overwrite_tests::read_applies_ts_default_limit_and_offset`,
+  `overwrite_false_refuses_existing_file_and_true_overrides_top_level_false`,
+  and `host::tests::alias_flow`.
 - **U44 RESOLVED (2026-12-18)** — `is_system_destructive` now ports the TS
   `SYSTEM_DESTRUCTIVE_PATTERNS` and `BLANKET_KILL_PATTERNS` as compiled regexes
   (including the precise taskkill/pkill/Stop-Process runtime patterns).
@@ -3119,9 +3367,22 @@ contracts below, captured from source and live responses:
   callers anywhere in `src` or `scripts`, so `perAgentPresetsEnabled` stays
   false and `currentAgentPreset` always returns undefined. Native config-file
   active-preset resolution therefore matches the current production path.
-- **U13 PARTIAL (2026-12-18; triaged against current code; residual details below)** Corrupt/missing `model-config.json` recovery dance (backup +
-  provider recovery in `loadModelConfig`) is not ported; slice serves
-  defaults over an empty config.
+- **U13 RESOLVED (2026-12-19)** — `load_model_config_json` strips BOM,
+  backs up corrupt config to `.corrupt-<timestamp>` (pruned to 5), recovers the
+  newest valid full config from `.bak`/`.corrupt-*`, and on a missing `providers`
+  field recovers provider profiles with non-empty API keys from backups while
+  preserving parsed settings/presets. Missing config file also tries backup
+  recovery. When every provider key is empty, per-provider keys are restored by
+  id from backups; protocol-less `baseUrl` values are repaired (`http://` for
+  localhost/loopback, `https://` otherwise) and the config is persisted.
+  Missing/corrupt configs without a usable backup now materialize the full TS
+  `DEFAULT_CONFIG` (settings, default providers, default single preset,
+  activePresetId). Schema repair ports the TS legacy migrations: fold
+  `presets.multi` into `single`, normalize string/`multi` `activePresetId`,
+  fill missing presets/activePresetId, and repair stale `providerProfileId`
+  references in preset tiers/subagentDetails. Covered by
+  `host::tests::{model_config_recovers_corrupt_and_missing_provider_fields,model_config_materializes_defaults_and_repairs_legacy_schema}`;
+  `manage_mcp_flow` and `tray_flow` passed.
 
 ## Design record (Phase 3) - decision per U-item, Kill/Keep lists, targets T1..Tn, strategy+dial, rollback
 

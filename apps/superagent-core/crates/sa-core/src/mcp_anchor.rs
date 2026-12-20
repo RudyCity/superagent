@@ -7,7 +7,6 @@
 //! with a drained old owner; it never replays requests or adopts
 //! ports silently.
 
-use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -34,6 +33,7 @@ fn home_state_dir() -> PathBuf {
     crate::host::home_dir().join(".superagent-r")
 }
 
+#[allow(dead_code)]
 fn assert_anchor_port(port: i64) -> Result<u16, String> {
     if !(1024..=65535).contains(&port) || port == 7888 {
         return Err("MCP_ANCHOR_INVALID_PORT".to_string());
@@ -54,6 +54,7 @@ fn sha_equal(received: &str, expected: &str) -> bool {
     a.as_slice() == b.as_slice()
 }
 
+#[allow(dead_code)]
 fn is_regular_file_no_symlink(path: &Path) -> bool {
     match std::fs::symlink_metadata(path) {
         Ok(m) => m.file_type().is_file() && !m.file_type().is_symlink(),
@@ -61,6 +62,7 @@ fn is_regular_file_no_symlink(path: &Path) -> bool {
     }
 }
 
+#[allow(dead_code)]
 fn file_len(path: &Path) -> u64 {
     std::fs::symlink_metadata(path).map(|m| m.len()).unwrap_or(0)
 }
@@ -268,6 +270,7 @@ fn dechunk_bytes(data: &[u8]) -> String {
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub(crate) struct AnchorLease {
     pub version: i64,
     pub kind: String,
@@ -475,6 +478,7 @@ pub(crate) fn probe_anchor(lease: &AnchorLease) -> Result<Value, String> {
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub(crate) struct ManagedLease {
     pub pid: u32,
     pub port: u16,
@@ -742,6 +746,7 @@ fn verify_staged_named(spec: &NamedSpec, port: u16) -> Result<String, String> {
 }
 
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub(crate) struct RemoteProfile {
     pub(crate) tunnel_id: String,
     pub(crate) hostname: String,
@@ -952,6 +957,35 @@ fn read_tunnel_state(port: u16) -> Option<Value> {
     serde_json::from_str(&raw).ok()
 }
 
+fn active_tunnel_servers_in(dir: &Path) -> Vec<Value> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut servers: Vec<Value> = Vec::new();
+    for entry in rd.filter_map(|e| e.ok()) {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !(name.starts_with("tunnel-") && name.ends_with(".json")) {
+            continue;
+        }
+        let Some(meta) = std::fs::read_to_string(entry.path())
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        else {
+            continue;
+        };
+        let pid = meta.get("pid").and_then(|v| v.as_i64()).unwrap_or(0);
+        if pid > 0 && process_alive(pid as u32) {
+            servers.push(meta);
+        }
+    }
+    servers.sort_by_key(|v| v.get("port").and_then(|p| p.as_i64()).unwrap_or(0));
+    servers
+}
+
+pub(crate) fn active_tunnel_servers() -> Vec<Value> {
+    active_tunnel_servers_in(&home_state_dir())
+}
+
 fn is_own_quick_tunnel_process(pid: u32, local_url: &str) -> bool {
     if pid == 0 || local_url.is_empty() {
         return false;
@@ -1112,6 +1146,7 @@ pub(crate) fn kill_process_tree(pid: u32) {
     }
 }
 
+#[allow(dead_code)]
 fn stop_quick_tunnel(port: u16, child: &mut Option<std::process::Child>) {
     if let Some(mut c) = child.take() {
         let pid = c.id();
@@ -2246,7 +2281,7 @@ fn stop_requested(stop_flag: &Arc<AtomicBool>) -> bool {
 fn anchor_start(
     port: u16,
     named_host: Option<String>,
-    stop_flag: Arc<AtomicBool>,
+    _stop_flag: Arc<AtomicBool>,
 ) -> Result<(AnchorServer, AnchorLease), String> {
     if existing_quick_tunnel_on_port(port) {
         return Err("MCP_ANCHOR_PORT_HAS_EXISTING_TUNNEL".to_string());
@@ -2536,5 +2571,33 @@ pub fn run_anchor_cli(args: Vec<String>) -> i32 {
             eprintln!("{e}");
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod active_tunnel_state_tests {
+    use super::active_tunnel_servers_in;
+
+    #[test]
+    fn active_tunnel_servers_include_only_live_pids() {
+        let dir = std::env::temp_dir().join(format!("sa-u170-tunnels-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("tunnel-12345.json"),
+            serde_json::json!({"pid": std::process::id(), "port": 12345, "publicUrl": "https://a.example", "serviceKind": "mcp-http"}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("tunnel-12346.json"),
+            serde_json::json!({"pid": 99999999u32, "port": 12346, "publicUrl": "https://b.example", "serviceKind": "mcp-http"}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(dir.join("other.json"), "{}").unwrap();
+        let active = active_tunnel_servers_in(&dir);
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0]["port"], 12345);
+        assert_eq!(active[0]["publicUrl"], "https://a.example");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

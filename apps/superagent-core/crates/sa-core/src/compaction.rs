@@ -25,6 +25,7 @@ pub(crate) fn msg_est(m: &Value) -> i64 {
 }
 
 /// Port of computeCompactionThreshold with reserve=1 (anthropic=false in slice).
+#[allow(dead_code)]
 pub(crate) fn compute_threshold(model_limit_in: i64, working_override: i64) -> i64 {
     compute_threshold_full(model_limit_in, working_override, 1.0, false)
 }
@@ -109,6 +110,7 @@ pub(crate) fn ensure_compaction_fallback_column(conn: &Connection) {
     );
 }
 
+#[allow(dead_code)]
 pub(crate) struct ContextCheckpoint {
     pub(crate) goal: String,
     pub(crate) decisions: Vec<String>,

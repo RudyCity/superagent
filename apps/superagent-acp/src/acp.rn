@@ -27,8 +27,13 @@ pub fn acp_initialize_result(agent_name, agent_version) {
 }
 
 pub fn acp_session_new_result(session_id, workspace_path, created_at) {
+    let ws_part = if workspace_path == "__ACP_DEFAULT_WORKSPACE__" {
+        ""
+    } else {
+        ",\"workspacePath\":" + jstr(workspace_path)
+    };
     "{\"sessionId\":" + jstr(session_id)
-        + ",\"workspacePath\":" + jstr(workspace_path)
+        + ws_part
         + ",\"status\":\"ready\",\"createdAt\":" + format!("{}", created_at) + "}"
 }
 

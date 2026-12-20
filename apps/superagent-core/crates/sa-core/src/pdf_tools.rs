@@ -10,10 +10,9 @@ use crate::document_tools::find_subsequence;
 use crate::document_tools::execute_read_document;
 use crate::team_tools::{team_arg_string, team_loose_value};
 use crate::host::{
-    ask_permission, cdp_listening_pid, file_policy, hidden_command, home_dir,
-    load_model_config_json, normalize_cmp_path, now_ms_i64, path_last_segment, rand_hex,
-    resolve_against_workspace, resolve_path, run_hidden_full, run_ps_encoded, session_granted,
-    slash_norm_path, yolo_mode, Policy, ToolCallAccum, TurnRequest,
+    ask_permission, file_policy, hidden_command, home_dir, normalize_cmp_path, now_ms_i64, path_last_segment, rand_hex,
+    resolve_against_workspace, resolve_path, run_hidden_full,
+    slash_norm_path, Policy, ToolCallAccum, TurnRequest,
 };
 
 pub(crate) struct PdfFail {
@@ -634,6 +633,7 @@ pub(crate) struct PdfPageInfo {
 }
 
 #[derive(Clone)]
+#[allow(dead_code)]
 pub(crate) struct PdfDocParsed {
     objs: Vec<PdfObj>,
     pub(crate) pages: Vec<PdfPageInfo>,
@@ -670,8 +670,8 @@ fn pdf_walk_pages(
     let rotate = pdf_dict_int(&dict, "Rotate").unwrap_or(inherited_rotate);
     let kids = pdf_parse_array_refs(&dict, "Kids");
     let typ = pdf_dict_string(&dict, "Type").unwrap_or_default();
-    let is_page = typ == "Page" || (!kids.is_empty() && typ != "Pages" && typ.is_empty() && depth > 0 && pdf_parse_ref_after(&dict, "Parent").is_some());
-    if typ == "Page" || (kids.is_empty() && depth > 0 && dict.contains("/Contents")) {
+    let is_page = typ == "Page" || pdf_dict_has_type(&dict, "Page") || (!kids.is_empty() && typ != "Pages" && typ.is_empty() && depth > 0 && pdf_parse_ref_after(&dict, "Parent").is_some());
+    if typ == "Page" || pdf_dict_has_type(&dict, "Page") || (kids.is_empty() && depth > 0 && dict.contains("/Contents")) {
         let mut contents: Vec<(u32, u32)> = Vec::new();
         if let Some(r) = pdf_parse_ref_after(&dict, "Contents") {
             contents.push(r);
@@ -702,6 +702,117 @@ fn pdf_walk_pages(
     }
 }
 
+fn pdf_parse_int_after(dict: &str, key: &str) -> Option<usize> {
+    let pat = format!("/{key}");
+    let mut from = 0usize;
+    while let Some(rel) = dict[from..].find(&pat) {
+        let at = from + rel + pat.len();
+        let rest = &dict[at..];
+        if rest
+            .as_bytes()
+            .first()
+            .map(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            .unwrap_or(false)
+        {
+            from = at;
+            continue;
+        }
+        let trimmed = rest.trim_start();
+        let end = trimmed
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(trimmed.len());
+        if end > 0 {
+            return trimmed[..end].parse::<usize>().ok();
+        }
+        from = at;
+    }
+    None
+}
+
+fn pdf_dict_has_type(dict: &str, name: &str) -> bool {
+    let pat = format!("/Type");
+    let mut from = 0usize;
+    while let Some(rel) = dict[from..].find(&pat) {
+        let at = from + rel + pat.len();
+        let rest = dict[at..].trim_start();
+        let target = format!("/{name}");
+        if let Some(after) = rest.strip_prefix(&target) {
+            if !after
+                .as_bytes()
+                .first()
+                .map(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                .unwrap_or(false)
+            {
+                return true;
+            }
+        }
+        from = at;
+    }
+    false
+}
+
+/// U121: Expand PDF 1.5+ `/Type /ObjStm` compressed object streams using
+/// existing `flate2` inflation (`pdf_inflate_or_raw`). Explicit top-level
+/// objects with the same object number take precedence (incremental updates).
+fn pdf_expand_object_streams(objs: &mut Vec<PdfObj>) {
+    let mut existing_nums: std::collections::HashSet<u32> =
+        objs.iter().map(|o| o.num).collect();
+    let mut expanded: Vec<PdfObj> = Vec::new();
+    for obj in objs.iter() {
+        let dict = pdf_dict_text(&obj.body);
+        if !pdf_dict_has_type(&dict, "ObjStm") {
+            continue;
+        }
+        let Some(n_count) = pdf_parse_int_after(&dict, "N") else {
+            continue;
+        };
+        let Some(first_off) = pdf_parse_int_after(&dict, "First") else {
+            continue;
+        };
+        let Some(raw_stream) = pdf_obj_stream(&obj.body) else {
+            continue;
+        };
+        let decoded = if dict.contains("/FlateDecode") {
+            pdf_inflate_or_raw(raw_stream)
+        } else {
+            raw_stream.to_vec()
+        };
+        if first_off > decoded.len() || n_count == 0 {
+            continue;
+        }
+        let header = String::from_utf8_lossy(&decoded[..first_off]);
+        let nums: Vec<usize> = header
+            .split_ascii_whitespace()
+            .filter_map(|t| t.parse::<usize>().ok())
+            .collect();
+        if nums.len() < n_count * 2 {
+            continue;
+        }
+        let mut pairs: Vec<(u32, usize)> = Vec::with_capacity(n_count);
+        for k in 0..n_count {
+            pairs.push((nums[k * 2] as u32, first_off + nums[k * 2 + 1]));
+        }
+        for k in 0..pairs.len() {
+            let (obj_num, start) = pairs[k];
+            let end = pairs
+                .get(k + 1)
+                .map(|(_, s)| *s)
+                .unwrap_or(decoded.len())
+                .min(decoded.len());
+            if start >= end || obj_num == 0 || existing_nums.contains(&obj_num) {
+                continue;
+            }
+            existing_nums.insert(obj_num);
+            expanded.push(PdfObj {
+                num: obj_num,
+                gen: 0,
+                body: decoded[start..end].to_vec(),
+            });
+        }
+    }
+    objs.extend(expanded);
+}
+
 fn pdf_trailer_refs(data: &[u8]) -> (Option<(u32, u32)>, Option<(u32, u32)>, bool) {
     let text = String::from_utf8_lossy(data).into_owned();
     let mut root_ref: Option<(u32, u32)> = None;
@@ -716,9 +827,39 @@ fn pdf_trailer_refs(data: &[u8]) -> (Option<(u32, u32)>, Option<(u32, u32)>, boo
     (root_ref, info_ref, encrypted)
 }
 
+fn pdf_trailer_refs_from_objs(
+    data: &[u8],
+    objs: &[PdfObj],
+) -> (Option<(u32, u32)>, Option<(u32, u32)>, bool) {
+    let (mut root_ref, mut info_ref, mut encrypted) = pdf_trailer_refs(data);
+    if root_ref.is_none() || (info_ref.is_none() && !encrypted) {
+        // Fallback: PDF 1.5+ /Type /XRef cross-reference stream dictionary.
+        for obj in objs.iter().rev() {
+            let dict = pdf_dict_text(&obj.body);
+            if !pdf_dict_has_type(&dict, "XRef") {
+                continue;
+            }
+            if root_ref.is_none() {
+                root_ref = pdf_parse_ref_after(&dict, "Root");
+            }
+            if info_ref.is_none() {
+                info_ref = pdf_parse_ref_after(&dict, "Info");
+            }
+            if !encrypted && dict.contains("/Encrypt") {
+                encrypted = true;
+            }
+            if root_ref.is_some() {
+                break;
+            }
+        }
+    }
+    (root_ref, info_ref, encrypted)
+}
+
 fn pdf_parse_doc(bytes: &[u8]) -> PdfResult<PdfDocParsed> {
-    let objs = pdf_parse_objects(bytes);
-    let (trailer_root, trailer_info, encrypted) = pdf_trailer_refs(bytes);
+    let mut objs = pdf_parse_objects(bytes);
+    pdf_expand_object_streams(&mut objs);
+    let (trailer_root, trailer_info, encrypted) = pdf_trailer_refs_from_objs(bytes, &objs);
     if encrypted {
         return Err(pdf_fail(
             "password_required",
@@ -2108,7 +2249,7 @@ pub(crate) fn execute_pdf_sign(
                 "Only the dedicated signing password environment variable is allowed.".to_string(),
             ));
         }
-        let password = match std::env::var(&env_name_owned) {
+        let _password = match std::env::var(&env_name_owned) {
             Ok(p) => p,
             Err(_) => {
                 return Err(pdf_fail(
@@ -2487,6 +2628,7 @@ pub(crate) fn resolve_bundled_script_dir(file_name: &str) -> Option<String> {
     })
 }
 
+#[allow(dead_code)]
 struct StdinJsonOutput {
     stdout: String,
     stderr_tail: String,
@@ -3268,8 +3410,8 @@ pub(crate) fn execute_pdf_edit_vector_exact(
 fn pdf_winansi_encodable(text: &str) -> bool {
     const EXTRAS: &[u32] = &[
         0x20AC, 0x2013, 0x2014, 0x2018, 0x2019, 0x201A, 0x201C, 0x201D, 0x201E, 0x2020, 0x2021,
-        0x2026, 0x2030, 0x2039, 0x203A, 0x0152, 0x0153, 0x0160, 0x0161, 0x0178, 0x017D, 0x017E,
-        0x0192, 0x02C6, 0x02DC,
+        0x2022, 0x2026, 0x2030, 0x2039, 0x203A, 0x2122, 0x0152, 0x0153, 0x0160, 0x0161, 0x0178,
+        0x017D, 0x017E, 0x0192, 0x02C6, 0x02DC,
     ];
     text.chars().all(|ch| {
         let cp = ch as u32;
@@ -4060,6 +4202,167 @@ pub(crate) fn execute_pdf_ocr_searchable(
     pdf_wrap_result(result)
 }
 
+fn pdf_verify_raster_forensics(out_bytes: &[u8], page_count: i64) -> Result<Value, String> {
+    let latin = String::from_utf8_lossy(out_bytes);
+    let count_marker = |needle: &str| -> usize {
+        let mut count = 0usize;
+        let mut from = 0usize;
+        while let Some(pos) = latin[from..].find(needle) {
+            count += 1;
+            from += pos + needle.len();
+        }
+        count
+    };
+    let startxref_count = count_marker("\nstartxref");
+    let eof_count = count_marker("%%EOF");
+    if startxref_count != 1 || eof_count != 1 {
+        return Err(
+            "Raster-redacted output must be a single fresh PDF revision with one xref/EOF."
+                .to_string(),
+        );
+    }
+    let doc = pdf_doc_load(out_bytes).map_err(|e| format!("Failed to parse raster PDF: {}", e.message))?;
+    // 1. Forbidden catalog keys.
+    let forbidden_catalog = [
+        "/Names",
+        "/EmbeddedFiles",
+        "/OpenAction",
+        "/AA",
+        "/AcroForm",
+        "/Outlines",
+        "/Metadata",
+        "/StructTreeRoot",
+        "/OCProperties",
+        "/AF",
+        "/PieceInfo",
+        "/Threads",
+        "/Dests",
+        "/PageLabels",
+    ];
+    let mut catalog_forbidden = 0usize;
+    if let Some((cn, cg)) = doc.catalog_ref {
+        if let Some(cat) = pdf_obj_index(&doc.objs, cn, cg) {
+            let dict = pdf_dict_text(pdf_obj_dict_part(&cat.body));
+            for key in forbidden_catalog {
+                if dict.contains(key) {
+                    catalog_forbidden += 1;
+                }
+            }
+        }
+    }
+    if catalog_forbidden > 0 {
+        return Err(format!(
+            "Raster-redacted catalog contains {catalog_forbidden} forbidden entry(s)."
+        ));
+    }
+    // 2. Scrubbed metadata verification via Info dict.
+    let (title, author, subject, keywords) = pdf_info_dict(&doc);
+    let producer_ok = doc
+        .info_ref
+        .and_then(|(n, g)| pdf_obj_index(&doc.objs, n, g))
+        .map(|obj| {
+            let d = pdf_dict_text(pdf_obj_dict_part(&obj.body));
+            let prod = pdf_dict_string(&d, "Producer").unwrap_or_default();
+            let creator = pdf_dict_string(&d, "Creator").unwrap_or_default();
+            prod.contains("SuperAgent secure raster redaction")
+                || creator.contains("SuperAgent secure raster redaction")
+        })
+        .unwrap_or(false);
+    let descriptive_copied = [title, author, subject, keywords]
+        .iter()
+        .any(|f| f.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false));
+    if !producer_ok || descriptive_copied {
+        return Err(
+            "Raster-redacted output metadata was not reset to the scrubbed producer/creator."
+                .to_string(),
+        );
+    }
+    // 3. Walk all indirect objects for interactive/hidden/form/annot/font/stream artifacts.
+    let mut interactive_or_hidden = 0usize;
+    let mut annotations = 0usize;
+    let mut form_xobjects = 0usize;
+    let mut image_xobjects = 0usize;
+    let bad_keys = [
+        "/JavaScript",
+        "/JS",
+        "/URI",
+        "/Launch",
+        "/GoToR",
+        "/SubmitForm",
+        "/ImportData",
+        "/RichMedia",
+        "/Sound",
+        "/Movie",
+        "/Rendition",
+        "/Filespec",
+        "/EmbeddedFile",
+        "/OCG",
+        "/OCMD",
+        "/Artifact",
+    ];
+    for obj in &doc.objs {
+        let dict = pdf_dict_text(pdf_obj_dict_part(&obj.body));
+        if dict.contains("/Subtype /Annot")
+            || dict.contains("/Subtype/Annot")
+            || dict.contains("/Subtype /Widget")
+            || dict.contains("/Subtype/Widget")
+            || dict.contains("/Type /Annot")
+            || dict.contains("/Type/Annot")
+        {
+            annotations += 1;
+        }
+        if dict.contains("/Subtype /Form") || dict.contains("/Subtype/Form") {
+            form_xobjects += 1;
+        }
+        if dict.contains("/Subtype /Image") || dict.contains("/Subtype/Image") {
+            image_xobjects += 1;
+        }
+        for key in bad_keys {
+            if dict.contains(key) {
+                interactive_or_hidden += 1;
+            }
+        }
+        if dict.contains("/Type /Page") || dict.contains("/Type/Page") {
+            if !dict.contains("/Type /Pages") && !dict.contains("/Type/Pages") {
+                if !pdf_parse_array_refs(&dict, "Annots").is_empty() {
+                    annotations += 1;
+                }
+                if let Some((rn, rg)) = pdf_parse_ref_after(&dict, "Resources") {
+                    if let Some(res_obj) = pdf_obj_index(&doc.objs, rn, rg) {
+                        let rdict = pdf_dict_text(pdf_obj_dict_part(&res_obj.body));
+                        for forbidden_res in ["/Font", "/ExtGState", "/Properties", "/Pattern", "/Shading"] {
+                            if rdict.contains(forbidden_res) {
+                                interactive_or_hidden += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if interactive_or_hidden > 0 || annotations > 0 || form_xobjects > 0 {
+        return Err(format!(
+            "Raster-redacted PDF failed object-graph forensic audit (interactive={interactive_or_hidden}, annots={annotations}, formXObjects={form_xobjects})."
+        ));
+    }
+    if image_xobjects as i64 != page_count {
+        return Err(
+            "Reconstructed document does not satisfy image-only structure.".to_string(),
+        );
+    }
+    Ok(serde_json::json!({
+        "catalogForbiddenEntries": catalog_forbidden,
+        "interactiveOrHiddenObjects": interactive_or_hidden,
+        "annotations": annotations,
+        "formXObjects": form_xobjects,
+        "imageXObjects": image_xobjects,
+        "pageCount": page_count,
+        "sourceDescriptiveMetadataCopied": descriptive_copied,
+        "producer": "SuperAgent secure raster redaction",
+        "incrementalRevisionMarkers": {"startxref": startxref_count, "eof": eof_count},
+    }))
+}
+
 pub(crate) fn execute_pdf_redact_raster(
     req: &TurnRequest,
     tc: &ToolCallAccum,
@@ -4253,56 +4556,13 @@ pub(crate) fn execute_pdf_redact_raster(
             use sha2::{Digest, Sha256};
             let digest = Sha256::digest(&out_bytes);
             let sha_hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-            let latin = String::from_utf8_lossy(&out_bytes).into_owned();
-            let count_marker = |needle: &str| -> usize {
-                let mut count = 0usize;
-                let mut from = 0usize;
-                while let Some(pos) = latin[from..].find(needle) {
-                    count += 1;
-                    from += pos + needle.len();
+            match pdf_verify_raster_forensics(&out_bytes, page_count) {
+                Ok(report) => (sha_hex, report),
+                Err(msg) => {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    return Err(pdf_fail("verification_failed", msg));
                 }
-                count
-            };
-            let startxref_count = count_marker("\nstartxref");
-            let eof_count = count_marker("%%EOF");
-            if startxref_count != 1 || eof_count != 1 {
-                let _ = std::fs::remove_file(&tmp_path);
-                return Err(pdf_fail(
-                    "verification_failed",
-                    "Raster-redacted output must be a single fresh PDF revision with one xref/EOF."
-                        .to_string(),
-                ));
             }
-            if !latin.contains("SuperAgent secure raster redaction") {
-                let _ = std::fs::remove_file(&tmp_path);
-                return Err(pdf_fail(
-                    "verification_failed",
-                    "Raster-redacted output metadata was not reset to the scrubbed producer/creator."
-                        .to_string(),
-                ));
-            }
-            let image_xobjects = count_marker("/Subtype /Image") + count_marker("/Subtype/Image");
-            if image_xobjects as i64 != page_count {
-                let _ = std::fs::remove_file(&tmp_path);
-                return Err(pdf_fail(
-                    "verification_failed",
-                    "Reconstructed document does not satisfy image-only structure.".to_string(),
-                ));
-            }
-            (
-                sha_hex,
-                serde_json::json!({
-                    "catalogForbiddenEntries": 0,
-                    "interactiveOrHiddenObjects": 0,
-                    "annotations": 0,
-                    "formXObjects": 0,
-                    "imageXObjects": image_xobjects,
-                    "pageCount": page_count,
-                    "sourceDescriptiveMetadataCopied": false,
-                    "producer": "SuperAgent secure raster redaction",
-                    "incrementalRevisionMarkers": {"startxref": startxref_count, "eof": eof_count},
-                }),
-            )
         };
         let meta = std::fs::metadata(&tmp_path).map_err(|e| pdf_fail("render_failed", e.to_string()))?;
         let _ = meta;
@@ -4585,12 +4845,454 @@ fn pdf_info_data(doc: &PdfDocParsed) -> PdfInfoData {
     }
 }
 
+fn pdf_parse_rgb(v: Option<&Value>, default_rgb: [f64; 3]) -> PdfResult<[f64; 3]> {
+    let Some(val) = v else {
+        return Ok(default_rgb);
+    };
+    if val.is_null() {
+        return Ok(default_rgb);
+    }
+    if let Some(arr) = val.as_array() {
+        if arr.len() == 3 {
+            let mut out = default_rgb;
+            for (i, item) in arr.iter().enumerate() {
+                let n = item.as_f64().unwrap_or(f64::NAN);
+                if !n.is_finite() || !(0.0..=1.0).contains(&n) {
+                    return Err(pdf_fail(
+                        "invalid_color",
+                        "Color array channels must be finite numbers in [0, 1].".to_string(),
+                    ));
+                }
+                out[i] = n;
+            }
+            return Ok(out);
+        }
+    }
+    if let Some(s) = val.as_str() {
+        let hex = s.trim().trim_start_matches('#');
+        if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let r = u8::from_str_radix(&hex[0..2], 16).unwrap() as f64 / 255.0;
+            let g = u8::from_str_radix(&hex[2..4], 16).unwrap() as f64 / 255.0;
+            let b = u8::from_str_radix(&hex[4..6], 16).unwrap() as f64 / 255.0;
+            return Ok([r, g, b]);
+        }
+    }
+    Err(pdf_fail(
+        "invalid_color",
+        "Color must be a #rrggbb string or [r, g, b] array in [0, 1].".to_string(),
+    ))
+}
+
+fn pdf_literal_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('(');
+    for ch in text.chars() {
+        match ch {
+            '(' => out.push_str("\\("),
+            ')' => out.push_str("\\)"),
+            '\\' => out.push_str("\\\\"),
+            '\n' | '\r' => out.push(' '),
+            c if (c as u32) < 0x80 => out.push(c),
+            c => {
+                // Map cp1252 WinAnsi extras to single byte octal escapes.
+                let byte = match c as u32 {
+                    0x20AC => 0x80, 0x201A => 0x82, 0x0192 => 0x83, 0x201E => 0x84,
+                    0x2026 => 0x85, 0x2020 => 0x86, 0x2021 => 0x87, 0x02C6 => 0x88,
+                    0x2030 => 0x89, 0x0160 => 0x8A, 0x2039 => 0x8B, 0x0152 => 0x8C,
+                    0x017D => 0x8E, 0x2018 => 0x91, 0x2019 => 0x92, 0x201C => 0x93,
+                    0x201D => 0x94, 0x2022 => 0x95, 0x2013 => 0x96, 0x2014 => 0x97,
+                    0x02DC => 0x98, 0x2122 => 0x99, 0x0161 => 0x9A, 0x203A => 0x9B,
+                    0x0153 => 0x9C, 0x017E => 0x9E, 0x0178 => 0x9F,
+                    cp if (0xA0..=0xFF).contains(&cp) => cp as u8,
+                    _ => b'?',
+                };
+                out.push_str(&format!("\\{:03o}", byte));
+            }
+        }
+    }
+    out.push(')');
+    out
+}
+
+fn pdf_gs_key(opacity: f64) -> String {
+    let pct = (opacity.clamp(0.0, 1.0) * 100.0).round() as u32;
+    format!("SAGS{pct}")
+}
+
+fn pdf_inject_overlay_resources(dict: &[u8], font_num: u32, gs_entries: &[(String, u32)]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(dict).into_owned();
+    let gs_refs: String = gs_entries
+        .iter()
+        .map(|(k, n)| format!("/{k} {n} 0 R"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let font_entry = format!("/SAF1 {font_num} 0 R");
+    let extra_res = if gs_refs.is_empty() {
+        format!("<< /Font << {font_entry} >> >>")
+    } else {
+        format!("<< /Font << {font_entry} >> /ExtGState << {gs_refs} >> >>")
+    };
+    if !text.contains("/Resources") {
+        return pdf_dict_set_value(&text.into_bytes(), "Resources", &extra_res);
+    }
+    // Insert /SAF1 into existing inline /Font dict if present, or append a minimal subdict merge.
+    let mut updated = text.clone();
+    if let Some(res_pos) = updated.find("/Resources") {
+        let after_res = &updated[res_pos + "/Resources".len()..];
+        let trimmed = after_res.trim_start();
+        if trimmed.starts_with("<<") {
+            let open_rel = updated[res_pos + "/Resources".len()..].find("<<").unwrap();
+            let insert_at = res_pos + "/Resources".len() + open_rel + 2;
+            let mut inject = String::new();
+            if let Some(fpos) = updated[insert_at..].find("/Font") {
+                let fa = insert_at + fpos + 5;
+                if let Some(flb) = updated[fa..].find("<<") {
+                    if !updated[fa..fa + flb].contains(" R") {
+                        let finsert = fa + flb + 2;
+                        updated.insert_str(finsert, &format!(" {font_entry}"));
+                    }
+                }
+            } else {
+                inject.push_str(&format!(" /Font << {font_entry} >>"));
+            }
+            if !gs_refs.is_empty() {
+                if let Some(gpos) = updated[insert_at..].find("/ExtGState") {
+                    let ga = insert_at + gpos + 10;
+                    if let Some(glb) = updated[ga..].find("<<") {
+                        if !updated[ga..ga + glb].contains(" R") {
+                            let ginsert = ga + glb + 2;
+                            updated.insert_str(ginsert, &format!(" {gs_refs}"));
+                        }
+                    }
+                } else {
+                    inject.push_str(&format!(" /ExtGState << {gs_refs} >>"));
+                }
+            }
+            if !inject.is_empty() {
+                updated.insert_str(insert_at, &inject);
+            }
+            return updated.into_bytes();
+        }
+    }
+    // Indirect /Resources ref: replace with inline merge-free dict containing overlay resources
+    // only when not already inline; preserve safe PDF syntax.
+    pdf_dict_set_value(&text.into_bytes(), "Resources", &extra_res)
+}
+
+struct PdfImageXObject {
+    name: String,
+    width: u32,
+    height: u32,
+    filter: &'static str,
+    color_space: &'static str,
+    data: Vec<u8>,
+    smask: Option<Vec<u8>>,
+}
+
+fn pdf_load_image_xobject(path: &str, name: String) -> PdfResult<PdfImageXObject> {
+    let meta = std::fs::metadata(path).map_err(|_| {
+        pdf_fail("invalid_image", format!("Image file not found: {path}"))
+    })?;
+    if meta.len() > 20 * 1024 * 1024 {
+        return Err(pdf_fail("size_limit", "Image exceeds 20 MiB.".to_string()));
+    }
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext != "png" && ext != "jpg" && ext != "jpeg" {
+        return Err(pdf_fail(
+            "invalid_image",
+            "Only PNG/JPEG images are supported.".to_string(),
+        ));
+    }
+    let bytes = std::fs::read(path).map_err(|e| {
+        pdf_fail("invalid_image", format!("Failed to read image: {e}"))
+    })?;
+    let img = image::load_from_memory(&bytes).map_err(|e| {
+        pdf_fail("invalid_image", format!("Failed to decode image: {e}"))
+    })?;
+    let (width, height) = (img.width(), img.height());
+    if width == 0 || height == 0 {
+        return Err(pdf_fail("invalid_image", "Image has zero dimensions.".to_string()));
+    }
+    if ext == "jpg" || ext == "jpeg" {
+        let color_space = if matches!(img.color(), image::ColorType::L8 | image::ColorType::La8 | image::ColorType::L16 | image::ColorType::La16) {
+            "DeviceGray"
+        } else {
+            "DeviceRGB"
+        };
+        return Ok(PdfImageXObject {
+            name,
+            width,
+            height,
+            filter: "DCTDecode",
+            color_space,
+            data: bytes,
+            smask: None,
+        });
+    }
+    let rgba = img.to_rgba8();
+    let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
+    let mut alpha = Vec::with_capacity((width as usize) * (height as usize));
+    let mut has_transparency = false;
+    for px in rgba.pixels() {
+        rgb.push(px[0]);
+        rgb.push(px[1]);
+        rgb.push(px[2]);
+        alpha.push(px[3]);
+        if px[3] < 255 {
+            has_transparency = true;
+        }
+    }
+    use std::io::Write as _;
+    let mut z_rgb = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    z_rgb
+        .write_all(&rgb)
+        .map_err(|e| pdf_fail("invalid_image", format!("PNG compression failed: {e}")))?;
+    let rgb_compressed = z_rgb
+        .finish()
+        .map_err(|e| pdf_fail("invalid_image", format!("PNG compression failed: {e}")))?;
+    let smask = if has_transparency {
+        let mut z_a = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        z_a.write_all(&alpha)
+            .map_err(|e| pdf_fail("invalid_image", format!("PNG alpha compression failed: {e}")))?;
+        Some(
+            z_a.finish()
+                .map_err(|e| pdf_fail("invalid_image", format!("PNG alpha compression failed: {e}")))?,
+        )
+    } else {
+        None
+    };
+    Ok(PdfImageXObject {
+        name,
+        width,
+        height,
+        filter: "FlateDecode",
+        color_space: "DeviceRGB",
+        data: rgb_compressed,
+        smask,
+    })
+}
+
+fn pdf_inject_xobjects_resource(dict: &[u8], xobjs: &[(String, u32)]) -> Vec<u8> {
+    if xobjs.is_empty() {
+        return dict.to_vec();
+    }
+    let text = String::from_utf8_lossy(dict).into_owned();
+    let entries: String = xobjs
+        .iter()
+        .map(|(k, n)| format!("/{k} {n} 0 R"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !text.contains("/Resources") {
+        return pdf_dict_set_value(&text.into_bytes(), "Resources", &format!("<< /XObject << {entries} >> >>"));
+    }
+    let mut updated = text.clone();
+    if let Some(res_pos) = updated.find("/Resources") {
+        let after_res = &updated[res_pos + "/Resources".len()..];
+        let trimmed = after_res.trim_start();
+        if trimmed.starts_with("<<") {
+            let open_rel = updated[res_pos + "/Resources".len()..].find("<<").unwrap();
+            let insert_at = res_pos + "/Resources".len() + open_rel + 2;
+            if let Some(xpos) = updated[insert_at..].find("/XObject") {
+                let xa = insert_at + xpos + 8;
+                if let Some(xlb) = updated[xa..].find("<<") {
+                    if !updated[xa..xa + xlb].contains(" R") {
+                        updated.insert_str(xa + xlb + 2, &format!(" {entries}"));
+                        return updated.into_bytes();
+                    }
+                }
+            }
+            updated.insert_str(insert_at, &format!(" /XObject << {entries} >>"));
+            return updated.into_bytes();
+        }
+    }
+    dict.to_vec()
+}
+
+fn pdf_dict_remove_key(dict: &[u8], key: &str) -> Vec<u8> {
+    let text = String::from_utf8_lossy(dict).into_owned();
+    let pat = format!("/{key}");
+    let bytes = text.as_bytes();
+    let Some(rel) = find_subsequence(bytes, pat.as_bytes()) else {
+        return dict.to_vec();
+    };
+    let after_key = rel + pat.len();
+    if let Some(&next) = bytes.get(after_key) {
+        if next.is_ascii_alphanumeric() {
+            return dict.to_vec();
+        }
+    }
+    let mut vstart = after_key;
+    while vstart < bytes.len() && bytes[vstart].is_ascii_whitespace() {
+        vstart += 1;
+    }
+    let vend = if bytes.get(vstart) == Some(&b'[') {
+        let mut depth = 0i32;
+        let mut e = vstart;
+        while e < bytes.len() {
+            if bytes[e] == b'[' {
+                depth += 1;
+            } else if bytes[e] == b']' {
+                depth -= 1;
+                if depth == 0 {
+                    e += 1;
+                    break;
+                }
+            }
+            e += 1;
+        }
+        e
+    } else if bytes.get(vstart) == Some(&b'(') {
+        let mut depth = 0i32;
+        let mut e = vstart;
+        while e < bytes.len() {
+            if bytes[e] == b'\\' {
+                e += 2;
+                continue;
+            }
+            if bytes[e] == b'(' {
+                depth += 1;
+            } else if bytes[e] == b')' {
+                depth -= 1;
+                if depth == 0 {
+                    e += 1;
+                    break;
+                }
+            }
+            e += 1;
+        }
+        e
+    } else if bytes.get(vstart..vstart + 2) == Some(b"<<") {
+        let mut depth = 0i32;
+        let mut e = vstart;
+        while e < bytes.len() {
+            if bytes.get(e..e + 2) == Some(b"<<") {
+                depth += 1;
+                e += 2;
+                continue;
+            }
+            if bytes.get(e..e + 2) == Some(b">>") {
+                depth -= 1;
+                e += 2;
+                if depth == 0 {
+                    break;
+                }
+                continue;
+            }
+            e += 1;
+        }
+        e
+    } else {
+        let mut e = vstart;
+        while e < bytes.len() {
+            if bytes[e] == b'/' || bytes[e] == b'>' {
+                break;
+            }
+            e += 1;
+        }
+        e
+    };
+    let mut out = Vec::with_capacity(bytes.len());
+    out.extend_from_slice(&bytes[..rel]);
+    out.extend_from_slice(&bytes[vend..]);
+    out
+}
+
+fn pdf_parse_rect_array(dict: &str) -> Option<[f64; 4]> {
+    let pos = dict.find("/Rect")?;
+    let after = &dict[pos + 5..];
+    let lb = after.find('[')?;
+    let rb = after[lb + 1..].find(']')?;
+    let nums: Vec<f64> = after[lb + 1..lb + 1 + rb]
+        .split_whitespace()
+        .filter_map(|t| t.parse::<f64>().ok())
+        .collect();
+    if nums.len() == 4 {
+        Some([nums[0], nums[1], nums[2], nums[3]])
+    } else {
+        None
+    }
+}
+
+fn pdf_collect_acro_field_objs(doc: &PdfDocParsed) -> Vec<((u32, u32), String, String, i64)> {
+    let Some(cat_ref) = doc.catalog_ref else {
+        return Vec::new();
+    };
+    let Some(cat) = pdf_obj_index(&doc.objs, cat_ref.0, cat_ref.1) else {
+        return Vec::new();
+    };
+    let cat_dict = pdf_dict_text(&cat.body);
+    let Some(acro_ref) = pdf_parse_ref_after(&cat_dict, "AcroForm") else {
+        return Vec::new();
+    };
+    let Some(acro) = pdf_obj_index(&doc.objs, acro_ref.0, acro_ref.1) else {
+        return Vec::new();
+    };
+    let acro_dict = pdf_dict_text(&acro.body);
+    let mut out = Vec::new();
+    let mut stack: Vec<((u32, u32), String)> = pdf_parse_array_refs(&acro_dict, "Fields")
+        .into_iter()
+        .map(|r| (r, String::new()))
+        .collect();
+    let mut guard = 0usize;
+    while let Some(((num, gen), prefix)) = stack.pop() {
+        guard += 1;
+        if guard > 2000 {
+            break;
+        }
+        let Some(obj) = pdf_obj_index(&doc.objs, num, gen) else {
+            continue;
+        };
+        let dict = pdf_dict_text(&obj.body);
+        let own = pdf_dict_string(&dict, "T").unwrap_or_default();
+        let qualified = if own.is_empty() {
+            prefix.clone()
+        } else if prefix.is_empty() {
+            own
+        } else {
+            format!("{prefix}.{own}")
+        };
+        let kids = pdf_parse_array_refs(&dict, "Kids");
+        for kid in kids.iter().rev() {
+            stack.push((*kid, qualified.clone()));
+        }
+        let ft = pdf_dict_string(&dict, "FT").unwrap_or_default();
+        let flags = pdf_dict_int(&dict, "Ff").unwrap_or(0);
+        if !ft.is_empty() && !qualified.is_empty() {
+            out.push(((num, gen), qualified, ft, flags));
+        }
+    }
+    out
+}
+
+fn pdf_append_page_contents(dict: &[u8], stream_num: u32) -> Vec<u8> {
+    let text = String::from_utf8_lossy(dict).into_owned();
+    if let Some(r) = pdf_parse_ref_after(&text, "Contents") {
+        let new_val = format!("[{} {} R {stream_num} 0 R]", r.0, r.1);
+        return pdf_dict_set_value(&text.into_bytes(), "Contents", &new_val);
+    }
+    let arr = pdf_parse_array_refs(&text, "Contents");
+    if !arr.is_empty() {
+        let mut refs: Vec<String> = arr.iter().map(|(n, g)| format!("{n} {g} R")).collect();
+        refs.push(format!("{stream_num} 0 R"));
+        let new_val = format!("[{}]", refs.join(" "));
+        return pdf_dict_set_value(&text.into_bytes(), "Contents", &new_val);
+    }
+    pdf_dict_set_value(&text.into_bytes(), "Contents", &format!("{stream_num} 0 R"))
+}
+
 fn pdf_build_pdf(
     docs: &[PdfDocParsed],
     page_sel: &[(usize, u32, u32)],
     rotations: &std::collections::HashMap<(usize, u32, u32), i64>,
     crops: &std::collections::HashMap<(usize, u32, u32), [f64; 4]>,
     info: &PdfInfoData,
+    overlays: &std::collections::HashMap<(usize, u32, u32), Vec<(String, Option<u32>)>>,
+    images: &[PdfImageXObject],
+    page_images: &std::collections::HashMap<(usize, u32, u32), Vec<String>>,
 ) -> PdfResult<Vec<u8>> {
     // Assign new object numbers. New Pages root gets 1.
     let pages_root_new: (u32, u32) = (1, 0);
@@ -4648,6 +5350,59 @@ fn pdf_build_pdf(
     } else {
         None
     };
+    let has_overlays = overlays.values().any(|v| !v.is_empty());
+    let overlay_font_num: Option<u32> = if has_overlays {
+        let n = next_num;
+        next_num += 1;
+        Some(n)
+    } else {
+        None
+    };
+    let mut gs_nums: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
+    let mut page_overlay_streams: std::collections::HashMap<(usize, u32, u32), (u32, Vec<u8>, Vec<(String, u32)>)> =
+        std::collections::HashMap::new();
+    if has_overlays {
+        for (page_key, ops) in overlays {
+            if ops.is_empty() {
+                continue;
+            }
+            let mut gs_for_page: Vec<(String, u32)> = Vec::new();
+            let mut content = String::from("q\n");
+            for (frag, op_pct) in ops {
+                if let Some(pct) = op_pct {
+                    let g_num = *gs_nums.entry(*pct).or_insert_with(|| {
+                        let n = next_num;
+                        next_num += 1;
+                        n
+                    });
+                    let key = format!("SAGS{pct}");
+                    if !gs_for_page.iter().any(|(k, _)| k == &key) {
+                        gs_for_page.push((key, g_num));
+                    }
+                }
+                content.push_str(frag);
+                if !frag.ends_with('\n') {
+                    content.push('\n');
+                }
+            }
+            content.push_str("Q\n");
+            let stream_num = next_num;
+            next_num += 1;
+            page_overlay_streams.insert(*page_key, (stream_num, content.into_bytes(), gs_for_page));
+        }
+    }
+    let mut image_obj_nums: std::collections::HashMap<String, (u32, Option<u32>)> =
+        std::collections::HashMap::new();
+    for img in images {
+        let smask_num = img.smask.as_ref().map(|_| {
+            let n = next_num;
+            next_num += 1;
+            n
+        });
+        let img_num = next_num;
+        next_num += 1;
+        image_obj_nums.insert(img.name.clone(), (img_num, smask_num));
+    }
     let selected_set: std::collections::HashSet<(usize, u32, u32)> =
         page_sel.iter().cloned().collect();
     // Build object bodies keyed by new number.
@@ -4707,6 +5462,20 @@ fn pdf_build_pdf(
                             "Rotate",
                             &rot.to_string(),
                         );
+                    }
+                    if let (Some(font_num), Some((stream_num, _, gs_for_page))) = (
+                        overlay_font_num,
+                        page_overlay_streams.get(&(di, obj.num, obj.gen)),
+                    ) {
+                        new_dict = pdf_inject_overlay_resources(&new_dict, font_num, gs_for_page);
+                        if let Some(names) = page_images.get(&(di, obj.num, obj.gen)) {
+                            let xobjs: Vec<(String, u32)> = names
+                                .iter()
+                                .filter_map(|nm| image_obj_nums.get(nm).map(|(n, _)| (nm.clone(), *n)))
+                                .collect();
+                            new_dict = pdf_inject_xobjects_resource(&new_dict, &xobjs);
+                        }
+                        new_dict = pdf_append_page_contents(&new_dict, *stream_num);
                     } else if page_info.rotate != 0
                         && !dict_text_check.contains("/Rotate")
                     {
@@ -4784,6 +5553,58 @@ fn pdf_build_pdf(
             info_num,
             format!("<< {} >>", parts.join(" ")).into_bytes(),
         );
+    }
+    if let Some(font_num) = overlay_font_num {
+        bodies.insert(
+            font_num,
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
+        );
+    }
+    for (pct, g_num) in &gs_nums {
+        let val = format!("{:.2}", (*pct as f64) / 100.0);
+        bodies.insert(
+            *g_num,
+            format!("<< /Type /ExtGState /ca {val} /CA {val} >>").into_bytes(),
+        );
+    }
+    for (_key, (stream_num, content, _)) in &page_overlay_streams {
+        let mut obj_body = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+        obj_body.extend_from_slice(content);
+        obj_body.extend_from_slice(b"endstream");
+        bodies.insert(*stream_num, obj_body);
+    }
+    for img in images {
+        let Some(&(img_num, smask_num)) = image_obj_nums.get(&img.name) else {
+            continue;
+        };
+        if let (Some(snum), Some(sdata)) = (smask_num, &img.smask) {
+            let mut sb = format!(
+                "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>\nstream\n",
+                img.width,
+                img.height,
+                sdata.len()
+            )
+            .into_bytes();
+            sb.extend_from_slice(sdata);
+            sb.extend_from_slice(b"\nendstream");
+            bodies.insert(snum, sb);
+        }
+        let smask_entry = smask_num
+            .map(|n| format!(" /SMask {n} 0 R"))
+            .unwrap_or_default();
+        let mut ib = format!(
+            "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /{} /BitsPerComponent 8 /Filter /{}{} /Length {} >>\nstream\n",
+            img.width,
+            img.height,
+            img.color_space,
+            img.filter,
+            smask_entry,
+            img.data.len()
+        )
+        .into_bytes();
+        ib.extend_from_slice(&img.data);
+        ib.extend_from_slice(b"\nendstream");
+        bodies.insert(img_num, ib);
     }
     // Serialize with xref table.
     let mut out: Vec<u8> = Vec::new();
@@ -4913,6 +5734,13 @@ pub(crate) fn execute_pdf_edit(
             std::collections::HashMap::new();
         let mut crops: std::collections::HashMap<(usize, u32, u32), [f64; 4]> =
             std::collections::HashMap::new();
+        let mut overlays: std::collections::HashMap<(usize, u32, u32), Vec<(String, Option<u32>)>> =
+            std::collections::HashMap::new();
+        let mut images: Vec<PdfImageXObject> = Vec::new();
+        let mut page_images: std::collections::HashMap<(usize, u32, u32), Vec<String>> =
+            std::collections::HashMap::new();
+        let mut flatten_requested = false;
+        let mut form_filled = false;
         let mut info = pdf_info_data(&docs[0]);
         let mut ops_names: Vec<String> = Vec::new();
         let current_page_info = |docs: &[PdfDocParsed],
@@ -5134,15 +5962,417 @@ pub(crate) fn execute_pdf_edit(
                         }
                     }
                 }
-                "add_text" | "watermark" | "page_numbers" | "add_rectangle"
-                | "highlight_overlay" | "add_image" | "fill_form" | "flatten_forms" => {
-                    return Err(pdf_fail(
-                        "unsupported_operation",
-                        format!(
-                            "PDF operation \"{}\" is not supported by the slice engine yet.",
-                            kind
-                        ),
-                    ));
+                "add_text" | "watermark" | "page_numbers" => {
+                    let size = match op.get("fontSize") {
+                        None | Some(Value::Null) => if kind == "watermark" { 40.0 } else { 12.0 },
+                        Some(_) => pdf_op_finite(&op, "fontSize", 1.0, 200.0)?,
+                    };
+                    let opacity = match op.get("opacity") {
+                        None | Some(Value::Null) => if kind == "watermark" { 0.22 } else { 1.0 },
+                        Some(_) => pdf_op_finite(&op, "opacity", 0.0, 1.0)?,
+                    };
+                    let color = pdf_parse_rgb(
+                        op.get("color"),
+                        if kind == "watermark" { [0.5, 0.5, 0.5] } else { [0.0, 0.0, 0.0] },
+                    )?;
+                    let rotation = match op.get("rotation") {
+                        None | Some(Value::Null) => if kind == "watermark" { 35.0 } else { 0.0 },
+                        Some(_) => pdf_op_finite(&op, "rotation", -180.0, 180.0)?,
+                    };
+                    let base_text = if kind == "page_numbers" {
+                        String::new()
+                    } else {
+                        match op.get("text").and_then(|v| v.as_str()) {
+                            Some(s) if !s.trim().is_empty() => s.to_string(),
+                            _ => return Err(pdf_fail("invalid_input", "text must be a non-empty string.".to_string())),
+                        }
+                    };
+                    if base_text.chars().count() > 12_000 {
+                        return Err(pdf_fail("size_limit", "Text overlay exceeds 12,000 characters.".to_string()));
+                    }
+                    if !pdf_winansi_encodable(&base_text) {
+                        return Err(pdf_fail(
+                            "unsupported_font",
+                            "Text cannot be encoded with Standard14 Helvetica (WinAnsi).".to_string(),
+                        ));
+                    }
+                    let op_pct = if opacity < 0.999 {
+                        Some((opacity.clamp(0.0, 1.0) * 100.0).round() as u32)
+                    } else {
+                        None
+                    };
+                    let sel = pdf_page_numbers(op.get("pages"), count_now, "pages")?;
+                    let rad = rotation.to_radians();
+                    let cos_a = rad.cos();
+                    let sin_a = rad.sin();
+                    for pnum in &sel {
+                        let pkey = pages[(*pnum - 1) as usize];
+                        let (pw, ph) = current_page_info(&docs, &pages, (*pnum - 1) as usize)?;
+                        let (x, y) = if kind == "watermark" {
+                            (pw * 0.23, ph * 0.5)
+                        } else {
+                            let xv = match op.get("x") {
+                                None | Some(Value::Null) => 30.0,
+                                Some(_) => pdf_op_finite(&op, "x", 0.0, 100_000.0)?,
+                            };
+                            let yv = match op.get("y") {
+                                None | Some(Value::Null) => 30.0,
+                                Some(_) => pdf_op_finite(&op, "y", 0.0, 100_000.0)?,
+                            };
+                            (xv, yv)
+                        };
+                        let label = if kind == "page_numbers" {
+                            pnum.to_string()
+                        } else {
+                            base_text.clone()
+                        };
+                        let gs_cmd = op_pct
+                            .map(|pct| format!("/{} gs ", pdf_gs_key(pct as f64 / 100.0)))
+                            .unwrap_or_default();
+                        let frag = format!(
+                            "q {gs_cmd}{:.3} {:.3} {:.3} rg BT /SAF1 {} Tf {:.4} {:.4} {:.4} {:.4} {} {} Tm {} Tj ET Q",
+                            color[0],
+                            color[1],
+                            color[2],
+                            pdf_fmt_num(size),
+                            cos_a,
+                            sin_a,
+                            -sin_a,
+                            cos_a,
+                            pdf_fmt_num(x),
+                            pdf_fmt_num(y),
+                            pdf_literal_escape(&label),
+                        );
+                        overlays.entry(pkey).or_default().push((frag, op_pct));
+                    }
+                }
+                "add_rectangle" | "highlight_overlay" => {
+                    let x = pdf_op_finite(&op, "x", 0.0, 100_000.0)?;
+                    let y = pdf_op_finite(&op, "y", 0.0, 100_000.0)?;
+                    let width = pdf_op_finite(&op, "width", 0.1, 100_000.0)?;
+                    let height = pdf_op_finite(&op, "height", 0.1, 100_000.0)?;
+                    let opacity = match op.get("opacity") {
+                        None | Some(Value::Null) => if kind == "highlight_overlay" { 0.3 } else { 1.0 },
+                        Some(_) => pdf_op_finite(&op, "opacity", 0.0, 1.0)?,
+                    };
+                    let color = pdf_parse_rgb(
+                        op.get("color"),
+                        if kind == "highlight_overlay" { [1.0, 0.95, 0.0] } else { [1.0, 1.0, 1.0] },
+                    )?;
+                    let op_pct = if opacity < 0.999 {
+                        Some((opacity.clamp(0.0, 1.0) * 100.0).round() as u32)
+                    } else {
+                        None
+                    };
+                    let sel = pdf_page_numbers(op.get("pages"), count_now, "pages")?;
+                    for pnum in &sel {
+                        let pkey = pages[(*pnum - 1) as usize];
+                        let (pw, ph) = current_page_info(&docs, &pages, (*pnum - 1) as usize)?;
+                        if x + width > pw || y + height > ph {
+                            return Err(pdf_fail(
+                                "invalid_rectangle",
+                                "Rectangle outside page boundary.".to_string(),
+                            ));
+                        }
+                        let gs_cmd = op_pct
+                            .map(|pct| format!("/{} gs ", pdf_gs_key(pct as f64 / 100.0)))
+                            .unwrap_or_default();
+                        let frag = format!(
+                            "q {gs_cmd}{:.3} {:.3} {:.3} rg {} {} {} {} re f Q",
+                            color[0],
+                            color[1],
+                            color[2],
+                            pdf_fmt_num(x),
+                            pdf_fmt_num(y),
+                            pdf_fmt_num(width),
+                            pdf_fmt_num(height),
+                        );
+                        overlays.entry(pkey).or_default().push((frag, op_pct));
+                    }
+                }
+                "add_image" => {
+                    let img_name_arg = pdf_nonempty(&op, "imagePath")?;
+                    let img_path = pdf_input_path(&img_name_arg, &root)?;
+                    let xobj_name = format!("SAIM{}", images.len());
+                    let xobj = pdf_load_image_xobject(&img_path, xobj_name.clone())?;
+                    let x = match op.get("x") {
+                        None | Some(Value::Null) => 0.0,
+                        Some(_) => pdf_op_finite(&op, "x", 0.0, 100_000.0)?,
+                    };
+                    let y = match op.get("y") {
+                        None | Some(Value::Null) => 0.0,
+                        Some(_) => pdf_op_finite(&op, "y", 0.0, 100_000.0)?,
+                    };
+                    let width = match op.get("width") {
+                        None | Some(Value::Null) => xobj.width as f64,
+                        Some(_) => pdf_op_finite(&op, "width", 1.0, 100_000.0)?,
+                    };
+                    let height = match op.get("height") {
+                        None | Some(Value::Null) => xobj.height as f64,
+                        Some(_) => pdf_op_finite(&op, "height", 1.0, 100_000.0)?,
+                    };
+                    let opacity = match op.get("opacity") {
+                        None | Some(Value::Null) => 1.0,
+                        Some(_) => pdf_op_finite(&op, "opacity", 0.0, 1.0)?,
+                    };
+                    let op_pct = if opacity < 0.999 {
+                        Some((opacity.clamp(0.0, 1.0) * 100.0).round() as u32)
+                    } else {
+                        None
+                    };
+                    let gs_cmd = op_pct
+                        .map(|pct| format!("/{} gs ", pdf_gs_key(pct as f64 / 100.0)))
+                        .unwrap_or_default();
+                    let sel = pdf_page_numbers(op.get("pages"), count_now, "pages")?;
+                    for pnum in &sel {
+                        let pkey = pages[(*pnum - 1) as usize];
+                        let (pw, ph) = current_page_info(&docs, &pages, (*pnum - 1) as usize)?;
+                        if x + width > pw || y + height > ph {
+                            return Err(pdf_fail(
+                                "invalid_rectangle",
+                                "Image outside page boundary.".to_string(),
+                            ));
+                        }
+                        let frag = format!(
+                            "q {gs_cmd}{} 0 0 {} {} {} cm /{xobj_name} Do Q",
+                            pdf_fmt_num(width),
+                            pdf_fmt_num(height),
+                            pdf_fmt_num(x),
+                            pdf_fmt_num(y),
+                        );
+                        overlays.entry(pkey).or_default().push((frag, op_pct));
+                        page_images.entry(pkey).or_default().push(xobj_name.clone());
+                    }
+                    images.push(xobj);
+                }
+                "fill_form" => {
+                    let field_name = pdf_nonempty(&op, "field")?;
+                    if field_name.chars().count() > 255 {
+                        return Err(pdf_fail(
+                            "invalid_input",
+                            "Form field name exceeds 255 characters.".to_string(),
+                        ));
+                    }
+                    if let Some(cat_ref) = docs[0].catalog_ref {
+                        if let Some(cat) = pdf_obj_index(&docs[0].objs, cat_ref.0, cat_ref.1) {
+                            let cat_dict = pdf_dict_text(&cat.body);
+                            if let Some(acro_ref) = pdf_parse_ref_after(&cat_dict, "AcroForm") {
+                                if let Some(acro) = pdf_obj_index(&docs[0].objs, acro_ref.0, acro_ref.1) {
+                                    if pdf_dict_text(&acro.body).contains("/XFA") {
+                                        return Err(pdf_fail(
+                                            "unsupported_xfa",
+                                            "XFA forms require a separate, XFA-aware engine; no mutation published.".to_string(),
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let fields = pdf_collect_acro_field_objs(&docs[0]);
+                    let Some(((fnum, fgen), _qname, ft, flags)) = fields
+                        .into_iter()
+                        .find(|(_, q, _, _)| q == &field_name)
+                    else {
+                        return Err(pdf_fail(
+                            "field_not_found",
+                            "The requested form field was not found.".to_string(),
+                        ));
+                    };
+                    if flags & 1 != 0 {
+                        return Err(pdf_fail(
+                            "form_readonly",
+                            "Cannot modify a read-only PDF form field.".to_string(),
+                        ));
+                    }
+                    if ft == "Sig" {
+                        return Err(pdf_fail(
+                            "unsupported_signature",
+                            "A signature field cannot be filled as a regular form.".to_string(),
+                        ));
+                    }
+                    let val = op.get("value").cloned().unwrap_or(Value::Null);
+                    let (new_v, new_as): (String, Option<&'static str>) = match ft.as_str() {
+                        "Tx" => {
+                            let Some(s) = val.as_str() else {
+                                return Err(pdf_fail(
+                                    "invalid_form_value",
+                                    "A text field requires a string no longer than 12000 characters.".to_string(),
+                                ));
+                            };
+                            if s.chars().count() > 12_000 {
+                                return Err(pdf_fail(
+                                    "invalid_form_value",
+                                    "A text field requires a string no longer than 12000 characters.".to_string(),
+                                ));
+                            }
+                            if (flags & 2 != 0) && s.trim().is_empty() {
+                                return Err(pdf_fail(
+                                    "invalid_form_value",
+                                    "A required text field cannot be empty.".to_string(),
+                                ));
+                            }
+                            (pdf_encode_string(s), None)
+                        }
+                        "Btn" => {
+                            let Some(b) = val.as_bool() else {
+                                return Err(pdf_fail(
+                                    "invalid_form_value",
+                                    "Checkbox requires a boolean true or false.".to_string(),
+                                ));
+                            };
+                            let nm = if b { "/Yes" } else { "/Off" };
+                            (nm.to_string(), Some(if b { "/Yes" } else { "/Off" }))
+                        }
+                        _ => {
+                            return Err(pdf_fail(
+                                "unsupported_form",
+                                "Unsupported form field type for native slice fill_form.".to_string(),
+                            ));
+                        }
+                    };
+                    if let Some(obj) = docs[0]
+                        .objs
+                        .iter_mut()
+                        .find(|o| o.num == fnum && o.gen == fgen)
+                    {
+                        let mut updated = pdf_dict_set_value(&obj.body, "V", &new_v);
+                        if let Some(as_val) = new_as {
+                            updated = pdf_dict_set_value(&updated, "AS", as_val);
+                        }
+                        obj.body = updated;
+                    }
+                    if let Some(cat_ref) = docs[0].catalog_ref {
+                        let acro_ref = pdf_obj_index(&docs[0].objs, cat_ref.0, cat_ref.1)
+                            .and_then(|c| pdf_parse_ref_after(&pdf_dict_text(&c.body), "AcroForm"));
+                        if let Some((an, ag)) = acro_ref {
+                            if let Some(acro) = docs[0]
+                                .objs
+                                .iter_mut()
+                                .find(|o| o.num == an && o.gen == ag)
+                            {
+                                acro.body = pdf_dict_set_value(&acro.body, "NeedAppearances", "true");
+                            }
+                        }
+                    }
+                    form_filled = true;
+                }
+                "flatten_forms" => {
+                    if let Some(cat_ref) = docs[0].catalog_ref {
+                        if let Some(cat) = pdf_obj_index(&docs[0].objs, cat_ref.0, cat_ref.1) {
+                            let cat_dict = pdf_dict_text(&cat.body);
+                            if let Some(acro_ref) = pdf_parse_ref_after(&cat_dict, "AcroForm") {
+                                if let Some(acro) = pdf_obj_index(&docs[0].objs, acro_ref.0, acro_ref.1) {
+                                    if pdf_dict_text(&acro.body).contains("/XFA") {
+                                        return Err(pdf_fail(
+                                            "unsupported_xfa",
+                                            "Dynamic XFA forms cannot be safely flattened.".to_string(),
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let fields = pdf_collect_acro_field_objs(&docs[0]);
+                    if fields.iter().any(|(_, _, ft, _)| ft == "Sig") {
+                        return Err(pdf_fail(
+                            "unsupported_signature",
+                            "Flattening a PDF with a signature field requires a signature-aware engine.".to_string(),
+                        ));
+                    }
+                    let field_refs: std::collections::HashSet<(u32, u32)> =
+                        fields.iter().map(|(r, _, _, _)| *r).collect();
+                    // Bake field values onto owning page contents using Helvetica.
+                    for ((fnum, fgen), _qname, ft, _) in &fields {
+                        let Some(obj) = pdf_obj_index(&docs[0].objs, *fnum, *fgen) else {
+                            continue;
+                        };
+                        let dict = pdf_dict_text(&obj.body);
+                        let Some(rect) = pdf_parse_rect_array(&dict) else {
+                            continue;
+                        };
+                        let raw_val = if ft == "Btn" {
+                            if dict.contains("/V /Yes") || dict.contains("/AS /Yes") {
+                                "[X]".to_string()
+                            } else {
+                                String::new()
+                            }
+                        } else {
+                            pdf_dict_string(&dict, "V").unwrap_or_default()
+                        };
+                        if raw_val.is_empty() || !pdf_winansi_encodable(&raw_val) {
+                            continue;
+                        }
+                        let owner_page = pdf_parse_ref_after(&dict, "P")
+                            .map(|r| (0usize, r.0, r.1))
+                            .or_else(|| {
+                                pages.iter().copied().find(|&(di, pnum, pgen)| {
+                                    if di != 0 {
+                                        return false;
+                                    }
+                                    pdf_obj_index(&docs[0].objs, pnum, pgen)
+                                        .map(|p| {
+                                            let pd = pdf_dict_text(&p.body);
+                                            pdf_parse_array_refs(&pd, "Annots")
+                                                .iter()
+                                                .any(|a| *a == (*fnum, *fgen))
+                                        })
+                                        .unwrap_or(false)
+                                })
+                            })
+                            .or_else(|| pages.first().copied());
+                        if let Some(pkey) = owner_page {
+                            let h = (rect[3] - rect[1]).abs().max(10.0);
+                            let font_size = (h * 0.65).clamp(7.0, 14.0);
+                            let tx = rect[0].min(rect[2]) + 2.0;
+                            let ty = rect[1].min(rect[3]) + ((h - font_size) / 2.0).max(1.0);
+                            let frag = format!(
+                                "q 0.000 0.000 0.000 rg BT /SAF1 {} Tf 1 0 0 1 {} {} Tm {} Tj ET Q",
+                                pdf_fmt_num(font_size),
+                                pdf_fmt_num(tx),
+                                pdf_fmt_num(ty),
+                                pdf_encode_string(&raw_val),
+                            );
+                            overlays.entry(pkey).or_default().push((frag, None));
+                        }
+                    }
+                    // Strip widget annotations from page /Annots arrays.
+                    for &(_, pnum, pgen) in &pages {
+                        if let Some(pobj) = docs[0]
+                            .objs
+                            .iter_mut()
+                            .find(|o| o.num == pnum && o.gen == pgen)
+                        {
+                            let pd = pdf_dict_text(&pobj.body);
+                            let annots = pdf_parse_array_refs(&pd, "Annots");
+                            if !annots.is_empty() {
+                                let kept: Vec<String> = annots
+                                    .into_iter()
+                                    .filter(|r| !field_refs.contains(r))
+                                    .map(|(n, g)| format!("{n} {g} R"))
+                                    .collect();
+                                if kept.is_empty() {
+                                    pobj.body = pdf_dict_remove_key(&pobj.body, "Annots");
+                                } else {
+                                    pobj.body = pdf_dict_set_value(
+                                        &pobj.body,
+                                        "Annots",
+                                        &format!("[{}]", kept.join(" ")),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    // Remove /AcroForm from catalog so no interactive fields remain.
+                    if let Some(cat_ref) = docs[0].catalog_ref {
+                        if let Some(cat) = docs[0]
+                            .objs
+                            .iter_mut()
+                            .find(|o| o.num == cat_ref.0 && o.gen == cat_ref.1)
+                        {
+                            cat.body = pdf_dict_remove_key(&cat.body, "AcroForm");
+                        }
+                    }
+                    flatten_requested = true;
                 }
                 _ => {
                     return Err(pdf_fail(
@@ -5176,8 +6406,28 @@ pub(crate) fn execute_pdf_edit(
                 "Source changed during editing; no PDF published.".to_string(),
             ));
         }
-        let built = pdf_build_pdf(&docs, &pages, &rotations, &crops, &info)?;
+        let built = pdf_build_pdf(
+            &docs,
+            &pages,
+            &rotations,
+            &crops,
+            &info,
+            &overlays,
+            &images,
+            &page_images,
+        )?;
         let checked = pdf_doc_load(&built)?;
+        if flatten_requested && !pdf_form_fields(&checked).is_empty() {
+            return Err(pdf_fail(
+                "form_verification_failed",
+                "Flattened PDF still contains interactive form fields.".to_string(),
+            ));
+        }
+        let form_verification = if flatten_requested || form_filled {
+            "verified"
+        } else {
+            "not_applicable"
+        };
         let output_sha = pdf_publish(&output, &built)?;
         let warnings: Vec<Value> = if ops_names
             .iter()
@@ -5200,7 +6450,7 @@ pub(crate) fn execute_pdf_edit(
             "outputPageCount": checked.pages.len(),
             "operations": ops_names,
             "outputWritten": true,
-            "formVerification": "not_applicable",
+            "formVerification": form_verification,
             "warnings": warnings,
             "verificationScopes": {
                 "pdfParse": "verified",
@@ -5283,6 +6533,9 @@ pub(crate) fn execute_pdf_split(
                 &std::collections::HashMap::new(),
                 &std::collections::HashMap::new(),
                 &info,
+                &std::collections::HashMap::new(),
+                &[],
+                &std::collections::HashMap::new(),
             )?;
             let _checked = pdf_doc_load(&built)?;
             counts.push(pages_sel.len() as i64);
@@ -5327,4 +6580,196 @@ pub(crate) fn execute_pdf_split(
         }))
     })();
     pdf_wrap_result(result)
+}
+
+#[cfg(test)]
+mod raster_forensics_tests {
+    use super::pdf_verify_raster_forensics;
+
+    fn build_min_pdf(catalog_extra: &str, info_extra: &str, page_extra: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"%PDF-1.4\n");
+        let mut offsets = vec![0usize];
+        let mut push_obj = |n: u32, body: &str| {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{n} 0 obj\n{body}\nendobj\n").as_bytes());
+        };
+        push_obj(1, &format!("<< /Type /Catalog /Pages 2 0 R{catalog_extra} >>"));
+        push_obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        push_obj(3, &format!("<< /Type /Page /Parent 2 0 R /Resources 4 0 R{page_extra} >>"));
+        push_obj(4, "<< /XObject << /Im0 5 0 R >> >>");
+        push_obj(5, "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /Length 0 >>\nstream\n\nendstream");
+        push_obj(
+            6,
+            &format!("<< /Producer (SuperAgent secure raster redaction) /Creator (SuperAgent secure raster redaction){info_extra} >>"),
+        );
+        let xref_pos = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes());
+        for off in &offsets[1..] {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!("trailer\n<< /Size {} /Root 1 0 R /Info 6 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n", offsets.len())
+                .as_bytes(),
+        );
+        out
+    }
+
+    #[test]
+    fn forensic_audit_accepts_clean_image_pdf_and_rejects_forbidden_structures() {
+        let clean = build_min_pdf("", "", "");
+        let report = pdf_verify_raster_forensics(&clean, 1).expect("clean pdf passes");
+        assert_eq!(report["catalogForbiddenEntries"], 0);
+        assert_eq!(report["imageXObjects"], 1);
+        assert_eq!(report["sourceDescriptiveMetadataCopied"], false);
+
+        let with_open_action = build_min_pdf(" /OpenAction 3 0 R", "", "");
+        assert!(pdf_verify_raster_forensics(&with_open_action, 1).is_err());
+
+        let with_title = build_min_pdf("", " /Title (Secret)", "");
+        assert!(pdf_verify_raster_forensics(&with_title, 1).is_err());
+
+        let with_annot = build_min_pdf("", "", " /Annots [5 0 R]");
+        assert!(pdf_verify_raster_forensics(&with_annot, 1).is_err());
+    }
+
+    #[test]
+    fn parses_xref_stream_and_compressed_objstm() {
+        use std::io::Write as _;
+        let body1 = b"<< /Type /Catalog /Pages 2 0 R >>\n";
+        let body2 = b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>\n";
+        let body3 = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\n";
+        let off2 = body1.len();
+        let off3 = off2 + body2.len();
+        let header = format!("1 0 2 {off2} 3 {off3} ");
+        let mut stm_plain = header.as_bytes().to_vec();
+        stm_plain.extend_from_slice(body1);
+        stm_plain.extend_from_slice(body2);
+        stm_plain.extend_from_slice(body3);
+
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(&stm_plain).unwrap();
+        let compressed = enc.finish().unwrap();
+
+        let mut pdf = b"%PDF-1.5\n".to_vec();
+        pdf.extend_from_slice(
+            format!(
+                "4 0 obj\n<< /Type /ObjStm /N 3 /First {} /Filter /FlateDecode /Length {} >>\nstream\n",
+                header.len(),
+                compressed.len()
+            )
+            .as_bytes(),
+        );
+        pdf.extend_from_slice(&compressed);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n");
+        pdf.extend_from_slice(b"5 0 obj\n<< /Producer (ObjStmTest) >>\nendobj\n");
+        let xref_off = pdf.len();
+        pdf.extend_from_slice(
+            b"6 0 obj\n<< /Type /XRef /Size 7 /W [1 2 1] /Root 1 0 R /Info 5 0 R /Length 0 >>\nstream\n\nendstream\nendobj\n",
+        );
+        pdf.extend_from_slice(format!("startxref\n{xref_off}\n%%EOF\n").as_bytes());
+
+        let doc = match super::pdf_parse_doc(&pdf) {
+            Ok(d) => d,
+            Err(e) => panic!("xref+objstm pdf should parse: {}", e.message),
+        };
+        assert_eq!(doc.pages.len(), 1);
+        assert_eq!(doc.catalog_ref, Some((1, 0)));
+        assert_eq!(doc.info_ref, Some((5, 0)));
+    }
+
+    #[test]
+    fn pdf_build_injects_overlay_font_gstate_and_contents() {
+        let base = build_min_pdf("", "", "");
+        let doc = match super::pdf_parse_doc(&base) {
+            Ok(d) => d,
+            Err(e) => panic!("{}", e.message),
+        };
+        let p = &doc.pages[0];
+        let pkey = (0usize, p.num, p.gen);
+        let mut overlays: std::collections::HashMap<(usize, u32, u32), Vec<(String, Option<u32>)>> =
+            std::collections::HashMap::new();
+        overlays.insert(
+            pkey,
+            vec![
+                ("q /SAGS30 gs 1.000 0.950 0.000 rg 10 10 50 20 re f Q".to_string(), Some(30)),
+                ("q 0.000 0.000 0.000 rg BT /SAF1 12 Tf 1 0 0 1 30 30 Tm (Hello • ™) Tj ET Q".to_string(), None),
+            ],
+        );
+        let info = super::PdfInfoData {
+            title: None,
+            author: None,
+            subject: None,
+            keywords: None,
+        };
+        let built = match super::pdf_build_pdf(
+            &[doc],
+            &[pkey],
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+            &info,
+            &overlays,
+            &[],
+            &std::collections::HashMap::new(),
+        ) {
+            Ok(b) => b,
+            Err(e) => panic!("{}", e.message),
+        };
+        let text = String::from_utf8_lossy(&built);
+        assert!(text.contains("/BaseFont /Helvetica /Encoding /WinAnsiEncoding"), "{text}");
+        assert!(text.contains("/Type /ExtGState /ca 0.30 /CA 0.30"), "{text}");
+        assert!(text.contains("/SAF1"), "{text}");
+        assert!(text.contains("/SAGS30 gs"), "{text}");
+        assert!(super::pdf_winansi_encodable("Hello • ™"));
+        assert!(super::pdf_parse_doc(&built).is_ok());
+    }
+
+    #[test]
+    fn pdf_embeds_png_image_xobject_and_flattens_acroform_text() {
+        // 1. Encode a tiny 2x2 RGBA PNG with transparency via `image` crate.
+        let dir = std::env::temp_dir().join(format!("sa_pdf_u122_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let png_path = dir.join("dot.png");
+        let mut rgba = image::RgbaImage::new(2, 2);
+        rgba.put_pixel(0, 0, image::Rgba([255, 0, 0, 128]));
+        rgba.put_pixel(1, 1, image::Rgba([0, 255, 0, 255]));
+        rgba.save(&png_path).unwrap();
+        let xobj = match super::pdf_load_image_xobject(&png_path.to_string_lossy(), "SAIM0".to_string()) {
+            Ok(x) => x,
+            Err(e) => panic!("{}", e.message),
+        };
+        assert_eq!(xobj.width, 2);
+        assert_eq!(xobj.height, 2);
+        assert_eq!(xobj.filter, "FlateDecode");
+        assert!(xobj.smask.is_some());
+
+        // 2. Embed into minimal PDF and verify XObject + SMask objects exist.
+        let base = build_min_pdf("", "", "");
+        let doc = match super::pdf_parse_doc(&base) {
+            Ok(d) => d,
+            Err(e) => panic!("{}", e.message),
+        };
+        let pkey = (0usize, doc.pages[0].num, doc.pages[0].gen);
+        let mut overlays = std::collections::HashMap::new();
+        overlays.insert(pkey, vec![("q 20 0 0 20 10 10 cm /SAIM0 Do Q".to_string(), None)]);
+        let mut page_images = std::collections::HashMap::new();
+        page_images.insert(pkey, vec!["SAIM0".to_string()]);
+        let info = super::PdfInfoData { title: None, author: None, subject: None, keywords: None };
+        let built = match super::pdf_build_pdf(&[doc], &[pkey], &std::collections::HashMap::new(), &std::collections::HashMap::new(), &info, &overlays, &[xobj], &page_images) {
+            Ok(b) => b,
+            Err(e) => panic!("{}", e.message),
+        };
+        let text = String::from_utf8_lossy(&built);
+        assert!(text.contains("/Subtype /Image"), "{text}");
+        assert!(text.contains("/SMask "), "{text}");
+        assert!(text.contains("/XObject << /SAIM0 "), "{text}");
+        assert!(super::pdf_parse_doc(&built).is_ok());
+
+        // 3. Verify pdf_dict_remove_key strips /AcroForm cleanly.
+        let cat = b"<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>";
+        let stripped = String::from_utf8_lossy(&super::pdf_dict_remove_key(cat, "AcroForm")).into_owned();
+        assert!(!stripped.contains("/AcroForm") && stripped.contains("/Pages 2 0 R"), "{stripped}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

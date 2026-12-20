@@ -8,13 +8,12 @@
 use rune::{Context, Source, Sources, Vm};
 use crate::time_context::TimeSnapshot;
 pub(crate) use crate::service_tools::{svc_int_of, svc_now_ms};
-pub(crate) use crate::selfdev_tools::{selfdev_config, selfdev_event_get};
 pub(crate) use crate::browser_tools::{vis_home_dir};
 pub(crate) use crate::browser_tools::{
-    cdp_coord_sha_hex, cdp_listening_pid, ms_to_iso8601, run_hidden_full, run_ps_encoded,
+    cdp_coord_sha_hex, ms_to_iso8601, run_hidden_full, run_ps_encoded,
 };
-pub(crate) use crate::plugin_tools::{pl_as_string, pl_content_matches, pl_split_shell_words};
-pub(crate) use crate::shared_tools::{acquire_write_lock, redact_memory_secrets, redact_memory_secrets_cap, release_write_lock, slash_norm_path};
+pub(crate) use crate::plugin_tools::{pl_as_string, pl_content_matches};
+pub(crate) use crate::shared_tools::{acquire_write_lock, redact_memory_secrets_cap, release_write_lock, slash_norm_path};
 pub(crate) use crate::bg_tools::{bg_poll_all, BgProc, BgSnapshot, hidden_command, run_hidden};
 pub(crate) use crate::mcp_tools::{McpMetricEntry, McpSession};
 pub(crate) use crate::lifecycle_tools::{
@@ -28,13 +27,12 @@ pub(crate) use crate::http_schedule::{
 pub(crate) use crate::turn_journal::*;
 pub use crate::turn_journal::{broadcast_event_json, replay_frames, subscribe_events, unsubscribe_events};
 pub(crate) use crate::rune_natives::*;
-pub(crate) use crate::misc_tools::{load_model_config_json, normalized_project_path, path_last_segment, path_parent_segment, session_team_binding, sha256_hex, team_actor_session_team, iso_canonical, iso_from_ms, iso_parse_ms, PLUGIN_DEFAULT_TIMEOUT_MS, PLUGIN_KINDS, PLUGIN_KNOWN_EVENTS, PLUGIN_KNOWN_PROMPT_SLOTS, PLUGIN_SCHEMA_V2};
+pub(crate) use crate::misc_tools::{load_model_config_json, normalized_project_path, path_last_segment, path_parent_segment, session_team_binding, sha256_hex, team_actor_session_team, iso_from_ms, PLUGIN_DEFAULT_TIMEOUT_MS, PLUGIN_KINDS, PLUGIN_KNOWN_EVENTS, PLUGIN_KNOWN_PROMPT_SLOTS, PLUGIN_SCHEMA_V2};
 pub(crate) use crate::exec_helpers::{
-    resolve_against_workspace, run_argv, run_shell_command, search_workspace,
+    resolve_against_workspace, run_argv,
 };
 pub(crate) use crate::dispatch::execute_tool;
 pub(crate) use crate::proc_helpers::{get_process_details, is_protected_process, kill_process_tree, kill_specific_process, remove_background_record, taskkill_sync};
-pub(crate) use crate::http_schedule::execute_schedule;
 pub(crate) use crate::policy::*;
 pub(crate) use crate::compaction::{content_text_of, load_history_messages, maybe_compact, read_archived_tool_output, session_file_path, strip_old_tool_results};
 #[cfg(test)]
@@ -44,6 +42,7 @@ use crate::browser_tools::{CdpDialogEntry};
 pub(crate) use crate::team_tools::{team_arg_string};
 use serde_json::{Value};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 #[cfg(test)]
 use crate::cli_bridge_tools::{cli_jobs_store, cli_sessions_store};
@@ -110,6 +109,7 @@ pub(crate) struct SubTypeDef {
 }
 
 #[derive(Clone)]
+#[allow(dead_code)]
 pub(crate) struct SubRecord {
     pub(crate) id: String,
     pub(crate) parent_session: String,
@@ -119,6 +119,9 @@ pub(crate) struct SubRecord {
     pub(crate) result: Option<String>,
     pub(crate) inbox: Vec<String>,
     pub(crate) file_scope: Vec<String>,
+    pub(crate) parent_subagent_id: Option<String>,
+    pub(crate) abort_flag: Arc<AtomicBool>,
+    pub(crate) last_activity_ms: Arc<std::sync::atomic::AtomicI64>,
 }
 
 #[derive(Clone)]
@@ -129,6 +132,8 @@ pub(crate) struct SubContext {
     pub(crate) file_scope: Vec<String>,
     pub(crate) instance_id: String,
     pub(crate) team_id: Option<String>,
+    pub(crate) abort_flag: Option<Arc<AtomicBool>>,
+    pub(crate) last_activity_ms: Option<Arc<std::sync::atomic::AtomicI64>>,
 }
 
 pub(crate) struct PendingQuestion {
@@ -171,6 +176,7 @@ pub(crate) struct HostState {
     pub(crate) sub_counter: u64,
     stale_cleaned: i64,
     pub(crate) session_teams: Vec<(String, String)>,
+    pub(crate) lead_agent_ids: Vec<(String, String)>,
     pub(crate) session_modes: Vec<(String, String)>,
     pub(crate) cursor_positions: Vec<(String, (f64, f64))>,
     pub(crate) cursor_scripts: Vec<(String, String)>,
@@ -179,6 +185,7 @@ pub(crate) struct HostState {
     pub(crate) cdp_snapshots: Vec<(String, Vec<Value>, Vec<Value>)>,
     session_time_zones: Vec<(String, String)>,
     time_snapshots: Vec<(String, TimeSnapshot)>,
+    pub(crate) active_dev_hook: Option<String>,
 }
 
 static STATE: OnceLock<Mutex<HostState>> = OnceLock::new();
@@ -263,6 +270,18 @@ pub(crate) fn stale_cleaned_add(n: i64) {
 
 pub(crate) fn stale_cleaned_get() -> i64 {
     state().lock().unwrap().stale_cleaned
+}
+
+pub(crate) fn lead_agent_id_for_session(session_id: &str) -> String {
+    let mut guard = state().lock().unwrap();
+    if let Some((_, aid)) = guard.lead_agent_ids.iter().find(|(s, _)| s == session_id) {
+        return aid.clone();
+    }
+    let aid = format!("agent_{}", crate::rune_natives::rand_hex(8));
+    guard
+        .lead_agent_ids
+        .push((session_id.to_string(), aid.clone()));
+    aid
 }
 
 pub(crate) fn bind_session_team(session_id: &str, team_id: &str) {
@@ -395,6 +414,7 @@ pub(crate) fn state() -> &'static Mutex<HostState> {
             sub_counter: 0,
             stale_cleaned: 0,
             session_teams: Vec::new(),
+            lead_agent_ids: Vec::new(),
             session_modes: Vec::new(),
             cursor_positions: Vec::new(),
             cursor_scripts: Vec::new(),
@@ -403,6 +423,7 @@ pub(crate) fn state() -> &'static Mutex<HostState> {
             cdp_snapshots: Vec::new(),
             session_time_zones: Vec::new(),
             time_snapshots: Vec::new(),
+            active_dev_hook: None,
         })
     })
 }
@@ -423,6 +444,7 @@ pub fn configure(config: CoreConfig, argv: Vec<String>) {
     guard.mcp_sessions.clear();
     guard.mcp_metrics.clear();
     guard.mcp_errors.clear();
+    guard.active_dev_hook = None;
     guard.session_grants.clear();
     guard.session_env_grants.clear();
     guard.session_file_write_grants.clear();
@@ -433,6 +455,7 @@ pub fn configure(config: CoreConfig, argv: Vec<String>) {
     guard.running_sessions.clear();
     guard.stale_cleaned = 0;
     guard.session_teams.clear();
+    guard.lead_agent_ids.clear();
     guard.cdp_snapshots.clear();
     guard.session_time_zones.clear();
     guard.time_snapshots.clear();
@@ -733,7 +756,8 @@ CREATE TABLE IF NOT EXISTS file_locks_current (
   line_range TEXT,
   is_intent_soft_lock INTEGER NOT NULL DEFAULT 0,
   remote_node_id TEXT,
-  terminal_type TEXT
+  terminal_type TEXT,
+  heartbeat_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_file_locks_session ON file_locks_current(session_id);
 CREATE INDEX IF NOT EXISTS idx_file_locks_expires ON file_locks_current(expires_at);

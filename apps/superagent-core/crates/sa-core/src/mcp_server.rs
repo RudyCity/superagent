@@ -472,7 +472,7 @@ fn gateway_search(args: &Value) -> (String, bool) {
                 continue;
             }
             let desc = tool.get("description").and_then(|v| v.as_str()).unwrap_or("");
-            let hay = format!("{name} {desc}").to_lowercase();
+            let _hay = format!("{name} {desc}").to_lowercase();
             let mut score: i64 = 0;
             for needle in &needles {
                 if needle.is_empty() {
@@ -711,6 +711,40 @@ fn mcp_execute_inner(name: &str, args: &Value, depth: u32, workspace_hint: Optio
                 false,
             );
         }
+        "superagent_lifecycle" | "superagent_lifecycle_status" => {
+            use sha2::{Digest as _, Sha256};
+            let sha_hex = |input: &str| -> String {
+                Sha256::digest(input.as_bytes())
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect()
+            };
+            let sid = mcp_session_id();
+            let actor = std::env::var("SUPERAGENT_MCP_ACTOR")
+                .ok()
+                .filter(|v| v.starts_with("mcp:") && v.len() == 68)
+                .unwrap_or_else(|| format!("mcp:{}", sha_hex(&format!("stdio-actor:{sid}"))));
+            let principal = std::env::var("SUPERAGENT_MCP_PRINCIPAL")
+                .ok()
+                .filter(|v| v.starts_with("principal:") && v.len() == 74)
+                .unwrap_or_else(|| format!("principal:{}", sha_hex("stdio-principal:local")));
+            let action = if name == "superagent_lifecycle_status" {
+                "status"
+            } else {
+                args.get("action").and_then(|v| v.as_str()).unwrap_or("")
+            };
+            let config_dir = std::path::PathBuf::from(&crate::host::current_config().config_dir);
+            let ctx = crate::daemon_exec::ExternalLifecycleContext {
+                workspace: workspace.clone(),
+                actor,
+                principal,
+                admin: false,
+            };
+            return match crate::daemon_exec::external_lifecycle_action(&config_dir, action, args, &ctx) {
+                Ok(v) => (serde_json::to_string(&v).unwrap_or_default(), false),
+                Err(e) => (e, true),
+            };
+        }
         "superagent_get_token_usage" => {
             let total_chars: i64 = crate::host::open_rw()
                 .ok()
@@ -796,6 +830,14 @@ fn mcp_execute_inner(name: &str, args: &Value, depth: u32, workspace_hint: Optio
     // Adapted mappings (MCP singular/plural shapes -> Core tool args).
     let adapted: Option<(&'static str, Value)> = match name {
         "superagent_exec_command" => {
+            if let Some(cmd_id) = args.get("commandId").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                let offset = args.get("offsetBytes").and_then(|v| v.as_i64()).unwrap_or(0);
+                let max_bytes = args.get("maxBytes").and_then(|v| v.as_i64()).unwrap_or(12_000);
+                return read_command_output_page(cmd_id, &workspace, offset, max_bytes);
+            }
+            if args.get("command").and_then(|v| v.as_str()).unwrap_or("").trim().is_empty() {
+                return ("Error: 'command' or 'commandId' is required.".to_string(), true);
+            }
             let mut m = Map::new();
             m.insert("command".to_string(), args.get("command").cloned().unwrap_or(Value::Null));
             if let Some(t) = args.get("timeoutMs").or_else(|| args.get("timeout")) {
@@ -959,6 +1001,118 @@ fn mcp_execute_inner(name: &str, args: &Value, depth: u32, workspace_hint: Optio
             Some(("team_task", Value::Object(m)))
         }
         "superagent_memory_search" => Some(("remember_recall", strip_routing_keys(args))),
+        "superagent_core_status" => {
+            let mut m = strip_routing_keys(args).as_object().cloned().unwrap_or_default();
+            m.insert("action".to_string(), Value::String("status".to_string()));
+            Some(("manage_core", Value::Object(m)))
+        }
+        "superagent_core_plan" => {
+            let mut m = Map::new();
+            m.insert("action".to_string(), Value::String("plan".to_string()));
+            if let Some(target_action) = args.get("action").cloned() {
+                m.insert("targetAction".to_string(), target_action);
+            }
+            if let Some(port) = args.get("port").cloned() {
+                m.insert("port".to_string(), port);
+            }
+            Some(("manage_core", Value::Object(m)))
+        }
+        "superagent_core_restart" | "superagent_core_rollback" | "superagent_core_drain" => {
+            let act = name.strip_prefix("superagent_core_").unwrap_or("status");
+            let mut m = strip_routing_keys(args).as_object().cloned().unwrap_or_default();
+            m.insert("action".to_string(), Value::String(act.to_string()));
+            Some(("manage_core", Value::Object(m)))
+        }
+        "superagent_services_status" => {
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("status");
+            let read_only = matches!(
+                action,
+                "status" | "inventory" | "owner_status" | "doctor" | "health" | "dashboard" | "logs" | "profile" | "watchdog"
+            );
+            if !read_only || args.get("confirm") == Some(&Value::Bool(true)) {
+                return (
+                    "SERVICE_INVALID_INSPECTION_ARGUMENTS: use only documented read-only action, service, port and limit fields."
+                        .to_string(),
+                    true,
+                );
+            }
+            Some(("manage_services", strip_routing_keys(args)))
+        }
+        "superagent_chrome_vision" => Some(("control_chrome_vision", strip_routing_keys(args))),
+        "superagent_launch_chrome" => Some(("launch_chrome_profile", strip_routing_keys(args))),
+        "superagent_get_remote_status" => Some(("get_remote_service_status", strip_routing_keys(args))),
+        "superagent_studio_inspect" => Some(("studio_inspect_project", strip_routing_keys(args))),
+        "superagent_studio_edit" => Some(("studio_edit_project", strip_routing_keys(args))),
+        "superagent_list_workspace_chains" => {
+            let cfg = crate::misc_tools::load_model_config_json();
+            let chains = cfg
+                .get("workspaceChains")
+                .cloned()
+                .unwrap_or_else(|| Value::Array(Vec::new()));
+            let active_id = cfg
+                .get("activeWorkspaceChainId")
+                .cloned()
+                .unwrap_or(Value::Null);
+            return (
+                serde_json::json!({
+                    "activeWorkspaceChainId": active_id,
+                    "workspaceChains": chains,
+                })
+                .to_string(),
+                false,
+            );
+        }
+        "superagent_list_projects" => {
+            let projects_path = std::path::Path::new(&crate::host::current_config().config_dir).join("projects.json");
+            let data = std::fs::read_to_string(&projects_path)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                .unwrap_or_else(|| serde_json::json!({"projects": []}));
+            return (data.to_string(), false);
+        }
+        "superagent_get_status" => {
+            let (sessions, running, mcp_connected, subagents) = {
+                let guard = crate::host::state().lock().unwrap();
+                (
+                    guard.sessions.len(),
+                    guard.running_sessions.len(),
+                    guard.mcp_sessions.len(),
+                    guard.sub_records.iter().filter(|r| r.status == "running").count(),
+                )
+            };
+            return (
+                serde_json::json!({
+                    "runtime": "sa-core",
+                    "sessions": sessions,
+                    "runningTurns": running,
+                    "connectedMcpClients": mcp_connected,
+                    "activeSubagents": subagents,
+                })
+                .to_string(),
+                false,
+            );
+        }
+        "superagent_chrome_cdp" => Some(("control_chrome_cdp", strip_routing_keys(args))),
+        "superagent_chrome_cdp_observe" => {
+            let cmd = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
+            if cmd != "transport_status" && cmd != "list_targets" {
+                return (
+                    format!("Error: superagent_chrome_cdp_observe only allows transport_status or list_targets (got '{cmd}')."),
+                    true,
+                );
+            }
+            Some(("control_chrome_cdp", strip_routing_keys(args)))
+        }
+        "superagent_manage_worktrees" => {
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
+            if action != "list" && action != "remove" {
+                return (
+                    format!("Error: superagent_manage_worktrees only allows list or remove (got '{action}')."),
+                    true,
+                );
+            }
+            Some(("git_worktree", strip_routing_keys(args)))
+        }
         "superagent_memory_save" => {
             let mut a = strip_routing_keys(args);
             if let Value::Object(map) = &mut a {
@@ -1398,7 +1552,10 @@ pub fn run_stdio_server(script: &str, workspace: String) -> i32 {
     let mut sources = Sources::new();
     match Source::memory(script) {
         Ok(source) => {
-            sources.insert(source);
+            if let Err(e) = sources.insert(source) {
+                eprintln!("superagent-mcp: failed to add Rune source: {e}");
+                return 1;
+            }
         }
         Err(e) => {
             eprintln!("superagent-mcp: failed to add Rune source: {e}");
@@ -1460,4 +1617,198 @@ pub fn run_stdio_server(script: &str, workspace: String) -> i32 {
         }
     }
     0
+}
+
+fn is_valid_command_id(command_id: &str) -> bool {
+    let Some(rest) = command_id.strip_prefix("cmd_") else {
+        return false;
+    };
+    let Some((ts, suffix)) = rest.split_once('_') else {
+        return false;
+    };
+    (10..=16).contains(&ts.len())
+        && ts.bytes().all(|b| b.is_ascii_digit())
+        && suffix.len() == 5
+        && suffix.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+fn read_command_output_page_in_dir(
+    logs_dir: &std::path::Path,
+    command_id: &str,
+    authorized_workspace: &str,
+    offset_bytes: i64,
+    max_bytes: i64,
+) -> (String, bool) {
+    use std::io::{Read, Seek, SeekFrom};
+    if !is_valid_command_id(command_id) {
+        return ("Error reading command log: Invalid commandId.".to_string(), true);
+    }
+    if offset_bytes < 0 {
+        return (
+            "Error reading command log: offsetBytes must be a non-negative integer.".to_string(),
+            true,
+        );
+    }
+    if max_bytes < 256 {
+        return (
+            "Error reading command log: maxBytes must be at least 256.".to_string(),
+            true,
+        );
+    }
+    let file_path = logs_dir.join(format!("{command_id}.log"));
+    let meta = match std::fs::symlink_metadata(&file_path) {
+        Ok(m) => m,
+        Err(e) => return (format!("Error reading command log: {e}"), true),
+    };
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return ("Error reading command log: Invalid command log.".to_string(), true);
+    }
+    let mut file = match std::fs::File::open(&file_path) {
+        Ok(f) => f,
+        Err(e) => return (format!("Error reading command log: {e}"), true),
+    };
+    let mut header = vec![0u8; 8192];
+    let n = file.read(&mut header).unwrap_or(0);
+    let header_text = String::from_utf8_lossy(&header[..n]);
+    let cwd = header_text.lines().find_map(|line| {
+        line.strip_prefix("CWD:")
+            .map(|rest| rest.trim().to_string())
+            .filter(|s| !s.is_empty())
+    });
+    let Some(cwd_str) = cwd else {
+        return (
+            "Error reading command log: Command log has no valid workspace metadata.".to_string(),
+            true,
+        );
+    };
+    let cwd_path = std::path::PathBuf::from(&cwd_str);
+    if !cwd_path.is_absolute() {
+        return (
+            "Error reading command log: Command log has no valid workspace metadata.".to_string(),
+            true,
+        );
+    }
+    let (Ok(real_cwd), Ok(real_ws)) = (
+        std::fs::canonicalize(&cwd_path),
+        std::fs::canonicalize(authorized_workspace),
+    ) else {
+        return (
+            "Error reading command log: Command log is outside the authorized workspace."
+                .to_string(),
+            true,
+        );
+    };
+    if !real_cwd.starts_with(&real_ws) {
+        return (
+            "Error reading command log: Command log is outside the authorized workspace."
+                .to_string(),
+            true,
+        );
+    }
+    let total_bytes = meta.len();
+    let start = (offset_bytes as u64).min(total_bytes);
+    let available = (max_bytes.min(32_000) as u64).min(total_bytes.saturating_sub(start));
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return ("Error reading command log: seek failed.".to_string(), true);
+    }
+    let mut buf = vec![0u8; available as usize];
+    let read_bytes = file.read(&mut buf).unwrap_or(0);
+    let text = String::from_utf8_lossy(&buf[..read_bytes]);
+    let next_offset = start + read_bytes as u64;
+    let has_more = next_offset < total_bytes;
+    (
+        format!(
+            "CommandId: {command_id}\nBytes: {start}-{next_offset} / {total_bytes}\nHas more: {has_more}\nNext offsetBytes: {next_offset}\n\n{text}"
+        ),
+        false,
+    )
+}
+
+fn read_command_output_page(
+    command_id: &str,
+    authorized_workspace: &str,
+    offset_bytes: i64,
+    max_bytes: i64,
+) -> (String, bool) {
+    let logs_dir = std::path::PathBuf::from(crate::host::current_config().config_dir)
+        .join("logs")
+        .join("commands");
+    read_command_output_page_in_dir(&logs_dir, command_id, authorized_workspace, offset_bytes, max_bytes)
+}
+
+#[cfg(test)]
+mod command_paging_tests {
+    use super::{is_valid_command_id, read_command_output_page_in_dir};
+
+    #[test]
+    fn validates_command_id_and_pages_within_workspace() {
+        assert!(is_valid_command_id("cmd_1700000000000_ab12z"));
+        assert!(!is_valid_command_id("../cmd_1700000000000_ab12z"));
+        assert!(!is_valid_command_id("cmd_short_ab12z"));
+
+        let base = std::env::temp_dir().join(format!("sa-cmd-page-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let ws = base.join("ws");
+        let other = base.join("other");
+        let logs = base.join("logs");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::create_dir_all(&logs).unwrap();
+
+        let body = format!("CWD: {}\n{}", ws.display(), "0123456789".repeat(40));
+        let id = "cmd_1700000000000_ab12z";
+        std::fs::write(logs.join(format!("{id}.log")), &body).unwrap();
+
+        let (page, is_err) =
+            read_command_output_page_in_dir(&logs, id, &ws.to_string_lossy(), 0, 256);
+        assert!(!is_err, "{page}");
+        assert!(page.contains("Has more: true"), "{page}");
+        assert!(page.contains("Next offsetBytes: 256"), "{page}");
+
+        let (tail, is_err) =
+            read_command_output_page_in_dir(&logs, id, &ws.to_string_lossy(), 256, 256);
+        assert!(!is_err, "{tail}");
+        assert!(tail.contains("Has more: false"), "{tail}");
+
+        let (denied, is_err) =
+            read_command_output_page_in_dir(&logs, id, &other.to_string_lossy(), 0, 256);
+        assert!(is_err, "{denied}");
+        assert!(denied.contains("outside the authorized workspace"), "{denied}");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn services_status_rejects_mutating_actions_and_confirm() {
+        let (out, is_err) = super::mcp_execute_inner(
+            "superagent_services_status",
+            &serde_json::json!({"action": "restart"}),
+            0,
+            None,
+        );
+        assert!(is_err, "{out}");
+        assert!(out.contains("SERVICE_INVALID_INSPECTION_ARGUMENTS"), "{out}");
+
+        let (out2, is_err2) = super::mcp_execute_inner(
+            "superagent_services_status",
+            &serde_json::json!({"action": "status", "confirm": true}),
+            0,
+            None,
+        );
+        assert!(is_err2, "{out2}");
+        assert!(out2.contains("SERVICE_INVALID_INSPECTION_ARGUMENTS"), "{out2}");
+    }
+
+    #[test]
+    fn readonly_status_and_chain_adapters_return_json() {
+        let (st, is_err) = super::mcp_execute_inner("superagent_get_status", &serde_json::json!({}), 0, None);
+        assert!(!is_err, "{st}");
+        let v: serde_json::Value = serde_json::from_str(&st).unwrap();
+        assert_eq!(v["runtime"], "sa-core");
+
+        let (ch, is_err2) = super::mcp_execute_inner("superagent_list_workspace_chains", &serde_json::json!({}), 0, None);
+        assert!(!is_err2, "{ch}");
+        let cv: serde_json::Value = serde_json::from_str(&ch).unwrap();
+        assert!(cv.get("workspaceChains").is_some());
+    }
 }

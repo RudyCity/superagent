@@ -484,6 +484,7 @@ fn rand_base36(len: usize) -> String {
     rand_bytes(len).iter().map(|b| ALPHABET[(*b % 36) as usize] as char).collect()
 }
 
+#[allow(dead_code)]
 fn job_field<'a>(job: &'a Value, key: &str) -> Option<&'a Value> {
     job.get(key)
 }
@@ -660,7 +661,7 @@ fn load_candidate_record(
     let artifact_path = format!("{candidate_dir}/SKILL.md");
     let record_raw = std::fs::read_to_string(&record_path)
         .map_err(|e| format!("Skill candidate metadata is invalid or belongs to a different workspace. ({e})"))?;
-    let record: Value = serde_json::from_str(&record_raw)
+    let mut record: Value = serde_json::from_str(&record_raw)
         .map_err(|_| "Skill candidate metadata is invalid or belongs to a different workspace.".to_string())?;
     let norm_path = |s: &str| s.replace('\\', "/");
     let content_sha = record.get("contentSha256").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -680,6 +681,11 @@ fn load_candidate_record(
     let digest_hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     if digest_hex != content_sha || &content_sha[..12] != version {
         return Err("Skill candidate content integrity check failed.".to_string());
+    }
+    if record.get("metadataSha256").is_none() {
+        // Mirror TS readRecord (skillLifecycle.ts:218-222): one-time reseal
+        // for legacy records created before metadataSha256 was introduced.
+        skl_write_record(&root, &mut record)?;
     }
     Ok((record, content))
 }
@@ -2573,6 +2579,7 @@ fn run_skill_evaluate_cli(args: &[String], cfg: &DaemonExecConfig) -> i32 {
 }
 
 #[derive(Clone)]
+#[allow(dead_code)]
 struct SklVersionSummary {
     version: String,
     invocations: i64,
@@ -3212,9 +3219,13 @@ fn run_skill_revise_cli(args: &[String], _cfg: &DaemonExecConfig) -> i32 {
     println!("Created inactive revision candidate: {new_name}@{new_version}");
     println!("Parent: {new_name}@{parent_v}");
     println!("Feedback evidence ID: {source_fid}");
-    println!(
-        "Path: {root}/.superagent/skill-candidates/{new_name}/{new_version}/SKILL.md"
-    );
+    let skill_path = Path::new(&root)
+        .join(".superagent")
+        .join("skill-candidates")
+        .join(new_name)
+        .join(new_version)
+        .join("SKILL.md");
+    println!("Path: {}", skill_path.display());
     println!("Review/edit the candidate, evaluate it, replay in sandbox, then seek explicit owner approval.");
     0
 }
@@ -3225,10 +3236,8 @@ fn run_skill_revise_cli(args: &[String], _cfg: &DaemonExecConfig) -> i32 {
 // promote / rollback / disable / retire. TS sources:
 // skillLifecycleCli.ts interactive flows + skillLifecycle.ts
 // listSkillCandidates/promoteSkillCandidate/disableActiveSkill/
-// retireSkillCandidate. Tranche notes: TS readRecord reseals legacy
-// records on read; native list/get does not (load_candidate_record
-// content integrity only). Seal verification on list matches the
-// existing native load path.
+// retireSkillCandidate. load_candidate_record reseals legacy records lacking
+// metadataSha256 on read, matching TS readRecord (skillLifecycle.ts:218-222).
 // ---------------------------------------------------------------------------
 
 /// TS confirmInTerminal port: TTY-gated exact-match confirmation.
@@ -4205,7 +4214,7 @@ impl SklSandbox {
         }
         let new_bytes = contents.len() as i64;
         {
-            let mut bytes = self.state.bytes_written.lock().unwrap();
+            let bytes = self.state.bytes_written.lock().unwrap();
             if *bytes - old_size + new_bytes > SKL_MAX_SANDBOX_BYTES as i64 {
                 return Err("Replay sandbox exceeded its byte budget.".to_string());
             }
@@ -5495,6 +5504,7 @@ fn run_skill_replay_cli(args: &[String], cfg: &DaemonExecConfig) -> i32 {
 /// settles success/uncertainty exactly like cdpWakeAdapter.ts.
 const DELEGATE_WS_PORT: u16 = 17341;
 
+#[allow(dead_code)]
 struct DelegateClient {
     socket: tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
     client_id: String,
@@ -5651,7 +5661,7 @@ fn settle_cdp_wake(config_dir: &Path, run_id: &str, step_id: &str, request_id: &
     let result: Result<(), String> = (|| {
         let raw = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
         let mut state: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-        let now = now_ms_i64();
+        let _now = now_ms_i64();
         let stage = state
             .get_mut("runs")
             .and_then(|v| v.as_array_mut())
@@ -5756,7 +5766,7 @@ fn list_wake_candidates(config_dir: &Path) -> Option<Vec<WakeCandidate>> {
     let file = config_dir.join("external-lifecycle").join("state.json");
     let raw = std::fs::read_to_string(&file).ok()?;
     let state: Value = serde_json::from_str(&raw).ok()?;
-    let now = now_ms_i64();
+    let _now = now_ms_i64();
     let workflows = state.get("workflows")?.as_array()?;
     let workers = state.get("workers")?.as_array()?;
     let runs = state.get("runs")?.as_array()?;
@@ -5831,12 +5841,19 @@ fn list_wake_candidates(config_dir: &Path) -> Option<Vec<WakeCandidate>> {
 fn history_prune_dry_run(db_path: &str) -> Value {
     let bytes_before = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
     let cutoff = now_ms_i64() - 90 * 24 * 60 * 60 * 1000;
-    let (sessions, messages) = match Connection::open(db_path) {
+    let (sessions, checkpoints, messages) = match Connection::open(db_path) {
         Ok(conn) => {
             let count_fallback = |sql: &str| -> i64 {
                 conn.query_row(sql, rusqlite::params![cutoff], |r| r.get::<_, i64>(0)).unwrap_or(0)
             };
             let sessions = count_fallback("SELECT COUNT(*) FROM sessions WHERE last_modified < ?1");
+            let checkpoints = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM checkpoints WHERE session_id IN (SELECT id FROM sessions WHERE last_modified < ?1)",
+                    rusqlite::params![cutoff],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0);
             let messages = conn
                 .query_row(
                     "SELECT COUNT(*) FROM messages WHERE session_id IN (SELECT id FROM sessions WHERE last_modified < ?1)",
@@ -5844,13 +5861,13 @@ fn history_prune_dry_run(db_path: &str) -> Value {
                     |r| r.get::<_, i64>(0),
                 )
                 .unwrap_or(0);
-            (sessions, messages)
+            (sessions, checkpoints, messages)
         }
-        Err(_) => (0, 0),
+        Err(_) => (0, 0, 0),
     };
     json!({
         "sessions": sessions,
-        "checkpoints": 0,
+        "checkpoints": checkpoints,
         "messages": messages,
         "bytesBefore": bytes_before,
         "bytesAfter": bytes_before,
@@ -5948,6 +5965,43 @@ fn send_with_deadline(url: &str, headers: Vec<(String, String)>, body: String) -
     }
 }
 
+fn notify_chunks(text: &str, max_chunk: usize) -> Vec<String> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    if units.len() <= max_chunk {
+        return vec![text.to_string()];
+    }
+    let mut chunks = Vec::new();
+    let mut remaining = units;
+    while !remaining.is_empty() {
+        if remaining.len() <= max_chunk {
+            chunks.push(String::from_utf16_lossy(&remaining).trim().to_string());
+            break;
+        }
+        let limit = max_chunk.min(remaining.len() - 1);
+        let find_last = |needle: u16| -> Option<usize> {
+            (0..=limit).rev().find(|&i| remaining[i] == needle)
+        };
+        let mut split_pos = find_last(b'\n' as u16).filter(|p| *p >= max_chunk / 2);
+        if split_pos.is_none() {
+            split_pos = find_last(b' ' as u16).filter(|p| *p >= max_chunk / 2);
+        }
+        let split_pos = split_pos.unwrap_or(max_chunk);
+        let head = String::from_utf16_lossy(&remaining[..split_pos])
+            .trim()
+            .to_string();
+        chunks.push(head);
+        let tail = String::from_utf16_lossy(&remaining[split_pos..])
+            .trim()
+            .to_string();
+        remaining = tail.encode_utf16().collect();
+    }
+    if chunks.is_empty() {
+        vec![text.to_string()]
+    } else {
+        chunks
+    }
+}
+
 /// TS `notifyGateway` port (slice 161): pending -> per-channel
 /// bounded attempts (2, no retry after timeout) -> delivered/failed/
 /// not_configured persisted on the ledger row. Best-effort: never
@@ -5996,33 +6050,45 @@ fn notify_gateway(
                    channel: &str,
                    url: String,
                    headers: Vec<(String, String)>,
-                   body: String,
+                   bodies: Vec<String>,
                    slack: bool| {
+        let mut all_ok = true;
         let mut last_reason = "adapter returned an unsuccessful delivery result".to_string();
-        for _ in 0..2 {
-            match send_with_deadline(&url, headers.clone(), body.clone()) {
-                Ok((status, resp_body)) => {
-                    let ok = status >= 200 && status < 300
-                        && (!slack
-                            || serde_json::from_str::<Value>(&resp_body)
-                                .ok()
-                                .and_then(|v| v.get("ok").and_then(|x| x.as_bool()))
-                                .unwrap_or(false));
-                    if ok {
-                        deliveries.push((channel.to_string(), true, None));
-                        return;
+        for body in bodies {
+            let mut chunk_ok = false;
+            for _ in 0..2 {
+                match send_with_deadline(&url, headers.clone(), body.clone()) {
+                    Ok((status, resp_body)) => {
+                        let ok = status >= 200 && status < 300
+                            && (!slack
+                                || serde_json::from_str::<Value>(&resp_body)
+                                    .ok()
+                                    .and_then(|v| v.get("ok").and_then(|x| x.as_bool()))
+                                    .unwrap_or(false));
+                        if ok {
+                            chunk_ok = true;
+                            break;
+                        }
+                        last_reason =
+                            "adapter returned an unsuccessful delivery result".to_string();
                     }
-                    last_reason = "adapter returned an unsuccessful delivery result".to_string();
-                }
-                Err(e) => {
-                    last_reason = redact_secrets(&e).chars().take(300).collect();
-                    if last_reason.to_lowercase().contains("timed out") {
-                        break;
+                    Err(e) => {
+                        last_reason = redact_secrets(&e).chars().take(300).collect();
+                        if last_reason.to_lowercase().contains("timed out") {
+                            break;
+                        }
                     }
                 }
             }
+            if !chunk_ok {
+                all_ok = false;
+            }
         }
-        deliveries.push((channel.to_string(), false, Some(last_reason)));
+        if all_ok {
+            deliveries.push((channel.to_string(), true, None));
+        } else {
+            deliveries.push((channel.to_string(), false, Some(last_reason)));
+        }
     };
     if !enabled {
         deliveries.push(("gateway".to_string(), false, Some("gateway is disabled".to_string())));
@@ -6041,7 +6107,10 @@ fn notify_gateway(
                     "telegram",
                     format!("https://api.telegram.org/bot{token}/sendMessage"),
                     vec![("Content-Type".to_string(), "application/json".to_string())],
-                    json!({ "chat_id": user, "text": summary }).to_string(),
+                    notify_chunks(&summary, 4000)
+                        .into_iter()
+                        .map(|chunk| json!({ "chat_id": user, "text": chunk }).to_string())
+                        .collect(),
                     false,
                 );
             }
@@ -6057,7 +6126,10 @@ fn notify_gateway(
                     "discord",
                     webhook,
                     vec![("Content-Type".to_string(), "application/json".to_string())],
-                    json!({ "content": summary }).to_string(),
+                    notify_chunks(&summary, 1900)
+                        .into_iter()
+                        .map(|chunk| json!({ "content": chunk }).to_string())
+                        .collect(),
                     false,
                 );
             } else if !token.is_empty() && !user.is_empty() {
@@ -6069,7 +6141,10 @@ fn notify_gateway(
                         ("Content-Type".to_string(), "application/json".to_string()),
                         ("Authorization".to_string(), format!("Bot {token}")),
                     ],
-                    json!({ "content": summary }).to_string(),
+                    notify_chunks(&summary, 1900)
+                        .into_iter()
+                        .map(|chunk| json!({ "content": chunk }).to_string())
+                        .collect(),
                     false,
                 );
             } else {
@@ -6093,7 +6168,7 @@ fn notify_gateway(
                         ("Content-Type".to_string(), "application/json".to_string()),
                         ("Authorization".to_string(), format!("Bearer {token}")),
                     ],
-                    json!({ "channel": channel_id, "text": summary }).to_string(),
+                    vec![json!({ "channel": channel_id, "text": summary }).to_string()],
                     true,
                 );
             }
@@ -6177,6 +6252,41 @@ pub struct ExecOutcome {
     pub run_id: String,
 }
 
+const MAX_CONCURRENT_JOBS: usize = 3;
+
+fn job_store_save_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+}
+
+fn save_job_entry(store: &mut JobStore, job_id: &str) -> Result<(), String> {
+    let updated = store
+        .jobs
+        .iter()
+        .find(|j| j.get("id").and_then(|v| v.as_str()) == Some(job_id))
+        .cloned();
+    let _guard = job_store_save_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut disk = JobStore {
+        jobs_path: store.jobs_path.clone(),
+        backup_path: store.backup_path.clone(),
+        log_path: store.log_path.clone(),
+        jobs: Vec::new(),
+    };
+    disk.load();
+    if let Some(val) = updated {
+        if let Some(slot) = disk
+            .jobs
+            .iter_mut()
+            .find(|j| j.get("id").and_then(|v| v.as_str()) == Some(job_id))
+        {
+            *slot = val;
+        }
+    }
+    disk.save()?;
+    store.jobs = disk.jobs;
+    Ok(())
+}
+
 pub fn execute_job(
     store: &mut JobStore,
     job_id: &str,
@@ -6225,7 +6335,7 @@ pub fn execute_job(
         }
     }
     store.log(&format!("Executing job: {job_name} ({job_id_owned})"));
-    let _ = store.save();
+    let _ = save_job_entry(store, &job_id_owned);
 
     let mut all_tools: Vec<String> = DEFAULT_HEADLESS_ALLOWED_TOOLS.iter().map(|s| s.to_string()).collect();
     for t in &explicit_tools {
@@ -6369,7 +6479,7 @@ pub fn execute_job(
         }
     })();
 
-    let (success, output, mut error, final_status): (bool, Option<String>, Option<String>, &'static str) = match &work {
+    let (success, output, error, final_status): (bool, Option<String>, Option<String>, &'static str) = match &work {
         Ok(text) => (true, Some(text.clone()), None, "success"),
         Err(msg) => {
             if let Some(ms) = msg.strip_prefix("__TS_TIMED_OUT__:") {
@@ -6423,7 +6533,7 @@ pub fn execute_job(
             store.log(&format!("Job completed successfully: {job_name} ({job_id_owned}) in {duration}ms"));
         }
     }
-    if let Err(e) = store.save() {
+    if let Err(e) = save_job_entry(store, &job_id_owned) {
         let message = format!("Job result could not be persisted: {e}");
         store.log(&message);
         return Err(message);
@@ -6772,6 +6882,7 @@ fn tick_once(cfg: &DaemonExecConfig, last_executed: &mut HashMap<String, String>
         .iter()
         .filter_map(|j| j.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()))
         .collect();
+    let mut due_jobs: Vec<(String, String)> = Vec::new();
     for job_id in job_ids {
         let Some(job) = store.jobs.iter().find(|j| j.get("id").and_then(|v| v.as_str()) == Some(job_id.as_str())).cloned() else {
             continue;
@@ -6787,7 +6898,7 @@ fn tick_once(cfg: &DaemonExecConfig, last_executed: &mut HashMap<String, String>
                     set_job_field(slot, "queuedAt", Value::Null);
                     set_job_field(slot, "retryAt", Value::Null);
                 }
-                let _ = store.save();
+                let _ = save_job_entry(&mut store, &job_id);
                 store.log(&format!("Job {name} ({job_id}) reached maxRuns ({max_runs}). Disabling."));
                 continue;
             }
@@ -6801,7 +6912,7 @@ fn tick_once(cfg: &DaemonExecConfig, last_executed: &mut HashMap<String, String>
                     set_job_field(slot, "lastStatus", json!("error"));
                     set_job_field(slot, "lastError", json!("Queued execution expired after the 30-minute queue window."));
                 }
-                let _ = store.save();
+                let _ = save_job_entry(&mut store, &job_id);
                 store.log(&format!("Queued job {name} ({job_id}) expired without execution."));
                 is_queued = false;
             }
@@ -6831,13 +6942,33 @@ fn tick_once(cfg: &DaemonExecConfig, last_executed: &mut HashMap<String, String>
         } else {
             last_executed.insert(job_id.clone(), mkey.clone());
         }
-        let _ = store.save();
-        match execute_job(&mut store, &job_id, &cfg.db_path, port, &token) {
-            Ok(_) => {}
-            Err(e) => store.log(&format!("Job {name} execution error: {e}")),
+        let _ = save_job_entry(&mut store, &job_id);
+        due_jobs.push((job_id, name));
+    }
+    if due_jobs.len() <= 1 {
+        for (job_id, name) in due_jobs {
+            if let Err(e) = execute_job(&mut store, &job_id, &cfg.db_path, port, &token) {
+                store.log(&format!("Job {name} execution error: {e}"));
+            }
         }
-        // reload for next job decisions
-        store.load();
+        return;
+    }
+    // TS daemonScheduler maxConcurrentJobs = 3: execute due jobs in bounded parallel batches.
+    for batch in due_jobs.chunks(MAX_CONCURRENT_JOBS) {
+        std::thread::scope(|s| {
+            for (job_id, name) in batch {
+                let config_dir = cfg.config_dir.clone();
+                let db_path = cfg.db_path.clone();
+                let tok = token.clone();
+                s.spawn(move || {
+                    let mut worker_store = JobStore::new(&config_dir);
+                    worker_store.load();
+                    if let Err(e) = execute_job(&mut worker_store, job_id, &db_path, port, &tok) {
+                        worker_store.log(&format!("Job {name} execution error: {e}"));
+                    }
+                });
+            }
+        });
     }
 }
 
@@ -7130,5 +7261,1450 @@ mod redact_secrets_tests {
         assert!(out.contains("api_key=[REDACTED]"), "{out}");
         assert!(out.contains("[REDACTED_CONNECTION_STRING]"), "{out}");
         assert_eq!(redact_secrets(&"x".repeat(5000)).chars().count(), 4000);
+    }
+}
+
+#[cfg(test)]
+mod notify_chunk_tests {
+    use super::notify_chunks;
+
+    #[test]
+    fn notify_chunks_matches_ts_discord_telegram_limits() {
+        let short = "short notification";
+        assert_eq!(notify_chunks(short, 1900), vec![short.to_string()]);
+        let text = "word ".repeat(1000);
+        let chunks = notify_chunks(&text, 1900);
+        assert!(chunks.len() >= 3, "{chunks:?}");
+        assert!(chunks.iter().all(|c| !c.is_empty() && c.encode_utf16().count() <= 1900));
+        assert!(chunks[0].starts_with("word"), "{chunks:?}");
+        assert!(chunks.last().unwrap().ends_with("word"), "{chunks:?}");
+        let stripped_original: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        let stripped_chunks: String = chunks
+            .iter()
+            .flat_map(|c| c.chars())
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        assert_eq!(stripped_original, stripped_chunks);
+    }
+}
+
+const LC_LEASE_MS: i64 = 5 * 60_000;
+const LC_ONLINE_MS: i64 = 90_000;
+const LC_MAX_WORKFLOWS: usize = 500;
+const LC_MAX_RUNS: usize = 3000;
+const LC_MAX_WORKERS: usize = 200;
+const LC_MAX_STORE_BYTES: u64 = 8_000_000;
+
+pub(crate) struct ExternalLifecycleContext {
+    pub workspace: String,
+    pub actor: String,
+    pub principal: String,
+    pub admin: bool,
+}
+
+fn lc_is_hex64(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn lc_ct_eq(a: &str, b: &str) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.bytes()
+        .zip(b.bytes())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
+}
+
+fn lc_req_text(v: Option<&Value>, name: &str, max: usize) -> Result<String, String> {
+    let Some(s) = v.and_then(|x| x.as_str()) else {
+        return Err(format!("{name} must be a nonempty string (max {max})."));
+    };
+    let trimmed = s.trim();
+    if trimmed.is_empty() || s.encode_utf16().count() > max {
+        return Err(format!("{name} must be a nonempty string (max {max})."));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn lc_req_id(v: Option<&Value>, name: &str) -> Result<String, String> {
+    let s = lc_req_text(v, name, 100)?;
+    if !s
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(format!("{name} must be an opaque identifier."));
+    }
+    Ok(s)
+}
+
+fn lc_bounded(v: Option<&Value>, max: i64, fallback: i64) -> Result<i64, String> {
+    let Some(val) = v else {
+        return Ok(fallback);
+    };
+    if val.is_null() {
+        return Ok(fallback);
+    }
+    let Some(n) = val.as_i64() else {
+        return Err("Invalid limit.".to_string());
+    };
+    if n < 1 || n > max {
+        return Err("Invalid limit.".to_string());
+    }
+    Ok(n)
+}
+
+fn lc_rand_hex32() -> String {
+    rand_bytes(32)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn lc_abs_workspace(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.is_empty() || lower.starts_with("ssh:") || lower.starts_with("chain:") {
+        return Err("Lifecycle requires an authorised local workspace.".to_string());
+    }
+    let path = Path::new(trimmed);
+    if !path.is_absolute() {
+        return Err("Lifecycle requires an authorised local workspace.".to_string());
+    }
+    let canon = std::fs::canonicalize(path)
+        .map_err(|_| "Lifecycle requires an authorised local workspace.".to_string())?;
+    Ok(canon.to_string_lossy().into_owned())
+}
+
+fn lc_as_steps(value: Option<&Value>, fallback_prompt: &str) -> Result<Vec<Value>, String> {
+    let Some(val) = value.filter(|v| !v.is_null()) else {
+        let prompt = lc_req_text(Some(&Value::String(fallback_prompt.to_string())), "prompt", 12_000)?;
+        return Ok(vec![json!({"id": "task", "prompt": prompt, "dependsOn": []})]);
+    };
+    let Some(arr) = val.as_array() else {
+        return Err("steps must contain 1-12 tasks.".to_string());
+    };
+    if arr.is_empty() || arr.len() > 12 {
+        return Err("steps must contain 1-12 tasks.".to_string());
+    }
+    let mut steps = Vec::with_capacity(arr.len());
+    let mut ids = std::collections::HashMap::<String, Vec<String>>::new();
+    for item in arr {
+        let Some(obj) = item.as_object() else {
+            return Err("Invalid workflow step.".to_string());
+        };
+        let step_id = lc_req_id(obj.get("id"), "step id")?;
+        let prompt = lc_req_text(obj.get("prompt"), "step prompt", 12_000)?;
+        let deps = match obj.get("dependsOn") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(darr)) => {
+                if darr.len() > 12 {
+                    return Err("Too many dependencies.".to_string());
+                }
+                let mut out = Vec::with_capacity(darr.len());
+                for d in darr {
+                    out.push(lc_req_id(Some(d), "dependency")?);
+                }
+                out
+            }
+            Some(_) => return Err("dependsOn must be an array.".to_string()),
+        };
+        if ids.contains_key(&step_id) {
+            return Err("Duplicate step ID.".to_string());
+        }
+        ids.insert(step_id.clone(), deps.clone());
+        let mut step = json!({"id": step_id, "prompt": prompt, "dependsOn": deps});
+        if let Some(tw) = obj.get("targetWorkerId").filter(|v| !v.is_null()) {
+            step["targetWorkerId"] = Value::String(lc_req_id(Some(tw), "targetWorkerId")?);
+        }
+        steps.push(step);
+    }
+    // Cycle & missing-dependency check.
+    fn visit(
+        id: &str,
+        graph: &std::collections::HashMap<String, Vec<String>>,
+        visiting: &mut std::collections::HashSet<String>,
+        visited: &mut std::collections::HashSet<String>,
+    ) -> Result<(), String> {
+        if visiting.contains(id) {
+            return Err("Workflow dependencies contain a cycle.".to_string());
+        }
+        if visited.contains(id) {
+            return Ok(());
+        }
+        let Some(deps) = graph.get(id) else {
+            return Err(format!("Unknown dependency: {id}"));
+        };
+        visiting.insert(id.to_string());
+        for dep in deps {
+            if !graph.contains_key(dep) {
+                return Err(format!("Unknown dependency: {dep}"));
+            }
+            visit(dep, graph, visiting, visited)?;
+        }
+        visiting.remove(id);
+        visited.insert(id.to_string());
+        Ok(())
+    }
+    let mut visiting = std::collections::HashSet::new();
+    let mut visited = std::collections::HashSet::new();
+    for id in ids.keys() {
+        visit(id, &ids, &mut visiting, &mut visited)?;
+    }
+    Ok(steps)
+}
+
+fn lc_load_store(file: &Path) -> Result<Value, String> {
+    if !file.exists() {
+        return Ok(json!({"version": 1, "workflows": [], "runs": [], "workers": []}));
+    }
+    let meta = std::fs::symlink_metadata(file)
+        .map_err(|_| "Lifecycle store is invalid; fail closed.".to_string())?;
+    if meta.file_type().is_symlink() || meta.len() > LC_MAX_STORE_BYTES {
+        return Err("Lifecycle store is invalid; fail closed.".to_string());
+    }
+    let raw = std::fs::read_to_string(file)
+        .map_err(|_| "Lifecycle store is corrupt.".to_string())?;
+    let data: Value =
+        serde_json::from_str(&raw).map_err(|_| "Lifecycle store is corrupt.".to_string())?;
+    let Some(obj) = data.as_object() else {
+        return Err("Lifecycle store is corrupt.".to_string());
+    };
+    let ok_schema = obj.get("version").and_then(|v| v.as_i64()) == Some(1)
+        && obj.get("workflows").and_then(|v| v.as_array()).is_some()
+        && obj.get("runs").and_then(|v| v.as_array()).is_some()
+        && obj.get("workers").and_then(|v| v.as_array()).is_some();
+    if !ok_schema {
+        return Err("Lifecycle store has an unsupported schema.".to_string());
+    }
+    let wf_len = obj["workflows"].as_array().unwrap().len();
+    let run_len = obj["runs"].as_array().unwrap().len();
+    let wk_len = obj["workers"].as_array().unwrap().len();
+    if wf_len > LC_MAX_WORKFLOWS || run_len > LC_MAX_RUNS || wk_len > LC_MAX_WORKERS {
+        return Err("Lifecycle store exceeds bounds.".to_string());
+    }
+    Ok(data)
+}
+
+fn lc_with_store<T, F>(config_dir: &Path, write: bool, f: F) -> Result<T, String>
+where
+    F: FnOnce(&mut Value) -> Result<T, String>,
+{
+    let dir = config_dir.join("external-lifecycle");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let lock = dir.join("state.lock");
+    let file = dir.join("state.json");
+    let mut acquired = false;
+    for _ in 0..60 {
+        match std::fs::create_dir(&lock) {
+            Ok(()) => {
+                acquired = true;
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    if !acquired {
+        return Err("Lifecycle store is locked; manual owner verification required.".to_string());
+    }
+    struct LockGuard(std::path::PathBuf);
+    impl Drop for LockGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+    let _guard = LockGuard(lock);
+    let mut state = lc_load_store(&file)?;
+    let out = f(&mut state)?;
+    if write {
+        let tmp = dir.join(format!("state.{}.tmp", uuid_v4()));
+        let text = serde_json::to_string(&state).map_err(|e| e.to_string())?;
+        let res = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &file));
+        if res.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        res.map_err(|e| e.to_string())?;
+    }
+    Ok(out)
+}
+
+fn lc_refresh_state(state: &mut Value, now: i64) {
+    let Some(runs) = state.get_mut("runs").and_then(|v| v.as_array_mut()) else {
+        return;
+    };
+    for run in runs {
+        if run.get("state").and_then(|v| v.as_str()) != Some("running") {
+            continue;
+        }
+        let mut uncertain = false;
+        if let Some(stages) = run.get_mut("stages").and_then(|v| v.as_array_mut()) {
+            for stage in stages {
+                let is_leased = stage.get("state").and_then(|v| v.as_str()) == Some("leased");
+                let lease_until = stage.get("leaseUntil").and_then(|v| v.as_i64()).unwrap_or(0);
+                if is_leased && lease_until < now {
+                    stage["state"] = json!("review_required");
+                    if let Some(obj) = stage.as_object_mut() {
+                        obj.remove("leaseDigest");
+                        obj.remove("leaseUntil");
+                    }
+                    stage["error"] =
+                        json!("Worker lease expired; operator must reconcile before any retry.");
+                    uncertain = true;
+                }
+            }
+        }
+        if uncertain {
+            run["state"] = json!("review_required");
+            run["updatedAt"] = json!(now);
+        }
+    }
+}
+
+fn lc_workflow_view(flow: &Value, ctx: &ExternalLifecycleContext) -> Value {
+    let owner = flow.get("owner").and_then(|v| v.as_str()).unwrap_or("");
+    if ctx.admin || owner == ctx.principal {
+        return flow.clone();
+    }
+    let mut copy = flow.clone();
+    if let Some(steps) = copy.get("steps").and_then(|v| v.as_array()) {
+        let redacted: Vec<Value> = steps
+            .iter()
+            .map(|s| {
+                json!({
+                    "id": s.get("id").cloned().unwrap_or(Value::Null),
+                    "dependsOn": s.get("dependsOn").cloned().unwrap_or(json!([])),
+                })
+            })
+            .collect();
+        copy["steps"] = Value::Array(redacted);
+    }
+    copy
+}
+
+fn lc_make_run(state: &mut Value, workflow_id: &str, now: i64) -> Result<Value, String> {
+    let run_count = state
+        .get("runs")
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+    if run_count >= LC_MAX_RUNS {
+        return Err(
+            "Lifecycle run ledger is full; archive before scheduling more jobs.".to_string(),
+        );
+    }
+    let (workspace, stages) = {
+        let wf = state
+            .get_mut("workflows")
+            .and_then(|v| v.as_array_mut())
+            .and_then(|arr| {
+                arr.iter_mut()
+                    .find(|w| w.get("id").and_then(|v| v.as_str()) == Some(workflow_id))
+            })
+            .ok_or_else(|| "Workflow not found in authorised workspace.".to_string())?;
+        let ws = wf
+            .get("workspace")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let stages: Vec<Value> = wf
+            .get("steps")
+            .and_then(|v| v.as_array())
+            .map(|steps| {
+                steps
+                    .iter()
+                    .map(|step| {
+                        let has_deps = step
+                            .get("dependsOn")
+                            .and_then(|v| v.as_array())
+                            .map(|d| !d.is_empty())
+                            .unwrap_or(false);
+                        json!({
+                            "id": step.get("id").cloned().unwrap_or(Value::Null),
+                            "state": if has_deps { "waiting" } else { "queued" },
+                            "attempts": 0,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let rc = wf.get("runCount").and_then(|v| v.as_i64()).unwrap_or(0) + 1;
+        wf["runCount"] = json!(rc);
+        if let Some(max_runs) = wf.get("maxRuns").and_then(|v| v.as_i64()) {
+            if rc >= max_runs {
+                wf["enabled"] = json!(false);
+            }
+        }
+        (ws, stages)
+    };
+    let run = json!({
+        "id": format!("life_run_{}", uuid_v4()),
+        "workflowId": workflow_id,
+        "workspace": workspace,
+        "createdAt": now,
+        "updatedAt": now,
+        "state": "queued",
+        "stages": stages,
+    });
+    state["runs"].as_array_mut().unwrap().push(run.clone());
+    Ok(run)
+}
+
+fn lc_find_workflow_idx(
+    state: &Value,
+    workflow_id: Option<&Value>,
+    ctx: &ExternalLifecycleContext,
+) -> Result<usize, String> {
+    let want = workflow_id.and_then(|v| v.as_str()).unwrap_or("");
+    let workflows = state
+        .get("workflows")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "Workflow not found in authorised workspace.".to_string())?;
+    let Some(idx) = workflows.iter().position(|w| {
+        w.get("id").and_then(|v| v.as_str()) == Some(want)
+            && w.get("workspace").and_then(|v| v.as_str()) == Some(ctx.workspace.as_str())
+    }) else {
+        return Err("Workflow not found in authorised workspace.".to_string());
+    };
+    let owner = workflows[idx]
+        .get("owner")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if !ctx.admin && owner != ctx.principal {
+        return Err("Workflow belongs to a different MCP principal.".to_string());
+    }
+    Ok(idx)
+}
+
+fn lc_find_worker_idx(
+    state: &Value,
+    worker_id: Option<&Value>,
+    ctx: &ExternalLifecycleContext,
+) -> Result<usize, String> {
+    let want = worker_id.and_then(|v| v.as_str()).unwrap_or("");
+    let workers = state
+        .get("workers")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "Worker identity is not bound to this authenticated MCP session.".to_string())?;
+    let Some(idx) = workers.iter().position(|w| {
+        w.get("id").and_then(|v| v.as_str()) == Some(want)
+            && w.get("workspace").and_then(|v| v.as_str()) == Some(ctx.workspace.as_str())
+            && w.get("enabled").and_then(|v| v.as_bool()) == Some(true)
+            && w.get("actor").and_then(|v| v.as_str()) == Some(ctx.actor.as_str())
+            && w.get("principal").and_then(|v| v.as_str()) == Some(ctx.principal.as_str())
+    }) else {
+        return Err("Worker identity is not bound to this authenticated MCP session.".to_string());
+    };
+    Ok(idx)
+}
+
+fn lc_evolve_run(run: &mut Value, flow_steps: &[Value], now: i64) {
+    let has_review = run["stages"]
+        .as_array()
+        .map(|s| s.iter().any(|x| x["state"] == "review_required"))
+        .unwrap_or(false);
+    let has_failed = run["stages"]
+        .as_array()
+        .map(|s| s.iter().any(|x| x["state"] == "failed"))
+        .unwrap_or(false);
+    let all_done = run["stages"]
+        .as_array()
+        .map(|s| !s.is_empty() && s.iter().all(|x| x["state"] == "completed"))
+        .unwrap_or(false);
+    if has_review {
+        run["state"] = json!("review_required");
+    } else if has_failed {
+        run["state"] = json!("failed");
+    } else if all_done {
+        run["state"] = json!("completed");
+    } else {
+        let completed_ids: std::collections::HashSet<String> = run["stages"]
+            .as_array()
+            .map(|s| {
+                s.iter()
+                    .filter(|x| x["state"] == "completed")
+                    .filter_map(|x| x["id"].as_str().map(|id| id.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(stages) = run.get_mut("stages").and_then(|v| v.as_array_mut()) {
+            for stage in stages.iter_mut() {
+                if stage["state"] != "waiting" {
+                    continue;
+                }
+                let sid = stage["id"].as_str().unwrap_or("");
+                let deps_done = flow_steps
+                    .iter()
+                    .find(|sp| sp["id"].as_str() == Some(sid))
+                    .and_then(|sp| sp.get("dependsOn").and_then(|d| d.as_array()))
+                    .map(|deps| {
+                        deps.iter()
+                            .all(|d| d.as_str().map(|ds| completed_ids.contains(ds)).unwrap_or(false))
+                    })
+                    .unwrap_or(true);
+                if deps_done {
+                    stage["state"] = json!("queued");
+                }
+            }
+        }
+        let any_leased = run["stages"]
+            .as_array()
+            .map(|s| s.iter().any(|x| x["state"] == "leased"))
+            .unwrap_or(false);
+        run["state"] = json!(if any_leased { "running" } else { "queued" });
+    }
+    run["updatedAt"] = json!(now);
+}
+
+/// Port of TS `src/core/lifecycle/externalLifecycle.ts:lifecycleAction`.
+pub(crate) fn external_lifecycle_action(
+    config_dir: &Path,
+    action: &str,
+    args: &Value,
+    context: &ExternalLifecycleContext,
+) -> Result<Value, String> {
+    if !context.admin {
+        let ok_actor = context
+            .actor
+            .strip_prefix("mcp:")
+            .map(lc_is_hex64)
+            .unwrap_or(false);
+        let ok_principal = context
+            .principal
+            .strip_prefix("principal:")
+            .map(lc_is_hex64)
+            .unwrap_or(false);
+        if !ok_actor || !ok_principal {
+            return Err("Lifecycle requires a verified MCP principal and session.".to_string());
+        }
+    }
+    let ctx = ExternalLifecycleContext {
+        workspace: lc_abs_workspace(&context.workspace)?,
+        actor: context.actor.clone(),
+        principal: context.principal.clone(),
+        admin: context.admin,
+    };
+    let now = now_ms_i64();
+    let is_read = matches!(action, "list" | "workers" | "status");
+    lc_with_store(config_dir, !is_read, |state| {
+        if !is_read {
+            lc_refresh_state(state, now);
+        }
+        match action {
+            "create" => {
+                let cron = lc_req_text(args.get("cronExpression"), "cronExpression", 120)?;
+                if !crate::daemon_jobs::is_valid_cron(&cron) {
+                    return Err("Invalid 5-field cron expression.".to_string());
+                }
+                let name = lc_req_text(args.get("name"), "name", 120)?;
+                let prompt = args.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
+                let steps = lc_as_steps(args.get("steps"), prompt)?;
+                let max_runs = match args.get("maxRuns").filter(|v| !v.is_null()) {
+                    None => None,
+                    Some(v) => Some(lc_bounded(Some(v), 100_000, 1)?),
+                };
+                let enabled = args.get("enabled").and_then(|v| v.as_bool()) != Some(false);
+                let create_key = match args.get("idempotencyKey").filter(|v| !v.is_null()) {
+                    None => None,
+                    Some(v) => Some(lc_req_id(Some(v), "idempotencyKey")?),
+                };
+                let create_fp = skl_sha256_hex(
+                    &json!({
+                        "name": name,
+                        "cron": cron,
+                        "steps": steps,
+                        "maxRuns": max_runs,
+                        "enabled": enabled,
+                    })
+                    .to_string(),
+                );
+                if let Some(ref ck) = create_key {
+                    if let Some(prev) = state["workflows"].as_array().unwrap().iter().find(|w| {
+                        w["workspace"] == ctx.workspace
+                            && w["owner"] == ctx.principal
+                            && w.get("createKey").and_then(|v| v.as_str()) == Some(ck.as_str())
+                    }) {
+                        if prev.get("createFingerprint").and_then(|v| v.as_str())
+                            != Some(create_fp.as_str())
+                        {
+                            return Err(
+                                "Idempotency key already used for a different workflow.".to_string(),
+                            );
+                        }
+                        return Ok(json!({
+                            "workflow": lc_workflow_view(prev, &ctx),
+                            "replayed": true,
+                        }));
+                    }
+                }
+                if state["workflows"].as_array().unwrap().len() >= LC_MAX_WORKFLOWS {
+                    return Err("Lifecycle workflow limit reached.".to_string());
+                }
+                let next_run = crate::daemon_jobs::next_cron_time_ms(&cron, now)?;
+                let mut flow = json!({
+                    "id": format!("life_flow_{}", uuid_v4()),
+                    "owner": ctx.principal,
+                    "workspace": ctx.workspace,
+                    "name": name,
+                    "cronExpression": cron,
+                    "steps": steps,
+                    "enabled": enabled,
+                    "createdAt": now,
+                    "nextRun": next_run,
+                    "runCount": 0,
+                });
+                if let Some(mr) = max_runs {
+                    flow["maxRuns"] = json!(mr);
+                }
+                if let Some(ck) = create_key {
+                    flow["createKey"] = json!(ck);
+                    flow["createFingerprint"] = json!(create_fp);
+                }
+                let view = lc_workflow_view(&flow, &ctx);
+                state["workflows"].as_array_mut().unwrap().push(flow);
+                Ok(json!({ "workflow": view }))
+            }
+            "list" => {
+                let limit = lc_bounded(args.get("limit"), 100, 50)? as usize;
+                let ws_flows: Vec<&Value> = state["workflows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|w| w["workspace"] == ctx.workspace)
+                    .collect();
+                let start = ws_flows.len().saturating_sub(limit);
+                let workflows: Vec<Value> = ws_flows[start..]
+                    .iter()
+                    .map(|w| lc_workflow_view(w, &ctx))
+                    .collect();
+                let run_wf_ids: std::collections::HashSet<&str> = workflows
+                    .iter()
+                    .filter_map(|w| w["id"].as_str())
+                    .collect();
+                let ws_runs: Vec<&Value> = state["runs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|r| {
+                        r["workspace"] == ctx.workspace
+                            && r["workflowId"]
+                                .as_str()
+                                .map(|id| run_wf_ids.contains(id))
+                                .unwrap_or(false)
+                    })
+                    .collect();
+                let rstart = ws_runs.len().saturating_sub(100);
+                let runs: Vec<Value> = ws_runs[rstart..]
+                    .iter()
+                    .map(|r| {
+                        let owner_ok = ctx.admin
+                            || state["workflows"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .find(|w| w["id"] == r["workflowId"])
+                                .and_then(|w| w["owner"].as_str())
+                                == Some(ctx.principal.as_str());
+                        let stages: Vec<Value> = r["stages"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|st| {
+                                let mut obj = json!({
+                                    "id": st["id"],
+                                    "state": st["state"],
+                                    "attempts": st["attempts"],
+                                });
+                                if let Some(wid) = st.get("workerId") {
+                                    obj["workerId"] = wid.clone();
+                                }
+                                if let Some(err) = st.get("error") {
+                                    obj["error"] = err.clone();
+                                }
+                                if owner_ok {
+                                    if let Some(res) = st.get("result") {
+                                        obj["result"] = res.clone();
+                                    }
+                                }
+                                obj
+                            })
+                            .collect();
+                        let mut ro = (*r).clone();
+                        ro["stages"] = Value::Array(stages);
+                        ro
+                    })
+                    .collect();
+                Ok(json!({ "workflows": workflows, "runs": runs }))
+            }
+            "status" => {
+                let wf_count = state["workflows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|w| w["workspace"] == ctx.workspace)
+                    .count();
+                let active_workers = state["workers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|w| {
+                        w["workspace"] == ctx.workspace
+                            && w["enabled"].as_bool() == Some(true)
+                            && now - w["lastSeen"].as_i64().unwrap_or(0) < LC_ONLINE_MS
+                    })
+                    .count();
+                let ws_runs: Vec<&Value> = state["runs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|r| r["workspace"] == ctx.workspace)
+                    .collect();
+                Ok(json!({
+                    "workflowCount": wf_count,
+                    "activeWorkers": active_workers,
+                    "queued": ws_runs.iter().filter(|r| r["state"] == "queued").count(),
+                    "running": ws_runs.iter().filter(|r| r["state"] == "running").count(),
+                    "reviewRequired": ws_runs.iter().filter(|r| r["state"] == "review_required").count(),
+                }))
+            }
+            "workers" => {
+                let workers: Vec<Value> = state["workers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|w| w["workspace"] == ctx.workspace && w["enabled"].as_bool() == Some(true))
+                    .map(|w| {
+                        let online = now - w["lastSeen"].as_i64().unwrap_or(0) < LC_ONLINE_MS;
+                        let mut obj = json!({
+                            "id": w["id"],
+                            "label": w["label"],
+                            "capabilities": w["capabilities"],
+                            "status": if online { "online" } else { "offline" },
+                        });
+                        if ctx.admin {
+                            if let Some(cdp) = w.get("cdp").filter(|c| !c.is_null()) {
+                                obj["cdp"] = cdp.clone();
+                            }
+                        }
+                        obj
+                    })
+                    .collect();
+                Ok(json!({ "workers": workers }))
+            }
+            "worker.register" => {
+                if ctx.admin {
+                    return Err("Workers must register through their own MCP session.".to_string());
+                }
+                if state["workers"].as_array().unwrap().len() >= LC_MAX_WORKERS {
+                    return Err("Worker registry capacity reached.".to_string());
+                }
+                let label = lc_req_text(args.get("label"), "label", 80)?;
+                let capabilities: Vec<Value> = match args.get("capabilities").and_then(|v| v.as_array()) {
+                    None => Vec::new(),
+                    Some(arr) => {
+                        let mut out = Vec::new();
+                        for v in arr.iter().take(12) {
+                            out.push(Value::String(lc_req_text(Some(v), "capability", 50)?));
+                        }
+                        out
+                    }
+                };
+                let resume_token = lc_rand_hex32();
+                let worker_id = format!("life_worker_{}", uuid_v4());
+                state["workers"].as_array_mut().unwrap().push(json!({
+                    "id": worker_id,
+                    "workspace": ctx.workspace,
+                    "principal": ctx.principal,
+                    "actor": ctx.actor,
+                    "label": label,
+                    "capabilities": capabilities,
+                    "resumeDigest": skl_sha256_hex(&resume_token),
+                    "lastSeen": now,
+                    "enabled": true,
+                }));
+                Ok(json!({ "workerId": worker_id, "resumeToken": resume_token, "status": "online" }))
+            }
+            "worker.resume" => {
+                if ctx.admin {
+                    return Err("Worker resume requires MCP session.".to_string());
+                }
+                let want_id = args.get("workerId").and_then(|v| v.as_str()).unwrap_or("");
+                let token = args.get("resumeToken").and_then(|v| v.as_str()).unwrap_or("");
+                let Some(idx) = state["workers"].as_array().unwrap().iter().position(|w| {
+                    w["id"].as_str() == Some(want_id)
+                        && w["workspace"] == ctx.workspace
+                        && w["principal"] == ctx.principal
+                        && w["enabled"].as_bool() == Some(true)
+                }) else {
+                    return Err("Invalid worker resume proof.".to_string());
+                };
+                let expected = state["workers"][idx]["resumeDigest"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+                if !lc_is_hex64(token) || !lc_ct_eq(&expected, &skl_sha256_hex(token)) {
+                    return Err("Invalid worker resume proof.".to_string());
+                }
+                state["workers"][idx]["actor"] = json!(ctx.actor);
+                state["workers"][idx]["lastSeen"] = json!(now);
+                Ok(json!({ "workerId": want_id, "status": "online" }))
+            }
+            "worker.bind" => {
+                if !ctx.admin {
+                    return Err(
+                        "Only the native operator may approve a CDP notification target."
+                            .to_string(),
+                    );
+                }
+                let worker_id = lc_req_id(args.get("workerId"), "workerId")?;
+                let client_id = lc_req_id(args.get("clientId"), "clientId")?;
+                let Some(tab_id) = args.get("tabId").and_then(|v| v.as_i64()).filter(|n| *n > 0)
+                else {
+                    return Err("Exact ChatGPT tabId is required.".to_string());
+                };
+                let Some(idx) = state["workers"].as_array().unwrap().iter().position(|w| {
+                    w["id"].as_str() == Some(worker_id.as_str())
+                        && w["workspace"] == ctx.workspace
+                        && w["enabled"].as_bool() == Some(true)
+                }) else {
+                    return Err("Registered worker not found.".to_string());
+                };
+                let cdp = json!({ "clientId": client_id, "tabId": tab_id, "boundAt": now });
+                state["workers"][idx]["cdp"] = cdp.clone();
+                Ok(json!({ "workerId": worker_id, "cdp": cdp }))
+            }
+            "worker.unbind" | "worker.revoke" => {
+                if !ctx.admin {
+                    return Err(
+                        "Only the native operator may revoke a CDP target or worker.".to_string(),
+                    );
+                }
+                let want_id = args.get("workerId").and_then(|v| v.as_str()).unwrap_or("");
+                let Some(idx) = state["workers"].as_array().unwrap().iter().position(|w| {
+                    w["id"].as_str() == Some(want_id) && w["workspace"] == ctx.workspace
+                }) else {
+                    return Err("Worker not found.".to_string());
+                };
+                if let Some(obj) = state["workers"][idx].as_object_mut() {
+                    obj.remove("cdp");
+                }
+                if action == "worker.revoke" {
+                    state["workers"][idx]["enabled"] = json!(false);
+                    for run in state["runs"].as_array_mut().unwrap().iter_mut() {
+                        if run["workspace"] != ctx.workspace {
+                            continue;
+                        }
+                        let mut uncertain = false;
+                        for stage in run["stages"].as_array_mut().unwrap().iter_mut() {
+                            if stage.get("workerId").and_then(|v| v.as_str()) == Some(want_id)
+                                && stage["state"] == "leased"
+                            {
+                                stage["state"] = json!("review_required");
+                                if let Some(obj) = stage.as_object_mut() {
+                                    obj.remove("leaseDigest");
+                                    obj.remove("leaseUntil");
+                                }
+                                stage["error"] =
+                                    json!("Worker revoked; operator reconciliation required.");
+                                uncertain = true;
+                            }
+                        }
+                        if uncertain {
+                            run["state"] = json!("review_required");
+                            run["updatedAt"] = json!(now);
+                        }
+                    }
+                }
+                let enabled = state["workers"][idx]["enabled"].clone();
+                Ok(json!({ "workerId": want_id, "enabled": enabled, "bound": false }))
+            }
+            "worker.heartbeat" => {
+                let widx = lc_find_worker_idx(state, args.get("workerId"), &ctx)?;
+                let worker_id = state["workers"][widx]["id"].as_str().unwrap().to_string();
+                state["workers"][widx]["lastSeen"] = json!(now);
+                let active = state["runs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|r| r["workspace"] == ctx.workspace)
+                    .flat_map(|r| r["stages"].as_array().into_iter().flatten())
+                    .filter(|st| {
+                        st.get("workerId").and_then(|v| v.as_str()) == Some(worker_id.as_str())
+                            && st["state"] == "leased"
+                    })
+                    .count();
+                Ok(json!({ "workerId": worker_id, "active": active }))
+            }
+            "worker.claim" => {
+                let widx = lc_find_worker_idx(state, args.get("workerId"), &ctx)?;
+                let worker_id = state["workers"][widx]["id"].as_str().unwrap().to_string();
+                state["workers"][widx]["lastSeen"] = json!(now);
+                let busy = state["runs"].as_array().unwrap().iter().any(|r| {
+                    r["stages"].as_array().unwrap().iter().any(|st| {
+                        st["state"] == "leased"
+                            && st.get("workerId").and_then(|v| v.as_str())
+                                == Some(worker_id.as_str())
+                    })
+                });
+                if busy {
+                    return Ok(json!({ "status": "busy" }));
+                }
+                let workflows_snap = state["workflows"].as_array().unwrap().clone();
+                let mut claimed: Option<Value> = None;
+                for run in state["runs"].as_array_mut().unwrap().iter_mut() {
+                    if run["workspace"] != ctx.workspace {
+                        continue;
+                    }
+                    let rs = run["state"].as_str().unwrap_or("");
+                    if rs != "queued" && rs != "running" {
+                        continue;
+                    }
+                    let wf_id = run["workflowId"].as_str().unwrap_or("").to_string();
+                    let Some(flow) = workflows_snap.iter().find(|w| w["id"].as_str() == Some(&wf_id))
+                    else {
+                        continue;
+                    };
+                    let flow_steps = flow["steps"].as_array().unwrap();
+                    let st_idx = run["stages"].as_array().unwrap().iter().position(|st| {
+                        if st["state"] != "queued" {
+                            return false;
+                        }
+                        let sid = st["id"].as_str().unwrap_or("");
+                        let target = flow_steps
+                            .iter()
+                            .find(|sp| sp["id"].as_str() == Some(sid))
+                            .and_then(|sp| sp.get("targetWorkerId").and_then(|v| v.as_str()));
+                        target.is_none() || target == Some(worker_id.as_str())
+                    });
+                    let Some(st_idx) = st_idx else {
+                        continue;
+                    };
+                    let step_id = run["stages"][st_idx]["id"].as_str().unwrap().to_string();
+                    let step = flow_steps
+                        .iter()
+                        .find(|sp| sp["id"].as_str() == Some(&step_id))
+                        .unwrap();
+                    let prerequisites: Vec<Value> = step["dependsOn"]
+                        .as_array()
+                        .map(|deps| {
+                            deps.iter()
+                                .filter_map(|d| d.as_str())
+                                .map(|dep| {
+                                    let res = run["stages"]
+                                        .as_array()
+                                        .unwrap()
+                                        .iter()
+                                        .find(|st| st["id"].as_str() == Some(dep))
+                                        .and_then(|st| st.get("result").and_then(|v| v.as_str()))
+                                        .unwrap_or("");
+                                    json!({ "id": dep, "result": res })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let lease_token = lc_rand_hex32();
+                    let lease_until = now + LC_LEASE_MS;
+                    let attempts = run["stages"][st_idx]["attempts"].as_i64().unwrap_or(0) + 1;
+                    run["stages"][st_idx]["state"] = json!("leased");
+                    run["stages"][st_idx]["workerId"] = json!(worker_id);
+                    run["stages"][st_idx]["attempts"] = json!(attempts);
+                    run["stages"][st_idx]["leaseDigest"] = json!(skl_sha256_hex(&lease_token));
+                    run["stages"][st_idx]["leaseUntil"] = json!(lease_until);
+                    run["state"] = json!("running");
+                    run["updatedAt"] = json!(now);
+                    claimed = Some(json!({
+                        "status": "claimed",
+                        "workflowId": flow["id"],
+                        "runId": run["id"],
+                        "stepId": step["id"],
+                        "leaseToken": lease_token,
+                        "leaseExpiresAt": lease_until,
+                        "prompt": step["prompt"],
+                        "workspace": flow["workspace"],
+                        "prerequisites": prerequisites,
+                    }));
+                    break;
+                }
+                Ok(claimed.unwrap_or_else(|| json!({ "status": "empty" })))
+            }
+            "worker.renew" | "worker.complete" => {
+                let widx = lc_find_worker_idx(state, args.get("workerId"), &ctx)?;
+                let worker_id = state["workers"][widx]["id"].as_str().unwrap().to_string();
+                state["workers"][widx]["lastSeen"] = json!(now);
+                let run_id = args.get("runId").and_then(|v| v.as_str()).unwrap_or("");
+                let step_id = args.get("stepId").and_then(|v| v.as_str()).unwrap_or("");
+                let lease_token = args.get("leaseToken").and_then(|v| v.as_str()).unwrap_or("");
+                let workflows_snap = state["workflows"].as_array().unwrap().clone();
+                let Some(ridx) = state["runs"].as_array().unwrap().iter().position(|r| {
+                    r["id"].as_str() == Some(run_id) && r["workspace"] == ctx.workspace
+                }) else {
+                    return Err("Lease is expired, invalid, or belongs to another worker.".to_string());
+                };
+                let Some(sidx) = state["runs"][ridx]["stages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .position(|st| {
+                        st["id"].as_str() == Some(step_id)
+                            && st.get("workerId").and_then(|v| v.as_str())
+                                == Some(worker_id.as_str())
+                    })
+                else {
+                    return Err("Lease is expired, invalid, or belongs to another worker.".to_string());
+                };
+                let stage = &state["runs"][ridx]["stages"][sidx];
+                let expected = stage.get("leaseDigest").and_then(|v| v.as_str()).unwrap_or("");
+                let until = stage.get("leaseUntil").and_then(|v| v.as_i64()).unwrap_or(0);
+                if stage["state"] != "leased"
+                    || expected.is_empty()
+                    || !lc_is_hex64(lease_token)
+                    || !lc_ct_eq(expected, &skl_sha256_hex(lease_token))
+                    || until < now
+                {
+                    return Err("Lease is expired, invalid, or belongs to another worker.".to_string());
+                }
+                if action == "worker.renew" {
+                    let lease_until = now + LC_LEASE_MS;
+                    state["runs"][ridx]["stages"][sidx]["leaseUntil"] = json!(lease_until);
+                    return Ok(json!({ "leaseExpiresAt": lease_until }));
+                }
+                let result = lc_req_text(args.get("result"), "result", 20_000)?;
+                let outcome = args.get("outcome").and_then(|v| v.as_str()).unwrap_or("");
+                if outcome != "completed" && outcome != "failed" {
+                    return Err("Invalid worker outcome.".to_string());
+                }
+                let stage_mut = &mut state["runs"][ridx]["stages"][sidx];
+                stage_mut["state"] = json!(outcome);
+                stage_mut["result"] = json!(result);
+                if let Some(obj) = stage_mut.as_object_mut() {
+                    obj.remove("leaseDigest");
+                    obj.remove("leaseUntil");
+                    if outcome == "failed" {
+                        let snippet: String = result.chars().take(400).collect();
+                        obj.insert("error".to_string(), json!(snippet));
+                    } else {
+                        obj.remove("error");
+                    }
+                }
+                let wf_id = state["runs"][ridx]["workflowId"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+                let flow_steps = workflows_snap
+                    .iter()
+                    .find(|w| w["id"].as_str() == Some(&wf_id))
+                    .and_then(|w| w["steps"].as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                lc_evolve_run(&mut state["runs"][ridx], &flow_steps, now);
+                Ok(json!({
+                    "runId": state["runs"][ridx]["id"],
+                    "status": state["runs"][ridx]["state"],
+                    "stepId": step_id,
+                }))
+            }
+            "run.now" => {
+                let idx = lc_find_workflow_idx(state, args.get("workflowId"), &ctx)?;
+                let wf_id = state["workflows"][idx]["id"].as_str().unwrap().to_string();
+                let client_key = match args.get("idempotencyKey").filter(|v| !v.is_null()) {
+                    None => None,
+                    Some(v) => Some(lc_req_id(Some(v), "idempotencyKey")?),
+                };
+                let key = client_key
+                    .map(|ck| skl_sha256_hex(&format!("{}:{}:{}", ctx.principal, wf_id, ck)));
+                if let Some(ref k) = key {
+                    if let Some(dup) = state["runs"].as_array().unwrap().iter().find(|r| {
+                        r.get("manualRequestKey").and_then(|v| v.as_str()) == Some(k.as_str())
+                            && r["workflowId"].as_str() == Some(&wf_id)
+                    }) {
+                        return Ok(json!({ "run": dup, "replayed": true }));
+                    }
+                }
+                let mut run = lc_make_run(state, &wf_id, now)?;
+                if let Some(k) = key {
+                    run["manualRequestKey"] = json!(k);
+                    if let Some(last) = state["runs"].as_array_mut().unwrap().last_mut() {
+                        last["manualRequestKey"] = json!(k);
+                    }
+                }
+                Ok(json!({ "run": run }))
+            }
+            "pause" | "resume" => {
+                let idx = lc_find_workflow_idx(state, args.get("workflowId"), &ctx)?;
+                let enabled = action == "resume";
+                state["workflows"][idx]["enabled"] = json!(enabled);
+                let wf_id = state["workflows"][idx]["id"].clone();
+                Ok(json!({ "workflowId": wf_id, "enabled": enabled }))
+            }
+            "cancel" => {
+                let idx = lc_find_workflow_idx(state, args.get("workflowId"), &ctx)?;
+                state["workflows"][idx]["enabled"] = json!(false);
+                let wf_id = state["workflows"][idx]["id"].as_str().unwrap().to_string();
+                for run in state["runs"].as_array_mut().unwrap().iter_mut() {
+                    let rs = run["state"].as_str().unwrap_or("");
+                    if run["workflowId"].as_str() != Some(&wf_id)
+                        || (rs != "queued" && rs != "running")
+                    {
+                        continue;
+                    }
+                    let has_active_lease = run["stages"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|st| st["state"] == "leased");
+                    run["state"] = json!(if has_active_lease {
+                        "review_required"
+                    } else {
+                        "cancelled"
+                    });
+                    run["updatedAt"] = json!(now);
+                    for stage in run["stages"].as_array_mut().unwrap().iter_mut() {
+                        let st = stage["state"].as_str().unwrap_or("").to_string();
+                        if st == "leased" {
+                            stage["state"] = json!("review_required");
+                            stage["error"] = json!(
+                                "Cancelled while external worker may still be active; reconcile manually."
+                            );
+                            if let Some(obj) = stage.as_object_mut() {
+                                obj.remove("leaseDigest");
+                                obj.remove("leaseUntil");
+                            }
+                        } else if st == "queued" || st == "waiting" {
+                            stage["state"] = json!("cancelled");
+                        }
+                    }
+                }
+                Ok(json!({ "workflowId": wf_id, "status": "cancelled" }))
+            }
+            "review.retry" => {
+                if !ctx.admin {
+                    return Err(
+                        "Review and replay require explicit local operator action.".to_string(),
+                    );
+                }
+                let run_id = args.get("runId").and_then(|v| v.as_str()).unwrap_or("");
+                let step_id = args.get("stepId").and_then(|v| v.as_str()).unwrap_or("");
+                let Some(ridx) = state["runs"].as_array().unwrap().iter().position(|r| {
+                    r["id"].as_str() == Some(run_id) && r["workspace"] == ctx.workspace
+                }) else {
+                    return Err("Run does not need reconciliation.".to_string());
+                };
+                if state["runs"][ridx]["state"] != "review_required" {
+                    return Err("Run does not need reconciliation.".to_string());
+                }
+                let Some(sidx) = state["runs"][ridx]["stages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .position(|st| {
+                        st["id"].as_str() == Some(step_id) && st["state"] == "review_required"
+                    })
+                else {
+                    return Err("Stage is not awaiting review.".to_string());
+                };
+                let stage = &mut state["runs"][ridx]["stages"][sidx];
+                stage["state"] = json!("queued");
+                if let Some(obj) = stage.as_object_mut() {
+                    obj.remove("workerId");
+                    obj.remove("error");
+                }
+                state["runs"][ridx]["state"] = json!("queued");
+                state["runs"][ridx]["updatedAt"] = json!(now);
+                Ok(json!({
+                    "runId": run_id,
+                    "stepId": step_id,
+                    "status": "queued",
+                }))
+            }
+            _ => Err("Unsupported lifecycle action.".to_string()),
+        }
+    })
+}
+
+#[cfg(test)]
+mod candidate_reseal_tests {
+    use super::{load_candidate_record, skl_sha256_hex};
+    use serde_json::{json, Value};
+
+    #[test]
+    fn reseals_legacy_record_without_metadata_sha256() {
+        let dir = std::env::temp_dir().join(format!("sa-reseal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.to_string_lossy().replace('\\', "/");
+        let name = "demo-skill";
+        let content = "# Demo Skill\n";
+        let content_sha = skl_sha256_hex(content);
+        let version = &content_sha[..12];
+        let cand_dir = dir
+            .join(".superagent")
+            .join("skill-candidates")
+            .join(name)
+            .join(version);
+        std::fs::create_dir_all(&cand_dir).unwrap();
+        std::fs::write(cand_dir.join("SKILL.md"), content).unwrap();
+        let legacy = json!({
+            "schemaVersion": 1,
+            "workspace": root,
+            "name": name,
+            "version": version,
+            "contentSha256": content_sha,
+            "status": "draft",
+            "history": [],
+            "evaluations": []
+        });
+        let record_path = cand_dir.join("record.json");
+        std::fs::write(&record_path, serde_json::to_string_pretty(&legacy).unwrap()).unwrap();
+
+        let (loaded, body) = load_candidate_record(&root, name, version).expect("legacy load");
+        assert_eq!(body, content);
+        let sha = loaded
+            .get("metadataSha256")
+            .and_then(|v| v.as_str())
+            .expect("resealed metadataSha256 returned");
+        assert_eq!(sha.len(), 64);
+
+        let on_disk: Value =
+            serde_json::from_str(&std::fs::read_to_string(&record_path).unwrap()).unwrap();
+        assert_eq!(on_disk["metadataSha256"], sha, "reseal must persist to disk");
+
+        // Second read stays valid.
+        let (reloaded, _) = load_candidate_record(&root, name, version).expect("reload");
+        assert_eq!(reloaded["metadataSha256"], sha);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_batch_save_preserves_every_job_entry() {
+        use super::{save_job_entry, set_job_field, JobStore, MAX_CONCURRENT_JOBS};
+        assert_eq!(MAX_CONCURRENT_JOBS, 3);
+        let dir = std::env::temp_dir().join(format!("sa-job-merge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_dir = dir.clone();
+        let mut init = JobStore::new(&cfg_dir);
+        init.jobs = vec![
+            json!({"id": "j1", "prompt": "run", "lastStatus": "idle"}),
+            json!({"id": "j2", "prompt": "run", "lastStatus": "idle"}),
+            json!({"id": "j3", "prompt": "run", "lastStatus": "idle"}),
+        ];
+        init.save().unwrap();
+
+        std::thread::scope(|s| {
+            for id in ["j1", "j2", "j3"] {
+                let c = cfg_dir.clone();
+                s.spawn(move || {
+                    let mut st = JobStore::new(&c);
+                    st.load();
+                    let slot = st
+                        .jobs
+                        .iter_mut()
+                        .find(|j| j["id"] == id)
+                        .expect("job");
+                    set_job_field(slot, "lastStatus", json!(format!("done-{id}")));
+                    save_job_entry(&mut st, id).unwrap();
+                });
+            }
+        });
+        let mut final_st = JobStore::new(&cfg_dir);
+        final_st.load();
+        for id in ["j1", "j2", "j3"] {
+            let status = final_st
+                .jobs
+                .iter()
+                .find(|j| j["id"] == id)
+                .and_then(|j| j["lastStatus"].as_str());
+            assert_eq!(status, Some(format!("done-{id}").as_str()));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn external_lifecycle_workflow_and_worker_lease_flow() {
+        use super::{external_lifecycle_action, skl_sha256_hex, ExternalLifecycleContext};
+
+        let dir = std::env::temp_dir().join(format!("sa-ext-life-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ws = dir.join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let ws_s = ws.to_string_lossy().into_owned();
+
+        let owner = ExternalLifecycleContext {
+            workspace: ws_s.clone(),
+            actor: format!("mcp:{}", skl_sha256_hex("actor-1")),
+            principal: format!("principal:{}", skl_sha256_hex("principal-1")),
+            admin: false,
+        };
+        let admin = ExternalLifecycleContext {
+            workspace: ws_s.clone(),
+            actor: "admin".to_string(),
+            principal: "admin".to_string(),
+            admin: true,
+        };
+
+        // Create workflow with two dependent steps + idempotency key.
+        let created = external_lifecycle_action(
+            &dir,
+            "create",
+            &json!({
+                "name": "chained",
+                "cronExpression": "0 * * * *",
+                "idempotencyKey": "k1",
+                "steps": [
+                    {"id": "s1", "prompt": "step one"},
+                    {"id": "s2", "prompt": "step two", "dependsOn": ["s1"]},
+                ]
+            }),
+            &owner,
+        )
+        .expect("create");
+        let wf_id = created["workflow"]["id"].as_str().unwrap().to_string();
+        let replay = external_lifecycle_action(
+            &dir,
+            "create",
+            &json!({
+                "name": "chained",
+                "cronExpression": "0 * * * *",
+                "idempotencyKey": "k1",
+                "steps": [
+                    {"id": "s1", "prompt": "step one"},
+                    {"id": "s2", "prompt": "step two", "dependsOn": ["s1"]},
+                ]
+            }),
+            &owner,
+        )
+        .expect("replay");
+        assert_eq!(replay["replayed"], true);
+        assert_eq!(replay["workflow"]["id"], wf_id);
+
+        // Reject cyclic dependencies.
+        let cyclic = external_lifecycle_action(
+            &dir,
+            "create",
+            &json!({
+                "name": "bad",
+                "cronExpression": "0 * * * *",
+                "steps": [
+                    {"id": "a", "prompt": "a", "dependsOn": ["b"]},
+                    {"id": "b", "prompt": "b", "dependsOn": ["a"]},
+                ]
+            }),
+            &owner,
+        );
+        assert!(cyclic.is_err());
+
+        // Trigger run, register worker, heartbeat, claim s1, renew, complete s1 -> unlocks s2.
+        let run = external_lifecycle_action(&dir, "run.now", &json!({"workflowId": wf_id}), &owner)
+            .expect("run.now");
+        let run_id = run["run"]["id"].as_str().unwrap().to_string();
+        let reg = external_lifecycle_action(
+            &dir,
+            "worker.register",
+            &json!({"label": "w1", "capabilities": ["code"]}),
+            &owner,
+        )
+        .expect("register");
+        let worker_id = reg["workerId"].as_str().unwrap().to_string();
+        let resume_token = reg["resumeToken"].as_str().unwrap().to_string();
+        let hb = external_lifecycle_action(&dir, "worker.heartbeat", &json!({"workerId": worker_id}), &owner)
+            .expect("heartbeat");
+        assert_eq!(hb["active"], 0);
+
+        let c1 = external_lifecycle_action(&dir, "worker.claim", &json!({"workerId": worker_id}), &owner)
+            .expect("claim s1");
+        assert_eq!(c1["status"], "claimed");
+        assert_eq!(c1["stepId"], "s1");
+        let ltok1 = c1["leaseToken"].as_str().unwrap().to_string();
+        let busy = external_lifecycle_action(&dir, "worker.claim", &json!({"workerId": worker_id}), &owner)
+            .expect("busy");
+        assert_eq!(busy["status"], "busy");
+        let renewed = external_lifecycle_action(
+            &dir,
+            "worker.renew",
+            &json!({"workerId": worker_id, "runId": run_id, "stepId": "s1", "leaseToken": ltok1}),
+            &owner,
+        )
+        .expect("renew");
+        assert!(renewed["leaseExpiresAt"].as_i64().unwrap() > 0);
+        let done1 = external_lifecycle_action(
+            &dir,
+            "worker.complete",
+            &json!({"workerId": worker_id, "runId": run_id, "stepId": "s1", "leaseToken": ltok1, "outcome": "completed", "result": "out-1"}),
+            &owner,
+        )
+        .expect("complete s1");
+        assert_eq!(done1["status"], "queued");
+
+        // Claim s2 and verify prerequisite output is passed, then cancel -> review_required.
+        let c2 = external_lifecycle_action(&dir, "worker.claim", &json!({"workerId": worker_id}), &owner)
+            .expect("claim s2");
+        assert_eq!(c2["stepId"], "s2");
+        assert_eq!(c2["prerequisites"][0]["result"], "out-1");
+        let cancelled = external_lifecycle_action(&dir, "cancel", &json!({"workflowId": wf_id}), &owner)
+            .expect("cancel");
+        assert_eq!(cancelled["status"], "cancelled");
+        let st = external_lifecycle_action(&dir, "status", &json!({}), &owner).expect("status");
+        assert_eq!(st["workflowCount"], 1);
+        assert_eq!(st["activeWorkers"], 1);
+        assert_eq!(st["reviewRequired"], 1);
+
+        // Operator retry moves review_required stage back to queued.
+        let retried = external_lifecycle_action(
+            &dir,
+            "review.retry",
+            &json!({"runId": run_id, "stepId": "s2"}),
+            &admin,
+        )
+        .expect("review.retry");
+        assert_eq!(retried["status"], "queued");
+
+        // Resume requires valid proof.
+        assert!(external_lifecycle_action(
+            &dir,
+            "worker.resume",
+            &json!({"workerId": worker_id, "resumeToken": "0".repeat(64)}),
+            &owner,
+        )
+        .is_err());
+        let resumed = external_lifecycle_action(
+            &dir,
+            "worker.resume",
+            &json!({"workerId": worker_id, "resumeToken": resume_token}),
+            &owner,
+        )
+        .expect("resume");
+        assert_eq!(resumed["status"], "online");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn history_prune_dry_run_counts_checkpoints_when_table_exists() {
+        use super::history_prune_dry_run;
+        use rusqlite::Connection;
+
+        let dir = std::env::temp_dir().join(format!("sa-u264-cp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("history.db");
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, last_modified INTEGER);
+             CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, content TEXT);
+             CREATE TABLE checkpoints (id TEXT PRIMARY KEY, session_id TEXT);
+             INSERT INTO sessions VALUES ('old', 1000);
+             INSERT INTO messages VALUES (1, 'old', 'hi');
+             INSERT INTO checkpoints VALUES ('cp1', 'old');
+             INSERT INTO checkpoints VALUES ('cp2', 'old');",
+        )
+        .unwrap();
+        drop(conn);
+        let out = history_prune_dry_run(&db.to_string_lossy());
+        assert_eq!(out["sessions"], 1);
+        assert_eq!(out["checkpoints"], 2);
+        assert_eq!(out["messages"], 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

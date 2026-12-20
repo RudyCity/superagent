@@ -413,9 +413,6 @@ fn manifest_native(root:&Path)->Option<(bool,bool)>{
     }
     Some((anchor_native, owner_native))
 }
-fn valid_manifest(root:&Path)->bool{
-    manifest_native(root).is_some()
-}
 fn native_runner()->Result<NamedLauncher,String>{
     if cfg!(debug_assertions){
         let root=Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")

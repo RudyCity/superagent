@@ -16,6 +16,7 @@ pub(crate) enum ShellDeleteAction {
     Block,
 }
 
+#[allow(dead_code)]
 pub(crate) struct ShellDeleteAssessment {
     pub action: ShellDeleteAction,
     pub reason: Option<String>,

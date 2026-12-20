@@ -32,6 +32,7 @@ pub mod mcp_oauth;
 pub mod mcp_server;
 pub mod mcp_tools;
 pub mod misc_tools;
+pub mod mode_router;
 pub mod orphan_watch;
 pub mod pdf_tools;
 pub mod plugin_host;

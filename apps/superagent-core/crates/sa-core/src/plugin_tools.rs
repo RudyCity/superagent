@@ -6,7 +6,6 @@ use std::sync::Mutex;
 
 use serde_json::{Map, Value};
 use crate::remember_tools::rm_arg_string;
-use sha2::{Digest, Sha256};
 
 use crate::host::{
     ask_permission, current_config, hidden_command, load_model_config_json, ms_to_iso8601,
@@ -23,6 +22,7 @@ pub(crate) struct PlRun {
 }
 
 #[derive(Clone)]
+#[allow(dead_code)]
 pub(crate) struct PlTool {
     pub(crate) name: String,
     pub(crate) description: String,
@@ -34,6 +34,7 @@ pub(crate) struct PlTool {
 }
 
 #[derive(Clone)]
+#[allow(dead_code)]
 pub(crate) struct PlCommand {
     pub(crate) name: String,
     pub(crate) aliases: Vec<String>,
@@ -61,6 +62,7 @@ pub(crate) struct PlPrompt {
 }
 
 #[derive(Clone)]
+#[allow(dead_code)]
 pub(crate) struct PlProvider {
     pub(crate) id: String,
     pub(crate) label: String,
@@ -111,6 +113,7 @@ pub(crate) struct PlPermissions {
 }
 
 #[derive(Clone)]
+#[allow(dead_code)]
 pub(crate) struct PlManifest {
     pub(crate) id: String,
     pub(crate) name: String,
@@ -1187,6 +1190,130 @@ pub(crate) fn pl_read_manifest(dir: &str, dir_name: &str) -> (Option<PlManifest>
     )
 }
 
+#[cfg(test)]
+mod scaffold_manifest_tests {
+    use super::{
+        ScaffoldContributes, ScaffoldEngine, ScaffoldEnvPerm, ScaffoldFsPerm, ScaffoldManifest,
+        ScaffoldParameters, ScaffoldPermissions, ScaffoldPrompt, ScaffoldTool, ScaffoldToolRun,
+        ScaffoldWhen,
+    };
+
+    #[test]
+    fn scaffold_manifest_uses_ts_top_level_key_order() {
+        let manifest = ScaffoldManifest {
+            schema: "superagent.plugin/2",
+            id: "demo".to_string(),
+            name: "demo".to_string(),
+            version: "0.1.0",
+            description: "Demo".to_string(),
+            kind: vec!["tool".to_string()],
+            author: "agent",
+            engine: ScaffoldEngine {
+                superagent: ">=1.14.0",
+                runtime: "bun",
+                entry: "index.js",
+            },
+            permissions: ScaffoldPermissions {
+                fs: ScaffoldFsPerm {
+                    read: vec!["workspace"],
+                    write: vec![],
+                },
+                net: false,
+                exec: vec![],
+                env: ScaffoldEnvPerm { read: vec![] },
+            },
+            contributes: ScaffoldContributes {
+                tools: Some(vec![ScaffoldTool {
+                    name: "demo_run".to_string(),
+                    description: "Run".to_string(),
+                    parameters: ScaffoldParameters {
+                        typ: "object",
+                        properties: serde_json::json!({}),
+                        required: vec![],
+                    },
+                    tier: "primary",
+                    risk: "read",
+                    run: ScaffoldToolRun {
+                        exec: "node index.js".to_string(),
+                        timeout_ms: 60000,
+                    },
+                }]),
+                prompts: Some(vec![ScaffoldPrompt {
+                    id: "demo.guidance".to_string(),
+                    slot: "task.guidance",
+                    when: ScaffoldWhen { regex: "demo".to_string() },
+                    path: "prompts/guidance.md",
+                    priority: 50,
+                    budget_tokens: 400,
+                }]),
+                ..Default::default()
+            },
+        };
+        let text = serde_json::to_string_pretty(&manifest).unwrap();
+        let keys = [
+            "\"$schema\"",
+            "\"id\"",
+            "\"name\"",
+            "\"version\"",
+            "\"description\"",
+            "\"kind\"",
+            "\"author\"",
+            "\"engine\"",
+            "\"permissions\"",
+            "\"contributes\"",
+        ];
+        let mut last = 0usize;
+        for key in keys {
+            let pos = text[last..]
+                .find(key)
+                .map(|p| p + last)
+                .unwrap_or_else(|| panic!("missing {key}: {text}"));
+            assert!(pos >= last, "key {key} out of TS insertion order: {text}");
+            last = pos;
+        }
+        let ordered = [
+            "\"superagent\"",
+            "\"runtime\"",
+            "\"entry\"",
+            "\"fs\"",
+            "\"read\"",
+            "\"write\"",
+            "\"net\"",
+            "\"exec\"",
+            "\"env\"",
+            "\"tools\"",
+            "\"name\"",
+            "\"description\"",
+            "\"parameters\"",
+            "\"type\"",
+            "\"properties\"",
+            "\"required\"",
+            "\"tier\"",
+            "\"risk\"",
+            "\"run\"",
+            "\"exec\"",
+            "\"timeoutMs\"",
+            "\"prompts\"",
+            "\"id\"",
+            "\"slot\"",
+            "\"when\"",
+            "\"regex\"",
+            "\"path\"",
+            "\"priority\"",
+            "\"budgetTokens\"",
+        ];
+        let mut last = 0usize;
+        for key in ordered {
+            let pos = text[last..]
+                .find(key)
+                .map(|p| p + last)
+                .unwrap_or_else(|| panic!("missing {key}: {text}"));
+            assert!(pos >= last, "nested key {key} out of TS insertion order: {text}");
+            last = pos;
+        }
+    }
+}
+
 pub(crate) struct PlResolved {
     pub(crate) dir: String,
     pub(crate) staged: bool,
@@ -1224,18 +1351,61 @@ pub(crate) fn pl_resolve_plugin(workspace: &str, id: &str) -> Option<PlResolved>
     None
 }
 
-fn pl_master_key() -> Option<Vec<u8>> {
+pub(crate) fn pl_master_key() -> Option<Vec<u8>> {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
-    let text = std::fs::read_to_string(
-        Path::new(&current_config().config_dir).join(".secret-key"),
-    )
-    .ok()?;
-    let key = STANDARD.decode(text.trim()).ok()?;
-    if key.len() == 32 {
-        Some(key)
-    } else {
-        None
+    let dir = Path::new(&current_config().config_dir).to_path_buf();
+    let _ = std::fs::create_dir_all(&dir);
+    let key_path = dir.join(".secret-key");
+    let bak_path = dir.join(".secret-key.bak");
+    let decode_key = |text: &str| -> Option<Vec<u8>> {
+        let key = STANDARD.decode(text.trim()).ok()?;
+        if key.len() == 32 {
+            Some(key)
+        } else {
+            None
+        }
+    };
+    let primary_raw = std::fs::read_to_string(&key_path).ok();
+    if primary_raw
+        .as_ref()
+        .map(|s| s.trim().is_empty())
+        .unwrap_or(true)
+    {
+        if let Ok(bak_raw) = std::fs::read_to_string(&bak_path) {
+            if !bak_raw.trim().is_empty() && decode_key(&bak_raw).is_some() {
+                let _ = std::fs::copy(&bak_path, &key_path);
+            }
+        }
     }
+    if let Ok(raw) = std::fs::read_to_string(&key_path) {
+        if let Some(key) = decode_key(&raw) {
+            // Keep the backup in sync with a valid primary key.
+            let bak_raw = std::fs::read_to_string(&bak_path).unwrap_or_default();
+            if bak_raw.trim() != raw.trim() {
+                let _ = std::fs::write(&bak_path, raw.trim());
+            }
+            return Some(key);
+        }
+        if let Ok(bak_raw) = std::fs::read_to_string(&bak_path) {
+            if let Some(key) = decode_key(&bak_raw) {
+                let _ = std::fs::copy(&bak_path, &key_path);
+                return Some(key);
+            }
+        }
+        // Wrong-size key: refuse to overwrite silently (TS contract).
+        return None;
+    }
+    let fresh = crate::rune_natives::rand_bytes(32);
+    let fresh_b64 = STANDARD.encode(&fresh);
+    std::fs::write(&key_path, &fresh_b64).ok()?;
+    let _ = std::fs::write(&bak_path, &fresh_b64);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
+        let _ = std::fs::set_permissions(&bak_path, std::fs::Permissions::from_mode(0o600));
+    }
+    Some(fresh)
 }
 
 pub(crate) fn pl_hmac_sha256(key: &[u8], msg: &[u8]) -> Vec<u8> {
@@ -1676,6 +1846,124 @@ pub(crate) fn pl_pretty_json(v: &Value) -> String {
     serde_json::to_string_pretty(v).unwrap_or_else(|_| "{}".to_string())
 }
 
+#[derive(serde::Serialize)]
+struct ScaffoldEngine {
+    superagent: &'static str,
+    runtime: &'static str,
+    entry: &'static str,
+}
+
+#[derive(serde::Serialize)]
+struct ScaffoldFsPerm {
+    read: Vec<&'static str>,
+    write: Vec<&'static str>,
+}
+
+#[derive(serde::Serialize)]
+struct ScaffoldEnvPerm {
+    read: Vec<&'static str>,
+}
+
+#[derive(serde::Serialize)]
+struct ScaffoldPermissions {
+    fs: ScaffoldFsPerm,
+    net: bool,
+    exec: Vec<&'static str>,
+    env: ScaffoldEnvPerm,
+}
+
+#[derive(serde::Serialize)]
+struct ScaffoldToolRun {
+    exec: String,
+    #[serde(rename = "timeoutMs")]
+    timeout_ms: i64,
+}
+
+#[derive(serde::Serialize)]
+struct ScaffoldParameters {
+    #[serde(rename = "type")]
+    typ: &'static str,
+    properties: Value,
+    required: Vec<&'static str>,
+}
+
+#[derive(serde::Serialize)]
+struct ScaffoldTool {
+    name: String,
+    description: String,
+    parameters: ScaffoldParameters,
+    tier: &'static str,
+    risk: &'static str,
+    run: ScaffoldToolRun,
+}
+
+#[derive(serde::Serialize)]
+struct ScaffoldRun {
+    exec: String,
+}
+
+#[derive(serde::Serialize)]
+struct ScaffoldCommand {
+    name: String,
+    description: String,
+    run: ScaffoldRun,
+}
+
+#[derive(serde::Serialize)]
+struct ScaffoldEvent {
+    event: &'static str,
+    #[serde(rename = "onTools")]
+    on_tools: Vec<&'static str>,
+    #[serde(rename = "canDeny")]
+    can_deny: bool,
+    run: ScaffoldRun,
+}
+
+#[derive(serde::Serialize)]
+struct ScaffoldWhen {
+    regex: String,
+}
+
+#[derive(serde::Serialize)]
+struct ScaffoldPrompt {
+    id: String,
+    slot: &'static str,
+    when: ScaffoldWhen,
+    path: &'static str,
+    priority: i64,
+    #[serde(rename = "budgetTokens")]
+    budget_tokens: i64,
+}
+
+#[derive(serde::Serialize, Default)]
+struct ScaffoldContributes {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<Vec<ScaffoldTool>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    commands: Option<Vec<ScaffoldCommand>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    events: Option<Vec<ScaffoldEvent>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompts: Option<Vec<ScaffoldPrompt>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skills: Option<Vec<&'static str>>,
+}
+
+#[derive(serde::Serialize)]
+struct ScaffoldManifest {
+    #[serde(rename = "$schema")]
+    schema: &'static str,
+    id: String,
+    name: String,
+    version: &'static str,
+    description: String,
+    kind: Vec<String>,
+    author: &'static str,
+    engine: ScaffoldEngine,
+    permissions: ScaffoldPermissions,
+    contributes: ScaffoldContributes,
+}
+
 pub(crate) fn execute_plugin_scaffold(
     req: &TurnRequest,
     tc: &ToolCallAccum,
@@ -1745,72 +2033,82 @@ pub(crate) fn execute_plugin_scaffold(
             d
         }
     };
-    let mut contributes = Map::new();
+    let mut contributes = ScaffoldContributes::default();
     if kind_effective.iter().any(|k| k == "tool") {
-        contributes.insert(
-            "tools".to_string(),
-            serde_json::json!([{
-                "name": format!("{}_run", id.replace('-', "_")),
-                "description": format!("Run the {} plugin.", id),
-                "parameters": {"type": "object", "properties": {}, "required": []},
-                "tier": "primary",
-                "risk": "read",
-                "run": {"exec": "node index.js", "timeoutMs": 60000},
-            }]),
-        );
+        contributes.tools = Some(vec![ScaffoldTool {
+            name: format!("{}_run", id.replace('-', "_")),
+            description: format!("Run the {} plugin.", id),
+            parameters: ScaffoldParameters {
+                typ: "object",
+                properties: Value::Object(Map::new()),
+                required: vec![],
+            },
+            tier: "primary",
+            risk: "read",
+            run: ScaffoldToolRun {
+                exec: "node index.js".to_string(),
+                timeout_ms: 60000,
+            },
+        }]);
     }
     if kind_effective.iter().any(|k| k == "command") {
-        contributes.insert(
-            "commands".to_string(),
-            serde_json::json!([{
-                "name": id,
-                "description": format!("Run the {} plugin command.", id),
-                "run": {"exec": "node index.js --cmd"},
-            }]),
-        );
+        contributes.commands = Some(vec![ScaffoldCommand {
+            name: id.clone(),
+            description: format!("Run the {} plugin command.", id),
+            run: ScaffoldRun {
+                exec: "node index.js --cmd".to_string(),
+            },
+        }]);
     }
     if kind_effective.iter().any(|k| k == "event") {
-        contributes.insert(
-            "events".to_string(),
-            serde_json::json!([{
-                "event": "pre_tool",
-                "onTools": [],
-                "canDeny": false,
-                "run": {"exec": "node index.js --event pre_tool"},
-            }]),
-        );
+        contributes.events = Some(vec![ScaffoldEvent {
+            event: "pre_tool",
+            on_tools: vec![],
+            can_deny: false,
+            run: ScaffoldRun {
+                exec: "node index.js --event pre_tool".to_string(),
+            },
+        }]);
     }
     if kind_effective.iter().any(|k| k == "prompt") {
-        contributes.insert(
-            "prompts".to_string(),
-            serde_json::json!([{
-                "id": format!("{}.guidance", id),
-                "slot": "task.guidance",
-                "when": {"regex": id.replace('-', "|")},
-                "path": "prompts/guidance.md",
-                "priority": 50,
-                "budgetTokens": 400,
-            }]),
-        );
+        contributes.prompts = Some(vec![ScaffoldPrompt {
+            id: format!("{}.guidance", id),
+            slot: "task.guidance",
+            when: ScaffoldWhen {
+                regex: id.replace('-', "|"),
+            },
+            path: "prompts/guidance.md",
+            priority: 50,
+            budget_tokens: 400,
+        }]);
     }
     if kind_effective.iter().any(|k| k == "skill") {
-        contributes.insert(
-            "skills".to_string(),
-            serde_json::json!(["skills/"]),
-        );
+        contributes.skills = Some(vec!["skills/"]);
     }
-    let manifest = serde_json::json!({
-        "$schema": PLUGIN_SCHEMA_V2,
-        "id": id,
-        "name": id,
-        "version": "0.1.0",
-        "description": description_text,
-        "kind": kind_effective,
-        "author": "agent",
-        "engine": {"superagent": ">=1.14.0", "runtime": "bun", "entry": "index.js"},
-        "permissions": {"fs": {"read": ["workspace"], "write": []}, "net": false, "exec": [], "env": {"read": []}},
-        "contributes": Value::Object(contributes),
-    });
+    let manifest = ScaffoldManifest {
+        schema: PLUGIN_SCHEMA_V2,
+        id: id.clone(),
+        name: id.clone(),
+        version: "0.1.0",
+        description: description_text.clone(),
+        kind: kind_effective.clone(),
+        author: "agent",
+        engine: ScaffoldEngine {
+            superagent: ">=1.14.0",
+            runtime: "bun",
+            entry: "index.js",
+        },
+        permissions: ScaffoldPermissions {
+            fs: ScaffoldFsPerm {
+                read: vec!["workspace"],
+                write: vec![],
+            },
+            net: false,
+            exec: vec![],
+            env: ScaffoldEnvPerm { read: vec![] },
+        },
+        contributes,
+    };
     let index_js = format!(
         "// {} plugin entrypoint. Reads one JSON request from stdin, prints a JSON result.\nconst chunks = [];\nprocess.stdin.on(\"data\", (chunk) => chunks.push(chunk));\nprocess.stdin.on(\"end\", () => {{\n  let request = {{}};\n  try {{\n    request = JSON.parse(Buffer.concat(chunks).toString(\"utf-8\") || \"{{}}\");\n  }} catch {{\n    request = {{}};\n  }}\n  const args = request.args || request || {{}};\n  console.log(JSON.stringify({{ ok: true, display: {{ kind: \"text\", text: \"{} ok\" }}, data: {{ args }} }}));\n}});\n",
         id, id
@@ -2156,12 +2454,21 @@ pub(crate) fn execute_plugin_test(
             ),
         };
     };
-    let words = pl_split_shell_words(&exec);
-    let run_result = if words.is_empty() {
+    let run_result = if exec.trim().is_empty() {
         Err("spawn:empty command".to_string())
     } else {
-        let mut cmd = hidden_command(&words[0]);
-        cmd.args(&words[1..]);
+        // TS executeHookCommand runs contribution.run.exec through the platform
+        // shell (PowerShell/Git Bash on Windows, /bin/sh elsewhere), not argv
+        // split by whitespace.
+        let mut cmd = if cfg!(windows) {
+            let mut c = hidden_command("powershell");
+            c.args(["-NoProfile", "-Command", exec.as_str()]);
+            c
+        } else {
+            let mut c = hidden_command("/bin/sh");
+            c.args(["-c", exec.as_str()]);
+            c
+        };
         cmd.current_dir(&resolved.dir);
         cmd.stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())

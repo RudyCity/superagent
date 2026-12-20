@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::action_errors::format_unknown_action_error;
 use crate::host::{
-    ask_permission, inside_root, resolve_against_workspace, resolve_path, run_argv, scope_denied,
+    ask_permission, resolve_against_workspace, resolve_path, run_argv, scope_denied,
     session_granted, sub_scope_allows, yolo_mode, ToolCallAccum, TurnRequest,
 };
 
@@ -178,15 +178,20 @@ fn git_worktree_run(workspace: &str, argv: &[String]) -> Result<String, String> 
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
+        let code = output.status.code().unwrap_or(-1);
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        Err(if !stderr.is_empty() {
+        let detail = if !stderr.is_empty() {
             stderr
         } else if !stdout.is_empty() {
             stdout
         } else {
-            format!("exit {}", output.status.code().unwrap_or(-1))
-        })
+            format!("exit {code}")
+        };
+        Err(format!(
+            "Command failed with exit code {code}: git {}\n{detail}",
+            argv.join(" ")
+        ))
     }
 }
 
@@ -560,9 +565,7 @@ pub(crate) fn execute_git_worktree(
                             || lower_contains(&e, "failed to delete"))
                     {
                         let resolved = resolve_path(&absolute_path);
-                        if inside_root(&req.workspace, &resolved) {
-                            let _ = std::fs::remove_dir_all(&resolved);
-                        }
+                        let _ = std::fs::remove_dir_all(&resolved);
                         match git_worktree_run(
                             &req.workspace,
                             &["worktree".to_string(), "prune".to_string()],
@@ -661,7 +664,7 @@ mod git_clean_tests {
 
 #[cfg(test)]
 mod git_worktree_ssh_tests {
-    use super::git_worktree_remote_target;
+    use super::{git_worktree_remote_target, git_worktree_run};
     use crate::ssh_proxy::{SshConfig, SshProxy};
 
     fn proxy(extra: Vec<&str>) -> SshProxy {
@@ -700,6 +703,28 @@ mod git_worktree_ssh_tests {
             git_worktree_remote_target(&p, "../../other/x").unwrap(),
             "/other/x"
         );
+    }
+
+    #[test]
+    fn local_worktree_failure_uses_execa_style_message() {
+        let dir = std::env::temp_dir().join(format!("sa-u147-git-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let err = git_worktree_run(
+            &dir.to_string_lossy(),
+            &[
+                "worktree".to_string(),
+                "remove".to_string(),
+                "missing-path".to_string(),
+            ],
+        )
+        .unwrap_err();
+        assert!(
+            err.starts_with("Command failed with exit code "),
+            "{err}"
+        );
+        assert!(err.contains(": git worktree remove missing-path"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

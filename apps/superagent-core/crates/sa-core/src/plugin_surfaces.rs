@@ -51,6 +51,7 @@ pub(crate) struct ChannelEntry {
 }
 
 #[derive(Clone)]
+#[allow(dead_code)]
 pub(crate) struct HttpEntry {
     pub(crate) id: String,
     pub(crate) method: String,
@@ -83,6 +84,7 @@ pub(crate) struct SurfaceRegistry {
 }
 
 impl SurfaceRegistry {
+    #[allow(dead_code)]
     pub(crate) fn is_empty(&self) -> bool {
         self.providers.is_empty()
             && self.channels.is_empty()
@@ -282,6 +284,7 @@ pub(crate) fn register_manifest(registry: &mut SurfaceRegistry, manifest: &PlMan
 // Provider resolution
 // ---------------------------------------------------------------------------
 
+#[allow(dead_code)]
 pub(crate) fn provider_base_url(id: &str) -> Option<String> {
     provider_base_url_for(&crate::plugin_host::process_workspace(), id)
 }
@@ -358,6 +361,7 @@ pub(crate) fn header_lines(headers: &Value) -> Vec<String> {
     out
 }
 
+#[allow(dead_code)]
 pub(crate) fn provider_base_url_for(workspace: &str, id: &str) -> Option<String> {
     let lowered = id.to_lowercase();
     crate::plugin_host::surfaces_for(workspace).providers.into_iter().find_map(|p| {
@@ -470,6 +474,7 @@ fn verify_public(plugin_id: &str, headers: &Value, raw_body: &str, now: i64) -> 
 }
 
 /// Deliver one gateway message through a plugin channel (`action: "send"`).
+#[allow(dead_code)]
 pub(crate) fn channel_send(channel_id: &str, recipient_id: &str, text: &str) -> Result<(), String> {
     channel_send_for(
         &crate::plugin_host::process_workspace(),
@@ -517,6 +522,7 @@ pub(crate) fn channel_send_for(
 }
 
 /// Sender authorization for a channel contribution.
+#[allow(dead_code)]
 pub(crate) fn channel_allows(channel_id: &str, sender_id: &str) -> Option<bool> {
     crate::plugin_host::surfaces()
         .channels
@@ -556,6 +562,7 @@ fn channel_call(
 
 /// Start one channel adapter (`action: "start"`). Adapters that poll keep their
 /// own loop inside the sidecar; `channel_poll` asks it for the next raw payload.
+#[allow(dead_code)]
 pub(crate) fn channel_start(workspace: &str, channel_id: &str) -> Result<(), String> {
     channel_call(workspace, channel_id, "start", serde_json::json!({}))
         .map(|_| ())
@@ -563,6 +570,7 @@ pub(crate) fn channel_start(workspace: &str, channel_id: &str) -> Result<(), Str
 }
 
 /// Stop one channel adapter (`action: "stop"`), best effort.
+#[allow(dead_code)]
 pub(crate) fn channel_stop(workspace: &str, channel_id: &str) {
     let _ = channel_call(workspace, channel_id, "stop", serde_json::json!({}));
 }
@@ -608,6 +616,7 @@ pub(crate) fn channel_normalize(
 /// Drain one channel into the inbound queue. There is no native session router
 /// yet, so a normalized message is appended to `plugins/gateway-inbound.jsonl`
 /// for an authenticated client (or the Rune layer) to consume.
+#[allow(dead_code)]
 pub(crate) fn channel_drain(workspace: &str, channel_id: &str) -> Result<usize, String> {
     drain_channel(workspace, channel_id, false)
 }
@@ -821,6 +830,7 @@ fn shaped_response(output: &str) -> RouteResponse {
 // UI panels (data only)
 // ---------------------------------------------------------------------------
 
+#[allow(dead_code)]
 pub(crate) fn ui_for(plugin_id: &str) -> Value {
     ui_for_workspace(&crate::plugin_host::process_workspace(), plugin_id)
 }
@@ -843,6 +853,7 @@ pub(crate) fn ui_for_workspace(workspace: &str, plugin_id: &str) -> Value {
 }
 
 /// Test seam: reset the in-memory rate buckets.
+#[allow(dead_code)]
 pub(crate) fn reset_rate_limits() {
     rate_map()
         .lock()
@@ -851,6 +862,7 @@ pub(crate) fn reset_rate_limits() {
 }
 
 /// Sign one payload exactly like `verify_public` expects (documented contract).
+#[allow(dead_code)]
 pub(crate) fn sign_payload(secret: &str, timestamp: &str, raw_body: &str) -> String {
     expected_signature(secret, timestamp, raw_body)
 }

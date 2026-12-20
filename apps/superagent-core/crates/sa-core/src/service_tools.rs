@@ -1,6 +1,5 @@
 // Service lifecycle family: svc_* inspection/validation/watchdog helpers
 // plus the manage_services executor (TS slice 64 port).
-use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -1155,7 +1154,7 @@ fn svc_validate(args: &Value) -> Result<(), String> {
         let keys_ok = obj.keys().all(|k| ["action", "service", "port", "limit"].contains(&k.as_str()));
         let limit_ok = match args.get("limit") {
             None => true,
-            Some(v) => get_int("limit").map(|n| (1..=200).contains(&n)).unwrap_or(false),
+            Some(_v) => get_int("limit").map(|n| (1..=200).contains(&n)).unwrap_or(false),
         };
         if !keys_ok || !limit_ok {
             return Err("SERVICE_INVALID_INSPECTION_ARGUMENTS".to_string());

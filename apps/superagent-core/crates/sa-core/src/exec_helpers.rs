@@ -66,19 +66,96 @@ pub(crate) fn run_argv_with_timeout(
     }
 }
 
+#[cfg(windows)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WindowsShell {
+    pub(crate) shell_path: String,
+    pub(crate) is_bash: bool,
+}
+
+#[cfg(windows)]
+fn resolve_windows_shell_from(
+    common_paths: &[&str],
+    where_bash: Option<String>,
+) -> WindowsShell {
+    for p in common_paths {
+        if Path::new(p).exists() {
+            return WindowsShell {
+                shell_path: (*p).to_string(),
+                is_bash: true,
+            };
+        }
+    }
+    if let Some(found) = where_bash {
+        let first = found.lines().next().unwrap_or("").trim();
+        if !first.is_empty() && Path::new(first).exists() {
+            return WindowsShell {
+                shell_path: first.to_string(),
+                is_bash: true,
+            };
+        }
+    }
+    WindowsShell {
+        shell_path: "powershell.exe".to_string(),
+        is_bash: false,
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn resolve_windows_shell() -> WindowsShell {
+    static CACHED: std::sync::OnceLock<WindowsShell> = std::sync::OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            const COMMON_PATHS: [&str; 4] = [
+                r"C:\Program Files\Git\bin\bash.exe",
+                r"C:\Program Files\Git\usr\bin\bash.exe",
+                r"C:\Program Files (x86)\Git\bin\bash.exe",
+                r"C:\Program Files (x86)\Git\usr\bin\bash.exe",
+            ];
+            let where_bash = std::process::Command::new("where")
+                .arg("bash")
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string());
+            resolve_windows_shell_from(&COMMON_PATHS, where_bash)
+        })
+        .clone()
+}
+
 pub(crate) fn run_shell_command_with_timeout(
     workspace: &str,
     command: &str,
     timeout_ms: u64,
 ) -> (String, bool) {
-    if cfg!(windows) {
-        run_argv_with_timeout(
-            workspace,
-            "cmd",
-            &["/C".to_string(), command.to_string()],
-            timeout_ms,
-        )
-    } else {
+    #[cfg(windows)]
+    {
+        let resolved = resolve_windows_shell();
+        if resolved.is_bash {
+            run_argv_with_timeout(
+                workspace,
+                &resolved.shell_path,
+                &["-c".to_string(), command.to_string()],
+                timeout_ms,
+            )
+        } else {
+            run_argv_with_timeout(
+                workspace,
+                &resolved.shell_path,
+                &[
+                    "-NoProfile".to_string(),
+                    "-NonInteractive".to_string(),
+                    "-Command".to_string(),
+                    command.to_string(),
+                ],
+                timeout_ms,
+            )
+        }
+    }
+    #[cfg(not(windows))]
+    {
         run_argv_with_timeout(
             workspace,
             "/bin/sh",
@@ -88,12 +165,14 @@ pub(crate) fn run_shell_command_with_timeout(
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn run_shell_command(workspace: &str, command: &str) -> (String, bool) {
     run_shell_command_with_timeout(workspace, command, 120_000)
 }
 
 /// First page (offset 0, 200 matches) of a workspace search. Kept for
 /// callers that do not paginate.
+#[allow(dead_code)]
 pub(crate) fn search_workspace(root: &str, pattern: &str) -> String {
     search_workspace_page(root, pattern, 0, 200)
 }
@@ -103,6 +182,7 @@ pub(crate) fn search_workspace(root: &str, pattern: &str) -> String {
 ///
 /// Paths are relative to the workspace root. `offset` is zero-based over the
 /// match list and `limit` caps this page (clamped to 1..=200).
+#[allow(dead_code)]
 pub(crate) fn search_workspace_page(
     root: &str,
     pattern: &str,
@@ -338,7 +418,11 @@ mod tests {
     #[test]
     fn run_shell_command_honors_timeout() {
         #[cfg(windows)]
-        let command = "ping -n 6 127.0.0.1 >nul";
+        let command = if super::resolve_windows_shell().is_bash {
+            "sleep 5"
+        } else {
+            "Start-Sleep -Seconds 5"
+        };
         #[cfg(not(windows))]
         let command = "sleep 5";
 
@@ -350,5 +434,34 @@ mod tests {
             started.elapsed() < std::time::Duration::from_secs(4),
             "shell timeout should kill the child promptly"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_windows_shell_prefers_git_bash_then_where_then_powershell() {
+        let missing = ["Z:\\__sa_nonexistent_git_bash__\\bash.exe"];
+        let ps = super::resolve_windows_shell_from(&missing, None);
+        assert!(!ps.is_bash);
+        assert_eq!(ps.shell_path, "powershell.exe");
+
+        let from_where = super::resolve_windows_shell_from(
+            &missing,
+            Some("Z:\\__sa_nonexistent_where__\\bash.exe\r\n".to_string()),
+        );
+        assert!(!from_where.is_bash);
+        assert_eq!(from_where.shell_path, "powershell.exe");
+
+        let existing = std::env::current_exe().unwrap();
+        let existing_str = existing.to_string_lossy().to_string();
+        let from_common = super::resolve_windows_shell_from(&[existing_str.as_str()], None);
+        assert!(from_common.is_bash);
+        assert_eq!(from_common.shell_path, existing_str);
+
+        let from_where_ok = super::resolve_windows_shell_from(
+            &missing,
+            Some(format!("{existing_str}\r\nignored\r\n")),
+        );
+        assert!(from_where_ok.is_bash);
+        assert_eq!(from_where_ok.shell_path, existing_str);
     }
 }

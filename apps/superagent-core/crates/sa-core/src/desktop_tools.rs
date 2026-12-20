@@ -4,7 +4,6 @@ use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::host::{
     hidden_command, ms_to_iso8601, run_ps_encoded, sa_uuid, session_granted, svc_int_of,
@@ -318,6 +317,7 @@ fn desk_b64_encode(bytes: &[u8]) -> String {
     STANDARD.encode(bytes)
 }
 
+#[allow(dead_code)]
 pub(crate) struct DeskSession {
     pub(crate) token: String,
     pub(crate) pid: i64,

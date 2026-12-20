@@ -176,48 +176,70 @@ fn shell_within_scope(command: &str, workspace: &str, parent_root: &str) -> bool
     }
     let home = normalize_cmp_path(&home_dir().to_string_lossy());
     let home_in_roots = inside_root(parent_root, &home);
-    let lower = command.to_lowercase();
-    if !home_in_roots
-        && (lower.contains("~/")
-            || lower.contains("~\\")
-            || lower.split_whitespace().any(|t| t == "~")
-            || lower.contains("$home")
-            || lower.contains("%userprofile%")
-            || lower.contains("userprofile"))
-    {
-        return false;
-    }
-    for token in command.split(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == '`' || c == '=') {
-        if token.is_empty() {
-            continue;
+    if !home_in_roots {
+        static HOME_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let re = HOME_RE.get_or_init(|| {
+            regex::Regex::new(
+                r"(?i)(?:^|[\s\x22'`=])(~[/\\][^\s\x22'`;|&]*|~|\$HOME[/\\][^\s\x22'`;|&]*|\$HOME|\$(?:env:)?\{?USERPROFILE\}?[/\\][^\s\x22'`;|&]*|\$(?:env:)?\{?USERPROFILE\}?|%USERPROFILE%[/\\][^\s\x22'`;|&]*|%USERPROFILE%)(?:[\s\x22'`;|&]|$)"
+            ).unwrap()
+        });
+        if re.is_match(command) {
+            return false;
         }
-        let cleaned = token.trim_matches(['"', '\'', ';', '&', '|']);
-        if cleaned == ".." || cleaned.starts_with("../") || cleaned.starts_with("..\\") || cleaned.contains("/../") {
-            let resolved = resolve_against_workspace(workspace, cleaned);
+    }
+    if command.contains("..") {
+        static TRAV_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let re = TRAV_RE.get_or_init(|| {
+            regex::Regex::new(r"(?:^|[\s\x22'`=])(\.\.[/\\][^\s\x22'`;|&]*|\.\.)(?:[\s\x22'`;|&]|$)")
+                .unwrap()
+        });
+        for cap in re.captures_iter(command) {
+            let rel = &cap[1];
+            let resolved = resolve_against_workspace(workspace, rel);
             if !inside_root(parent_root, &resolved) {
                 return false;
             }
         }
-        let bytes = cleaned.as_bytes();
-        if bytes.len() >= 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && (bytes[2] == b'\\' || bytes[2] == b'/')
-        {
-            if !inside_root(parent_root, cleaned) {
-                return false;
-            }
+    }
+    // Quoted Windows absolute paths (preserving spaces), unquoted Windows paths, and UNC paths.
+    static WIN_ABS_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let win_re = WIN_ABS_RE.get_or_init(|| {
+        regex::Regex::new(
+            r#""[a-zA-Z]:[\\/][^"]+"|'[a-zA-Z]:[\\/][^']+'|(?:[a-zA-Z]:[\\/][^\r\n;&|]+)|(?:\\\\[^\s"'`;&|]+)"#
+        ).unwrap()
+    });
+    for m in win_re.find_iter(command) {
+        let mut p = m.as_str().trim();
+        if (p.starts_with('"') && p.ends_with('"')) || (p.starts_with('\'') && p.ends_with('\'')) {
+            p = &p[1..p.len() - 1];
         }
-        if cleaned.starts_with('/') && cleaned.len() > 1 && !cleaned.starts_with("//") {
-            // Unix absolute path: on win32 single-segment tokens are flags.
-            if cfg!(windows) && !cleaned[1..].contains('/') {
-                continue;
-            }
-            let normalized = cleaned.replace('\\', "/").to_lowercase();
-            let rootn = normalize_cmp_path(parent_root);
-            if !(normalized == rootn || normalized.starts_with(&format!("{rootn}/"))) {
-                return false;
-            }
+        if !inside_root(parent_root, p) {
+            return false;
+        }
+    }
+    // Unix absolute paths (skip standard system/device/temp prefixes matching TS permissions.ts:1081).
+    static UNIX_ABS_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let unix_re = UNIX_ABS_RE.get_or_init(|| {
+        regex::Regex::new(r#"(?:^|[\s"'`=])(/[a-zA-Z0-9_\-\./]+)"#).unwrap()
+    });
+    let rootn = normalize_cmp_path(parent_root);
+    for cap in unix_re.captures_iter(command) {
+        let p = &cap[1];
+        if p.starts_with("/dev/")
+            || p == "/dev/null"
+            || p.starts_with("/bin/")
+            || p.starts_with("/usr/bin/")
+            || p.starts_with("/usr/local/bin/")
+            || p.starts_with("/tmp/")
+        {
+            continue;
+        }
+        if cfg!(windows) && !p[1..].contains('/') {
+            continue;
+        }
+        let normalized = p.replace('\\', "/").to_lowercase();
+        if !(normalized == rootn || normalized.starts_with(&format!("{rootn}/"))) {
+            return false;
         }
     }
     true
@@ -754,6 +776,90 @@ mod conversation_fast_path_tests {
     }
 }
 
+pub(crate) fn list_yolo_blocks() -> Vec<String> {
+    let path = home_dir().join(".superagent-r").join("yolo-blocklist.json");
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<String>>(&text).unwrap_or_default()
+}
+
+pub(crate) fn blocked_yolo_path_with(blocks: &[String], target: &str, cwd: &str) -> Option<String> {
+    if blocks.is_empty() || target.trim().is_empty() {
+        return None;
+    }
+    let trimmed = target.trim().trim_matches(|c| c == '"' || c == '\'');
+    let resolved = if Path::new(trimmed).is_absolute()
+        || (trimmed.len() >= 3
+            && trimmed.as_bytes()[0].is_ascii_alphabetic()
+            && trimmed.as_bytes()[1] == b':'
+            && matches!(trimmed.as_bytes()[2], b'\\' | b'/'))
+    {
+        normalize_cmp_path(trimmed)
+    } else {
+        normalize_cmp_path(&resolve_against_workspace(cwd, trimmed))
+    };
+    blocks.iter().find_map(|raw| {
+        let root = normalize_cmp_path(raw);
+        if root.is_empty() {
+            return None;
+        }
+        if resolved == root || resolved.starts_with(&format!("{root}/")) {
+            Some(raw.clone())
+        } else {
+            None
+        }
+    })
+}
+
+pub(crate) fn blocked_yolo_tool_call_with(blocks: &[String], args: &Value, cwd: &str) -> Option<String> {
+    if blocks.is_empty() {
+        return None;
+    }
+    let base = args.get("cwd").and_then(|v| v.as_str()).unwrap_or(cwd);
+    fn visit(blocks: &[String], node: &Value, key: &str, base: &str) -> Option<String> {
+        match node {
+            Value::Array(items) => items.iter().find_map(|v| visit(blocks, v, key, base)),
+            Value::Object(map) => map.iter().find_map(|(k, v)| visit(blocks, v, k, base)),
+            Value::String(s) => {
+                let kl = key.to_lowercase();
+                if matches!(kl.as_str(), "command" | "cmd" | "script" | "input" | "commandline") {
+                    let lower = s.to_lowercase();
+                    for root in blocks {
+                        if !root.is_empty() && lower.contains(&root.to_lowercase()) {
+                            return Some(root.clone());
+                        }
+                    }
+                    static TOK_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+                    let re = TOK_RE.get_or_init(|| {
+                        regex::Regex::new(r#"(?i)[a-z]:[\\/][^\s"';&|]+|\.\.?[\\/][^\s"';&|]+"#).unwrap()
+                    });
+                    for m in re.find_iter(s) {
+                        if let Some(hit) = blocked_yolo_path_with(blocks, m.as_str(), base) {
+                            return Some(hit);
+                        }
+                    }
+                    None
+                } else if ["path", "file", "dir", "workspace", "cwd", "root", "destination", "source", "target"]
+                    .iter()
+                    .any(|needle| kl.contains(needle))
+                {
+                    blocked_yolo_path_with(blocks, s, base)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+    visit(blocks, args, "", base).or_else(|| blocked_yolo_path_with(blocks, base, base))
+}
+
+pub(crate) fn blocked_yolo_tool_call(args: &Value, cwd: &str) -> Option<String> {
+    let blocks = list_yolo_blocks();
+    blocked_yolo_tool_call_with(&blocks, args, cwd)
+}
+
 #[cfg(test)]
 mod destructive_regex_tests {
     use super::{is_dangerous_command, is_system_destructive};
@@ -818,5 +924,57 @@ mod destructive_regex_tests {
                 "expected non-dangerous: {command}"
             );
         }
+    }
+
+    #[test]
+    fn shell_within_scope_uses_ts_regex_extraction() {
+        let root = if cfg!(windows) {
+            "C:\\work\\my project"
+        } else {
+            "/work/my project"
+        };
+        assert!(super::shell_within_scope("echo ok > /dev/null", root, root));
+        assert!(super::shell_within_scope("ls /tmp/foo", root, root));
+        assert!(super::shell_within_scope("echo myuserprofilevar", root, root));
+        assert!(!super::shell_within_scope("type $HOME\\secret", root, root));
+        assert!(!super::shell_within_scope("type \\\\server\\share\\file", root, root));
+        if cfg!(windows) {
+            assert!(super::shell_within_scope(
+                r#"type "C:\work\my project\README.md""#,
+                root,
+                root
+            ));
+            assert!(!super::shell_within_scope(
+                r#"type "C:\Program Files\other\file.txt""#,
+                root,
+                root
+            ));
+        } else {
+            assert!(!super::shell_within_scope("cat /etc/passwd", root, root));
+        }
+    }
+
+    #[test]
+    fn blocked_yolo_tool_call_matches_paths_and_commands() {
+        let blocks = vec![if cfg!(windows) {
+            "c:\\forbidden".to_string()
+        } else {
+            "/forbidden".to_string()
+        }];
+        let ws = if cfg!(windows) { "C:\\work\\proj" } else { "/work/proj" };
+        let blocked_arg = if cfg!(windows) {
+            serde_json::json!({"filePaths": ["C:\\forbidden\\secret.env"]})
+        } else {
+            serde_json::json!({"filePaths": ["/forbidden/secret.env"]})
+        };
+        assert!(super::blocked_yolo_tool_call_with(&blocks, &blocked_arg, ws).is_some());
+        let blocked_cmd = if cfg!(windows) {
+            serde_json::json!({"command": "type C:\\forbidden\\a.txt"})
+        } else {
+            serde_json::json!({"command": "cat /forbidden/a.txt"})
+        };
+        assert!(super::blocked_yolo_tool_call_with(&blocks, &blocked_cmd, ws).is_some());
+        let safe_arg = serde_json::json!({"filePaths": [format!("{ws}/ok.txt")]});
+        assert!(super::blocked_yolo_tool_call_with(&blocks, &safe_arg, ws).is_none());
     }
 }

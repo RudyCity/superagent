@@ -8,7 +8,6 @@
 //! attests the owner identity/status, then plans + activates the
 //! anchor attachment. Never prints tokens/nonces.
 
-use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

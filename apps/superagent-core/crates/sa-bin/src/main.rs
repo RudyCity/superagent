@@ -243,15 +243,25 @@ fn reason_phrase(status: u32) -> &'static str {
     }
 }
 
-fn write_response(stream: &mut TcpStream, status: u32, body: &str) {
+fn write_response_cors(stream: &mut TcpStream, status: u32, body: &str, cors_origin: Option<&str>) {
+    let cors = match cors_origin {
+        Some(origin) => format!(
+            "access-control-allow-origin: {origin}\r\nvary: Origin\r\naccess-control-allow-headers: authorization, content-type, x-auth-token\r\naccess-control-allow-methods: GET, POST, DELETE, OPTIONS\r\n"
+        ),
+        None => String::new(),
+    };
     let head = format!(
-        "HTTP/1.1 {status} {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {}\r\ncontent-type: application/json\r\n{cors}content-length: {}\r\nconnection: close\r\n\r\n",
         reason_phrase(status),
         body.len()
     );
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(body.as_bytes());
     let _ = stream.flush();
+}
+
+fn write_response(stream: &mut TcpStream, status: u32, body: &str) {
+    write_response_cors(stream, status, body, None);
 }
 
 struct Dispatch {
@@ -306,12 +316,27 @@ fn handle_connection(mut stream: TcpStream, dispatch_tx: mpsc::Sender<Dispatch>)
         }
     }
 
+    let cors_origin: Option<String> = headers
+        .get("origin")
+        .filter(|o| sa_core::rune_natives::extension_origin_allowed(o))
+        .cloned();
+    if let Some(origin) = headers.get("origin") {
+        if origin.starts_with("chrome-extension://") && cors_origin.is_none() {
+            write_response(&mut stream, 403, "{\"error\":\"Extension origin not allowed\"}");
+            return;
+        }
+    }
+    if method == "OPTIONS" {
+        write_response_cors(&mut stream, 204, "", cors_origin.as_deref());
+        return;
+    }
+
     if headers
         .get("transfer-encoding")
         .map(|v| v.to_ascii_lowercase().contains("chunked"))
         .unwrap_or(false)
     {
-        write_response(&mut stream, 411, "{\"error\":\"chunked request bodies are not supported in slice 1\"}");
+        write_response_cors(&mut stream, 411, "{\"error\":\"chunked request bodies are not supported in slice 1\"}", cors_origin.as_deref());
         return;
     }
 
@@ -376,7 +401,7 @@ fn handle_connection(mut stream: TcpStream, dispatch_tx: mpsc::Sender<Dispatch>)
             return;
         }
     }
-    write_response(&mut stream, status, &response_body);
+    write_response_cors(&mut stream, status, &response_body, cors_origin.as_deref());
 }
 
 /// Stream an SSE subscription: connected banner, optional journal replay,

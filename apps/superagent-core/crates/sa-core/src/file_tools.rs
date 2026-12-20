@@ -4,16 +4,34 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::git_tools::{execute_git_action, execute_git_worktree};
 use crate::shell_delete_guard::blocked_shell_delete_message;
 use crate::host::{
     acquire_write_lock, ask_permission, collect_read_paths, collect_writes,
-    command_refs_protected, execute_schedule, file_policy, glob_workspace,
+    command_refs_protected, file_policy, glob_workspace,
     is_protected_config_path, release_write_lock, resolve_against_workspace, resolve_path,
     scope_denied, shell_policy, sub_scope_allows, Policy, ToolCallAccum,
     TurnRequest,
 };
 use crate::exec_helpers::{run_shell_command_with_timeout, search_workspace_page_from};
+use crate::shared_tools::acquire_write_lock_range;
+
+fn edit_group_line_range(edits: &[TextEdit]) -> Option<String> {
+    if edits.is_empty() {
+        return None;
+    }
+    let mut min_start = i64::MAX;
+    let mut max_end = i64::MIN;
+    for e in edits {
+        let s = e.start_line?;
+        let end = e.end_line.unwrap_or(s);
+        if s <= 0 || end < s {
+            return None;
+        }
+        min_start = min_start.min(s);
+        max_end = max_end.max(end);
+    }
+    Some(format!("{min_start}-{max_end}"))
+}
 
 #[derive(Clone)]
 struct TextEdit {
@@ -50,28 +68,202 @@ fn apply_text_replacement(
     })
 }
 
+fn normalize_for_matching(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .split('\n')
+        .map(|line| line.trim_end())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn normalize_line_for_fuzzy(line: &str) -> String {
+    let mut out = String::new();
+    for ch in line.trim().to_lowercase().chars() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        out.push(match ch {
+            '\'' | '"' | '`' => '"',
+            other => other,
+        });
+    }
+    while out.ends_with(';') || out.ends_with(',') {
+        out.pop();
+    }
+    out
+}
+
+fn auto_locate_target_content(
+    target: &str,
+    start_line: i64,
+    lines: &[String],
+    norm_full: &str,
+    norm_target: &str,
+) -> Option<(i64, i64)> {
+    if norm_target.is_empty() || lines.is_empty() {
+        return None;
+    }
+    let norm_lines: Vec<&str> = norm_full.split('\n').collect();
+    let target_norm_lines: Vec<&str> = norm_target.split('\n').collect();
+    let target_line_count = target_norm_lines.len();
+    let mut candidates: Vec<i64> = Vec::new();
+    if norm_lines.len() >= target_line_count {
+        for i in 0..=norm_lines.len() - target_line_count {
+            if norm_lines[i..i + target_line_count].join("\n") == norm_target {
+                candidates.push((i + 1) as i64);
+            }
+        }
+    }
+    if !candidates.is_empty() {
+        let mut best = candidates[0];
+        let mut best_diff = (best - start_line).abs();
+        for cand in candidates.into_iter().skip(1) {
+            let diff = (cand - start_line).abs();
+            if diff < best_diff {
+                best = cand;
+                best_diff = diff;
+            }
+        }
+        let new_end = std::cmp::min(lines.len() as i64, best + target_line_count as i64 - 1);
+        if new_end >= best {
+            let new_slice = lines[(best - 1) as usize..new_end as usize].join("\n");
+            if normalize_for_matching(&new_slice).contains(norm_target) {
+                return Some((best, new_end));
+            }
+        }
+    }
+    let mut target_trimmed: Vec<String> = target
+        .split('\n')
+        .map(|line| line.trim().trim_end_matches('\r').to_string())
+        .collect();
+    while target_trimmed.first().map(|s| s.is_empty()).unwrap_or(false) {
+        target_trimmed.remove(0);
+    }
+    while target_trimmed.last().map(|s| s.is_empty()).unwrap_or(false) {
+        target_trimmed.pop();
+    }
+    if target_trimmed.is_empty() {
+        return None;
+    }
+    let target_fuzzy: Vec<String> = target_trimmed
+        .iter()
+        .map(|line| normalize_line_for_fuzzy(line))
+        .collect();
+    let file_fuzzy: Vec<String> = lines
+        .iter()
+        .map(|line| normalize_line_for_fuzzy(line))
+        .collect();
+    let target_len = target_fuzzy.len();
+    let mut best_start: i64 = -1;
+    let mut min_diff = i64::MAX;
+    if file_fuzzy.len() >= target_len {
+        for i in 0..=file_fuzzy.len() - target_len {
+            if (0..target_len).all(|j| file_fuzzy[i + j] == target_fuzzy[j]) {
+                let line_num = (i + 1) as i64;
+                let diff = (line_num - start_line).abs();
+                if diff < min_diff {
+                    min_diff = diff;
+                    best_start = line_num;
+                }
+            }
+        }
+    }
+    if best_start != -1 {
+        let new_end = std::cmp::min(lines.len() as i64, best_start + target_len as i64 - 1);
+        return Some((best_start, new_end));
+    }
+    None
+}
+
+fn build_line_range_not_found_error(
+    start_line: i64,
+    end_line: i64,
+    lines: &[String],
+    norm_full: &str,
+    norm_target: &str,
+) -> String {
+    let start_idx = (start_line.saturating_sub(1) as usize).min(lines.len());
+    let end_idx = (end_line.max(0) as usize).min(lines.len());
+    let actual_slice = lines[start_idx..end_idx].join("\n");
+    let preview = if actual_slice.chars().count() > 400 {
+        format!(
+            "{}\n... (truncated)",
+            actual_slice.chars().take(400).collect::<String>()
+        )
+    } else {
+        actual_slice
+    };
+    let mut hint = String::new();
+    if !norm_target.is_empty() && norm_full.contains(norm_target) {
+        let norm_lines: Vec<&str> = norm_full.split('\n').collect();
+        let target_line_count = norm_target.split('\n').count().max(1);
+        for i in 0..norm_lines.len() {
+            let end = std::cmp::min(i + target_line_count, norm_lines.len());
+            if norm_lines[i..end].join("\n").contains(norm_target) {
+                hint = format!(
+                    "\nHint: The target was found near line {}. Update startLine/endLine to cover that range.",
+                    i + 1
+                );
+                break;
+            }
+        }
+    } else {
+        hint = "\nHint: The target was not found anywhere in the file. Re-read the file to get the current content."
+            .to_string();
+    }
+    format!(
+        "Error: targetContent not found in line range [{start_line}, {end_line}].\nActual content in that range:\n{preview}{hint}"
+    )
+}
+
 fn apply_edit_to_content(content: &str, edit: &TextEdit) -> Result<String, String> {
     if let (Some(start), Some(end)) = (edit.start_line, edit.end_line) {
-        let mut lines: Vec<String> = content.split('\n').map(|s| s.to_string()).collect();
+        let mut lines: Vec<String> = content
+            .split('\n')
+            .map(|s| s.strip_suffix('\r').unwrap_or(s).to_string())
+            .collect();
         let total = lines.len() as i64;
         if start < 1 || end < start || end > total {
             return Err(format!(
                 "line range {start}-{end} out of bounds (file has {total} lines)"
             ));
         }
+        let mut actual_start = start;
+        let mut actual_end = end;
         if !edit.target.is_empty() {
             let slice = lines[(start - 1) as usize..end as usize].join("\n");
-            let slice_norm = slice.replace("\r\n", "\n");
-            let target_norm = edit.target.replace("\r\n", "\n");
-            if !slice_norm.contains(&target_norm) {
-                return Err(format!(
-                    "target content not found in line range {start}-{end}"
-                ));
+            let norm_full = normalize_for_matching(content);
+            let norm_target = normalize_for_matching(&edit.target);
+            if !normalize_for_matching(&slice).contains(&norm_target) {
+                match auto_locate_target_content(
+                    &edit.target,
+                    start,
+                    &lines,
+                    &norm_full,
+                    &norm_target,
+                ) {
+                    Some((new_start, new_end)) => {
+                        actual_start = new_start;
+                        actual_end = new_end;
+                    }
+                    None => {
+                        return Err(build_line_range_not_found_error(
+                            start,
+                            end,
+                            &lines,
+                            &norm_full,
+                            &norm_target,
+                        ));
+                    }
+                }
             }
         }
         let replacement_lines: Vec<String> =
             edit.replacement.split('\n').map(|s| s.to_string()).collect();
-        lines.splice((start - 1) as usize..end as usize, replacement_lines);
+        lines.splice(
+            (actual_start - 1) as usize..actual_end as usize,
+            replacement_lines,
+        );
         return Ok(lines.join("\n"));
     }
     apply_text_replacement(content, &edit.target, &edit.replacement, edit.allow_multiple)
@@ -201,7 +393,8 @@ fn apply_edits_grouped_ssh(
     let mut lines: Vec<String> = Vec::new();
     let mut any_error = false;
     for (display, edits) in &groups {
-        if let Err(msg) = acquire_write_lock(req, display) {
+        let lr = edit_group_line_range(edits);
+        if let Err(msg) = acquire_write_lock_range(req, display, lr.as_deref()) {
             any_error = true;
             lines.push(msg);
             continue;
@@ -292,7 +485,8 @@ fn apply_edits_grouped(
     let mut any_error = false;
     for (display, edits) in &groups {
         let resolved = resolve_against_workspace(&req.workspace, display);
-        if let Err(msg) = acquire_write_lock(req, display) {
+        let lr = edit_group_line_range(edits);
+        if let Err(msg) = acquire_write_lock_range(req, display, lr.as_deref()) {
             any_error = true;
             lines.push(msg);
             continue;
@@ -373,7 +567,7 @@ fn apply_search_replace_blocks(content: &str, patch: &str) -> Result<String, Str
             return Err("malformed search-replace block: missing >>>>>>> REPLACE".to_string());
         };
         let replace = trim_one_newline(&after2[..end]);
-        result = apply_text_replacement(&result, search, replace, false)?;
+        result = replace_with_relocation(&result, search, replace)?;
         applied += 1;
         rest = &after2[end + ">>>>>>> REPLACE".len()..];
     }
@@ -381,6 +575,35 @@ fn apply_search_replace_blocks(content: &str, patch: &str) -> Result<String, Str
         return Err("no search-replace blocks found".to_string());
     }
     Ok(result)
+}
+
+fn replace_with_relocation(content: &str, target: &str, replacement: &str) -> Result<String, String> {
+    match apply_text_replacement(content, target, replacement, false) {
+        Ok(next) => Ok(next),
+        Err(original_err) => {
+            let norm_full = normalize_for_matching(content);
+            let norm_target = normalize_for_matching(target);
+            let raw_lines: Vec<String> = content
+                .split('\n')
+                .map(|line| line.strip_suffix('\r').unwrap_or(line).to_string())
+                .collect();
+            let Some((start, end)) =
+                auto_locate_target_content(target, 1, &raw_lines, &norm_full, &norm_target)
+            else {
+                return Err(original_err);
+            };
+            let ending = if content.contains("\r\n") { "\r\n" } else { "\n" };
+            let mut out_lines: Vec<String> =
+                raw_lines[..(start - 1) as usize].to_vec();
+            out_lines.extend(
+                replacement
+                    .split('\n')
+                    .map(|line| line.strip_suffix('\r').unwrap_or(line).to_string()),
+            );
+            out_lines.extend(raw_lines[end as usize..].iter().cloned());
+            Ok(out_lines.join(ending))
+        }
+    }
 }
 
 fn apply_unified_diff(content: &str, patch: &str) -> Result<String, String> {
@@ -432,7 +655,10 @@ fn apply_unified_diff(content: &str, patch: &str) -> Result<String, String> {
             .collect();
         let matches_at = |start: usize, lines: &Vec<String>| -> bool {
             start + expected_old.len() <= lines.len()
-                && lines[start..start + expected_old.len()] == expected_old[..]
+                && lines[start..start + expected_old.len()]
+                    .iter()
+                    .zip(expected_old.iter())
+                    .all(|(actual, expected)| actual.trim_end() == expected.trim_end())
         };
         let mut pos = if hunk.old_start <= 0 {
             0usize
@@ -441,19 +667,31 @@ fn apply_unified_diff(content: &str, patch: &str) -> Result<String, String> {
         };
         if !matches_at(pos, &result) {
             let mut found = None;
-            let mut i = pos;
-            while i + expected_old.len() <= result.len() {
+            let radius = 100usize;
+            let min_start = pos.saturating_sub(radius);
+            let max_start = std::cmp::min(
+                result.len().saturating_sub(expected_old.len()),
+                pos.saturating_add(radius),
+            );
+            for i in (min_start..=pos).rev() {
                 if matches_at(i, &result) {
                     found = Some(i);
                     break;
                 }
-                i += 1;
+            }
+            if found.is_none() {
+                for i in (pos + 1)..=max_start {
+                    if matches_at(i, &result) {
+                        found = Some(i);
+                        break;
+                    }
+                }
             }
             match found {
                 Some(i) => pos = i,
                 None => {
                     return Err(format!(
-                        "hunk context not found near line {}",
+                        "Could not find matching lines for patch hunk around line {}",
                         hunk.old_start
                     ))
                 }
@@ -687,7 +925,7 @@ pub(crate) fn execute_run_command(req: &TurnRequest, tc: &ToolCallAccum, args: &
 }
 
 pub(crate) fn execute_read_file(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description: &str) -> (String, bool) {
-    let get_str = |key: &str| {
+    let _get_str = |key: &str| {
         args.get(key)
             .and_then(|v| v.as_str())
             .unwrap_or("")
@@ -767,18 +1005,9 @@ pub(crate) fn execute_read_file(req: &TurnRequest, tc: &ToolCallAccum, args: &Va
                     .get(display)
                     .cloned()
                     .unwrap_or((None, None));
-                let start = range.0.unwrap_or(global_offset).saturating_sub(1);
-                let body: String = text
-                    .lines()
-                    .skip(start)
-                    .take(range.1.unwrap_or(global_limit))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if paths.len() == 1 {
-                    sections.push(body);
-                } else {
-                    sections.push(format!("--- {display} ---\n{body}"));
-                }
+                let offset = range.0.unwrap_or(global_offset).max(1);
+                let limit = range.1.unwrap_or(global_limit).max(1);
+                sections.push(format_read_file_output(display, &text, offset, limit));
             }
             Err(e) => {
                 any_error = true;
@@ -787,6 +1016,96 @@ pub(crate) fn execute_read_file(req: &TurnRequest, tc: &ToolCallAccum, args: &Va
         }
     }
     (sections.join("\n\n"), any_error)
+}
+
+fn format_read_truncation_notice(
+    display_path: &str,
+    shown_lines: usize,
+    total_lines: usize,
+    next_offset: usize,
+    limit: usize,
+) -> String {
+    let next = next_offset.max(1);
+    let eff_limit = limit.max(1);
+    let echoed = if display_path.chars().count() > 512 {
+        let head: String = display_path.chars().take(509).collect();
+        format!("{head}...")
+    } else {
+        display_path.to_string()
+    };
+    let quoted = serde_json::to_string(&echoed).unwrap_or_else(|_| format!("\"{echoed}\""));
+    format!(
+        "... (output truncated: showing {shown_lines} of {total_lines} lines. NEXT: read({{ filePaths: [{{ path: {quoted}, offset: {next}, limit: {eff_limit} }}] }}) — do NOT re-request the same range.)"
+    )
+}
+
+fn format_read_file_output(display: &str, raw: &str, offset: usize, limit: usize) -> String {
+    let normalized = raw.replace("\r\n", "\n");
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    let total = lines.len();
+    let eff_offset = offset.max(1);
+    let eff_limit = limit.max(1);
+    let start_idx = eff_offset.saturating_sub(1).min(total);
+    let end_idx = start_idx.saturating_add(eff_limit).min(total);
+    let sliced = &lines[start_idx..end_idx];
+    let body = sliced
+        .iter()
+        .enumerate()
+        .map(|(i, line)| format!("{}: {line}", eff_offset + i))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let end_line = eff_offset.saturating_add(eff_limit).saturating_sub(1).min(total);
+    let mut out = format!("--- File: {display} (lines {eff_offset}-{end_line} of {total}) ---\n{body}");
+    if end_line < total {
+        out.push('\n');
+        out.push_str(&format_read_truncation_notice(
+            display,
+            sliced.len(),
+            total,
+            end_line + 1,
+            eff_limit,
+        ));
+    }
+    out
+}
+
+fn format_write_file_output(
+    path: &str,
+    previous: &str,
+    next: &str,
+    existed_before: bool,
+) -> String {
+    if existed_before && previous == next {
+        return format!("No changes made: {path}");
+    }
+    let before_lines = if existed_before || !previous.is_empty() {
+        previous.split('\n').count()
+    } else {
+        0
+    };
+    let after_lines = if !next.is_empty() {
+        next.split('\n').count()
+    } else {
+        0
+    };
+    let delta = after_lines as isize - before_lines as isize;
+    let delta_str = if delta >= 0 {
+        format!("+{delta}")
+    } else {
+        delta.to_string()
+    };
+    let verb = if existed_before { "Changed" } else { "Created" };
+    let direction = if delta >= 0 { "added" } else { "removed" };
+    let action = if existed_before {
+        "File written successfully"
+    } else {
+        "Created file"
+    };
+    format!(
+        "{action}: {path}\n{verb}: ~{} lines {direction} ({delta_str} net)\nFile: {path}\nBytes: {}",
+        delta.unsigned_abs(),
+        next.len()
+    )
 }
 
 /// SSH-workspace read_file branch (slice 176): reads through the
@@ -870,18 +1189,9 @@ fn execute_read_file_ssh(
                     .get(display)
                     .cloned()
                     .unwrap_or((None, None));
-                let start = range.0.unwrap_or(global_offset).saturating_sub(1);
-                let body: String = text
-                    .lines()
-                    .skip(start)
-                    .take(range.1.unwrap_or(global_limit))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if paths.len() == 1 {
-                    sections.push(body);
-                } else {
-                    sections.push(format!("--- {display} ---\n{body}"));
-                }
+                let offset = range.0.unwrap_or(global_offset).max(1);
+                let limit = range.1.unwrap_or(global_limit).max(1);
+                sections.push(format_read_file_output(display, &text, offset, limit));
             }
             Err(e) => {
                 any_error = true;
@@ -924,7 +1234,9 @@ fn execute_write_file_ssh(
             lines.push(msg);
             continue;
         }
-        if !*overwrite && proxy.stat(path).is_ok() {
+        let prev = proxy.read_bytes(path).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
+        let existed_before = prev.is_some();
+        if !*overwrite && existed_before {
             any_error = true;
             lines.push(format!(
                 "Error: File already exists and overwrite was set to false for {path}"
@@ -933,7 +1245,12 @@ fn execute_write_file_ssh(
             continue;
         }
         match proxy.write_bytes(path, content.as_bytes()) {
-            Ok(()) => lines.push(format!("Wrote {path} ({} bytes)", content.len())),
+            Ok(()) => lines.push(format_write_file_output(
+                path,
+                prev.as_deref().unwrap_or(""),
+                content,
+                existed_before,
+            )),
             Err(e) => {
                 any_error = true;
                 lines.push(format!("Error writing {path}: {e}"));
@@ -945,7 +1262,7 @@ fn execute_write_file_ssh(
 }
 
 pub(crate) fn execute_write_file(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, description: &str) -> (String, bool) {
-    let get_str = |key: &str| {
+    let _get_str = |key: &str| {
         args.get(key)
             .and_then(|v| v.as_str())
             .unwrap_or("")
@@ -984,7 +1301,9 @@ pub(crate) fn execute_write_file(req: &TurnRequest, tc: &ToolCallAccum, args: &V
             lines.push(msg);
             continue;
         }
-        if !*overwrite && Path::new(resolved).exists() {
+        let prev = std::fs::read_to_string(resolved).ok();
+        let existed_before = prev.is_some() || Path::new(resolved).exists();
+        if !*overwrite && existed_before {
             any_error = true;
             lines.push(format!(
                 "Error: File already exists and overwrite was set to false for {path}"
@@ -996,7 +1315,12 @@ pub(crate) fn execute_write_file(req: &TurnRequest, tc: &ToolCallAccum, args: &V
             let _ = std::fs::create_dir_all(parent);
         }
         match std::fs::write(resolved, content) {
-            Ok(()) => lines.push(format!("Wrote {path} ({} bytes)", content.len())),
+            Ok(()) => lines.push(format_write_file_output(
+                path,
+                prev.as_deref().unwrap_or(""),
+                content,
+                existed_before,
+            )),
             Err(e) => {
                 any_error = true;
                 lines.push(format!("Error writing {path}: {e}"));
@@ -1276,37 +1600,93 @@ pub(crate) fn execute_grep(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, 
         }
     }
     let is_file_root = Path::new(&resolved_root).is_file();
-    let mut files: Vec<PathBuf> = Vec::new();
-    if is_file_root {
-        files.push(PathBuf::from(&resolved_root));
+    let chain_nodes: Vec<(String, String)> = if !is_file_root && (root_arg.is_empty() || !Path::new(&root_arg).is_absolute()) {
+        crate::rune_natives::workspace_chain_local_nodes(&req.workspace)
+            .into_iter()
+            .filter_map(|(id, node_path)| {
+                let node_root = resolve_against_workspace(&req.workspace, &node_path);
+                let search_path = if root_arg.is_empty() {
+                    node_root
+                } else {
+                    resolve_against_workspace(&node_root, &root_arg)
+                };
+                if Path::new(&search_path).exists() {
+                    Some((id, search_path))
+                } else {
+                    None
+                }
+            })
+            .collect()
     } else {
-        grep_collect(&resolved_root, &mut files, 0);
-    }
-    let root_norm = resolved_root.replace('\\', "/").trim_end_matches('/').to_string();
+        Vec::new()
+    };
+    let target_nodes: Vec<(String, String)> = if chain_nodes.is_empty() {
+        vec![("current".to_string(), resolved_root.clone())]
+    } else {
+        chain_nodes
+    };
+    let show_node_prefix = target_nodes.len() > 1;
+    let load_cached_files = |search_path: &str| -> Option<Vec<PathBuf>> {
+        let cfg_dir = crate::host::current_config().config_dir;
+        if cfg_dir.is_empty() {
+            return None;
+        }
+        let cache_id = crate::daemon_exec::workspace_id_for(search_path);
+        let cache_path = Path::new(&cfg_dir)
+            .join("workspace-caches")
+            .join(format!("{cache_id}.json"));
+        let text = std::fs::read_to_string(cache_path).ok()?;
+        let parsed: Value = serde_json::from_str(&text).ok()?;
+        let list = parsed.get("fileList")?.as_array()?;
+        let base = Path::new(search_path);
+        Some(
+            list.iter()
+                .filter_map(|v| v.as_str())
+                .map(|rel| base.join(rel))
+                .collect(),
+        )
+    };
     let mut results: Vec<String> = Vec::new();
-    for file in &files {
-        let fname = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        if !include_matches(&fname) {
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(file) else {
-            continue;
-        };
-        if bytes.len() > 1_000_000 || bytes.contains(&0) {
-            continue;
-        }
-        let text = String::from_utf8_lossy(&bytes);
-        let full = file.to_string_lossy().replace('\\', "/");
-        let rel = if is_file_root {
-            fname.clone()
-        } else if let Some(stripped) = full.strip_prefix(&format!("{}/", root_norm)) {
-            stripped.to_string()
+    for (node_id, node_search_root) in &target_nodes {
+        let node_is_file = Path::new(node_search_root).is_file();
+        let mut files: Vec<PathBuf> = Vec::new();
+        if node_is_file {
+            files.push(PathBuf::from(node_search_root));
+        } else if let Some(cached) = load_cached_files(node_search_root) {
+            files = cached.into_iter().take(500).collect();
         } else {
-            full.clone()
-        };
-        for (i, line) in text.lines().enumerate() {
-            if compiled.is_match(line) {
-                results.push(format!("{}:{}: {}", rel, i + 1, line.trim()));
+            grep_collect(node_search_root, &mut files, 0);
+        }
+        let root_norm = node_search_root.replace('\\', "/").trim_end_matches('/').to_string();
+        for file in &files {
+            let fname = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            if !include_matches(&fname) {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(file) else {
+                continue;
+            };
+            // Match TS fileReadTools.ts:407-408: skip binary files containing NUL only (no 1MB skip).
+            if bytes.contains(&0) {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&bytes);
+            let full = file.to_string_lossy().replace('\\', "/");
+            let rel = if node_is_file {
+                fname.clone()
+            } else if let Some(stripped) = full.strip_prefix(&format!("{}/", root_norm)) {
+                stripped.to_string()
+            } else {
+                full.clone()
+            };
+            for (i, line) in text.lines().enumerate() {
+                if compiled.is_match(line) {
+                    if show_node_prefix {
+                        results.push(format!("[{node_id}] {}:{}: {}", rel, i + 1, line.trim()));
+                    } else {
+                        results.push(format!("{}:{}: {}", rel, i + 1, line.trim()));
+                    }
+                }
             }
         }
     }
@@ -1349,6 +1729,60 @@ pub(crate) fn execute_grep(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, 
             ));
         }
         (out_text, false)
+    }
+}
+
+#[cfg(test)]
+mod grep_parity_tests {
+    use super::execute_grep;
+    use crate::host::{ToolCallAccum, TurnRequest};
+
+    fn test_req(workspace: &str) -> TurnRequest {
+        TurnRequest {
+            session_id: "sess-grep-test".to_string(),
+            workspace: workspace.to_string(),
+            client_mode: "cli".to_string(),
+            agent_profile: String::new(),
+            provider_base_url: String::new(),
+            provider_api_key: String::new(),
+            provider_model: String::new(),
+            provider_type: String::new(),
+            provider_error: String::new(),
+            provider_headers: Vec::new(),
+            system_prompt: String::new(),
+            model_limit: 0,
+            working_limit: 0,
+            subagent: None,
+        }
+    }
+
+    #[test]
+    fn grep_searches_over_1mb_and_skips_binary() {
+        let dir = std::env::temp_dir().join(format!("sa_grep_u184_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut big = "padding line\n".repeat(90_000);
+        assert!(big.len() > 1_000_000);
+        big.push_str("NEEDLE_OVER_1MB\n");
+        std::fs::write(dir.join("big.txt"), &big).unwrap();
+        std::fs::write(dir.join("bin.dat"), b"NEEDLE_OVER_1MB\0binary").unwrap();
+
+        let tc = ToolCallAccum {
+            id: "tc1".to_string(),
+            name: "grep".to_string(),
+            args_text: "{}".to_string(),
+        };
+        let (out, err) = execute_grep(
+            &test_req(&dir.to_string_lossy()),
+            &tc,
+            &serde_json::json!({"pattern": "NEEDLE_OVER_1MB"}),
+            "grep test",
+        );
+        assert!(!err, "{out}");
+        assert!(out.contains("big.txt:"), "{out}");
+        assert!(!out.contains("bin.dat:"), "{out}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -1705,6 +2139,7 @@ mod write_overwrite_tests {
             "write",
         );
         assert!(!is_error, "the default must keep writing: {out}");
+        assert!(out.starts_with("File written successfully: existing.txt\n"), "{out}");
         assert_eq!(
             std::fs::read_to_string(root.join("existing.txt")).unwrap(),
             "new"
@@ -1737,6 +2172,7 @@ mod write_overwrite_tests {
             "write",
         );
         assert!(!is_error, "overwrite=false must allow a new file: {out}");
+        assert!(out.starts_with("Created file: created.txt\n"), "{out}");
         assert_eq!(
             std::fs::read_to_string(root.join("created.txt")).unwrap(),
             "fresh"
@@ -1768,9 +2204,11 @@ mod write_overwrite_tests {
             "read",
         );
         assert!(!is_error, "{out}");
-        assert!(out.contains("line1\n"), "first line missing");
-        assert!(out.contains("line800"), "line 800 missing");
-        assert!(!out.contains("line801"), "default 800-line limit must apply");
+        assert!(out.starts_with("--- File: big.txt (lines 1-800 of 901) ---\n1: line1\n"), "{out}");
+        assert!(out.contains("800: line800"), "line 800 missing");
+        assert!(!out.contains("801: line801"), "default 800-line limit must apply");
+        assert!(out.contains("output truncated: showing 800 of 901 lines"), "{out}");
+        assert!(out.contains("offset: 801, limit: 800"), "{out}");
 
         let (tail, is_error) = execute_read_file(
             &req,
@@ -1779,9 +2217,9 @@ mod write_overwrite_tests {
             "read",
         );
         assert!(!is_error, "{tail}");
-        assert_eq!(tail.lines().next(), Some("line801"));
-        assert_eq!(tail.lines().count(), 100);
-        assert!(!tail.contains("line800"));
+        assert!(tail.starts_with("--- File: big.txt (lines 801-901 of 901) ---\n801: line801"), "{tail}");
+        assert!(!tail.contains("800: line800"));
+        assert!(!tail.contains("output truncated:"));
         let _ = std::fs::remove_dir_all(&root);
     }
 }
@@ -1805,7 +2243,15 @@ mod line_range_target_tests {
     fn line_range_mode_verifies_target_content() {
         let content = "one\ntwo\nthree\n";
         let err = apply_edit_to_content(content, &edit("wrong", 2, 2)).unwrap_err();
-        assert!(err.contains("target content not found in line range 2-2"), "{err}");
+        assert!(
+            err.starts_with("Error: targetContent not found in line range [2, 2]."),
+            "{err}"
+        );
+        assert!(err.contains("Actual content in that range:\ntwo"), "{err}");
+        assert!(
+            err.contains("Hint: The target was not found anywhere in the file."),
+            "{err}"
+        );
         assert_eq!(
             apply_edit_to_content(content, &edit("two", 2, 2)).unwrap(),
             "one\nREPLACED\nthree\n"
@@ -1815,6 +2261,24 @@ mod line_range_target_tests {
             "one\nREPLACED\n"
         );
         assert!(apply_edit_to_content("one\r\ntwo\r\nthree\r\n", &edit("two\nthree", 2, 3)).is_ok());
+    }
+
+    #[test]
+    fn line_range_mode_relocates_exact_and_fuzzy_targets() {
+        let content = "one\ntwo\nthree\ndelta\n";
+        assert_eq!(
+            apply_edit_to_content(content, &edit("delta", 2, 2)).unwrap(),
+            "one\ntwo\nthree\nREPLACED\n"
+        );
+        assert_eq!(
+            apply_edit_to_content(content, &edit("two\nthree", 1, 1)).unwrap(),
+            "one\nREPLACED\ndelta\n"
+        );
+        let js = "const a = \"x\";\nconst b = 'y';\n";
+        assert_eq!(
+            apply_edit_to_content(js, &edit("const b = \"y\";", 1, 1)).unwrap(),
+            "const a = \"x\";\nREPLACED\n"
+        );
     }
 }
 
@@ -1854,5 +2318,36 @@ mod post_write_verify_tests {
         assert!(edits_written_present("before REPLACED after", &[replaced.clone()]));
         assert!(!edits_written_present("before original after", &[replaced]));
         assert!(edits_written_present("anything", &[edit("")]));
+    }
+}
+
+#[cfg(test)]
+mod apply_patch_fuzz_tests {
+    use super::{apply_search_replace_blocks, apply_unified_diff};
+
+    #[test]
+    fn search_replace_relocates_whitespace_and_crlf_variants() {
+        let content = "line one  \nline two\nline three\n";
+        let patch = "<<<<<<< SEARCH\nline one\nline two\n=======\nchanged\n>>>>>>> REPLACE";
+        assert_eq!(
+            apply_search_replace_blocks(content, patch).unwrap(),
+            "changed\nline three\n"
+        );
+        let crlf = "one  \r\ntwo\r\nthree\r\n";
+        let patch = "<<<<<<< SEARCH\none\ntwo\n=======\nchanged\n>>>>>>> REPLACE";
+        assert_eq!(
+            apply_search_replace_blocks(crlf, patch).unwrap(),
+            "changed\r\nthree\r\n"
+        );
+    }
+
+    #[test]
+    fn unified_diff_matches_trim_end_with_radius_around_hunk() {
+        let content = "l1\nl2\nl3 \nl4\nl5\n";
+        let patch = "--- a\n+++ b\n@@ -2,1 +2,1 @@\n-l3\n+l3changed\n";
+        assert_eq!(
+            apply_unified_diff(content, patch).unwrap(),
+            "l1\nl2\nl3changed\nl4\nl5\n"
+        );
     }
 }

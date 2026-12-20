@@ -3218,6 +3218,7 @@ pub(crate) fn tool_discovery_text(
     lines.join("\n")
 }
 
+#[allow(dead_code)]
 pub(crate) fn tool_catalog_text(query: &str, include_team: bool) -> String {
     tool_discovery_text(query, "", None, include_team)
 }
@@ -3404,7 +3405,7 @@ pub(crate) fn resolve_sub_role(
 }
 
 pub(crate) fn role_allowed_tools(role: &str) -> Vec<String> {
-    let read_only = [
+    let _read_only = [
         "read_file",
         "ripgrep_search",
         "glob",

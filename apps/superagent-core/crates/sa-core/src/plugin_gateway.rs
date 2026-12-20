@@ -133,6 +133,7 @@ fn remember(cursor: &mut Value, channel_id: &str, key: &str) {
 }
 
 /// Drop one channel's replay cursor (used by tests and `/plugin reload` owners).
+#[allow(dead_code)]
 pub(crate) fn reset_cursor(workspace: &str, channel_id: &str) {
     let mut cursor = load_cursor(workspace);
     if let Some(map) = cursor.as_object_mut() {
@@ -234,6 +235,7 @@ pub(crate) fn deliver(
 
 /// `plugins.channels.routeInbound` (default `true`): inbound messages become
 /// turns instead of only being queued.
+#[allow(dead_code)]
 fn route_inbound_enabled() -> bool {
     crate::misc_tools::load_model_config_json()
         .pointer("/plugins/channels/routeInbound")

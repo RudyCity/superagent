@@ -143,6 +143,8 @@ pub(crate) fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
     if let Some(config) = CONFIG.get() {
         return Ok(config.clone());
     }
+    // Intentionally pinned to ring (see Cargo.toml) to avoid CMake/NASM build requirements on Windows.
+    #[allow(deprecated)]
     let crypto_provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut root_store = rustls::RootCertStore::empty();
     root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());

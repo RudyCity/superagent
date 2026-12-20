@@ -1214,7 +1214,7 @@ fn extract_skill_header(content) {
 fn build_system_prompt(workspace, session_id, msg_json, client_mode, agent_profile) {
     // Bounded port of GuidelineLoader project-context assembly: workspace
     // grounding, scoped rules (.agents/AGENTS.md full), mandatory skill
-    // headers, project overview (first 60 lines), package metadata.
+    // headers, full project overview (agents.md), package metadata.
     let parts = [];
     // TS parity: request-domain overlay (inferAssistantDomain) scopes the
     // base prompt; the slice has no Senopati classifier, so the heuristic
@@ -1234,18 +1234,28 @@ fn build_system_prompt(workspace, session_id, msg_json, client_mode, agent_profi
         parts.push(sa_chrome_system_prompt());
         parts.push("# RULE PRECEDENCE\n- The surface instructions above define identity, formatting, and tool scope. Workspace rules below define project behavior. When they conflict, the stricter rule wins; neither block grants permissions.");
     }
-    parts.push("# ACTIVE WORKSPACE: \"" + workspace + "\"\n- ALL file operations MUST target paths inside this directory. NEVER write outside workspace root.");
-    parts.push("- WORKSPACE_GROUNDING: The active workspace directory is \"" + workspace + "\". NEVER invent, guess, or hallucinate other workspace paths (such as default user home directories) or claim there is no active project when project files exist in this workspace.");
+    if !chrome_mode {
+        parts.push("# ACTIVE WORKSPACE: \"" + workspace + "\"\n- ALL file operations MUST target paths inside this directory. NEVER write outside workspace root.");
+        parts.push("- WORKSPACE_GROUNDING: The active workspace directory is \"" + workspace + "\". NEVER invent, guess, or hallucinate other workspace paths (such as default user home directories) or claim there is no active project when project files exist in this workspace.");
+    }
+    if assistant_domain != "conversation" && !chrome_mode {
+        let chain_notice = sa_workspace_chain_notice(workspace);
+        if chain_notice != "" {
+            parts.push(chain_notice);
+        }
+    }
     let env_section = "ENVIRONMENT:\n- Platform: " + sa_platform() + "\n- Current UTC date/time: " + iso_from_ms(sa_now_ms());
     let head_trimmed = s_trim(sa_read_file(workspace + "/.git/HEAD"));
-    if head_trimmed != "" {
-        if s_starts_with(head_trimmed, "ref:") {
-            parts.push(env_section + "\n- Git branch: " + s_trim(s_slice(head_trimmed, 4, s_len(head_trimmed) - 4)));
+    if !chrome_mode {
+        if head_trimmed != "" {
+            if s_starts_with(head_trimmed, "ref:") {
+                parts.push(env_section + "\n- Git branch: " + s_trim(s_slice(head_trimmed, 4, s_len(head_trimmed) - 4)));
+            } else {
+                parts.push(env_section + "\n- Git HEAD: " + s_slice(head_trimmed, 0, 40));
+            }
         } else {
-            parts.push(env_section + "\n- Git HEAD: " + s_slice(head_trimmed, 0, 40));
+            parts.push(env_section);
         }
-    } else {
-        parts.push(env_section);
     }
     if !surface_mode {
     parts.push("# EXECUTION CONTRACT (INSTRUCTION FIDELITY - BINDING BEFORE ALL RULES BELOW)\n- INTENT_CONFIRM: Restate the user's goal, scope and constraints; never assume intent or silently expand scope.\n- ACTION_GATE: Stop and ask before acting when intent is materially ambiguous OR the action is destructive, external, irreversible, costly, or touches shared owners/credentials. Explicit low-risk requests proceed directly.\n- MINIMAL_BLAST_RADIUS: Change only what the request requires. No drive-by refactors, reformatting, dependency bumps, or unrelated staging.\n- ZERO_OMISSION: Track every requirement, edge case and deliverable. TODO, stub, or punting work back to the user = failure.\n- NEGATIVE_CONSTRAINTS: Explicit \"do not\" rules outrank positive goals; reaching a goal by violating one = failure.\n- EVIDENCE_GATED: Never claim completion without observed build/test/command/artifact output; cite file:line and list changed files.\n- DELEGATION_FIDELITY: Delegation never dilutes constraints; inspect the delegate's raw output and diff before accepting it.\n- FULL_CONTRACT: Load instruction-fidelity with use_skill(\"instruction-fidelity\") when a rule above is contested or the task is high-risk.");
@@ -1260,8 +1270,14 @@ fn build_system_prompt(workspace, session_id, msg_json, client_mode, agent_profi
     }
 
     let active_mode = sa_session_mode(session_id);
-    // TS studio editor profile sets activeModeOverride = "implement".
-    let mode_for_prompt = if studio_mode { "implement" } else if active_mode == "" { "implement" } else { active_mode };
+    // TS ModeRouter (U185): override wins; otherwise heuristic fallback +
+    // deterministic preferParallel floor (SystemPromptPolicy.ts:15-40).
+    let mode_decision = sa_mode_router_decide(active_mode, studio_mode, domain_input, assistant_domain);
+    let mode_for_prompt = if js(jget(mode_decision, "mode")) != "" { js(jget(mode_decision, "mode")) } else { "implement" };
+    let mode_source = js(jget(mode_decision, "source"));
+    let mode_reason = js(jget(mode_decision, "reason"));
+    let prefer_parallel = jget(mode_decision, "preferParallel") == "true";
+    let parallel_reason = js(jget(mode_decision, "preferParallelReason"));
     let mode_desc = if mode_for_prompt == "ask" {
         "Answer directly. Inspect files/search only when evidence is needed. Do not edit or execute mutating commands."
     } else if mode_for_prompt == "assist" {
@@ -1277,7 +1293,14 @@ fn build_system_prompt(workspace, session_id, msg_json, client_mode, agent_profi
     } else {
         "Implement authorized changes; validate affected code and report evidence and remaining issues."
     };
-    parts.push("# ACTIVE MODE: " + mode_for_prompt + "\n" + mode_desc + "\n- If the selected mode blocks a user-requested action, use switch_mode; permissions still apply.");
+    let mode_source_suffix = if mode_source != "" { " (source: " + mode_source + ")" } else { "" };
+    let mode_reason_line = if mode_reason != "" { "\nMode reason: " + mode_reason } else { "" };
+    let parallel_line = if prefer_parallel {
+        "\nParallel team execution preferred for this turn: split decomposable work into parallel subagents with disjoint fileScope before solo sequential work." + (if parallel_reason != "" && parallel_reason != "none" { " (reason: " + parallel_reason + ")" } else { "" })
+    } else {
+        ""
+    };
+    parts.push("# ACTIVE MODE: " + mode_for_prompt + mode_source_suffix + mode_reason_line + "\n" + mode_desc + "\n- If the selected mode blocks a user-requested action, use switch_mode; permissions still apply." + parallel_line);
     let runtime_platform = if sa_platform() == "windows" { "powershell" } else { "unix-default" };
     let runtime_sep = if sa_platform() == "windows" { ";" } else { "&&" };
     let runtime_hint = {
@@ -1325,14 +1348,18 @@ fn build_system_prompt(workspace, session_id, msg_json, client_mode, agent_profi
             hint
         }
     };
-    // TS parity: capability line derives from the authorized toolset
-    // (hasShell/hasWrite/hasNetwork/hasSubagents in ContextBuilder).
-    let caps = sa_prompt_capabilities(agent_profile);
+    // TS parity: capability line & verification status derive from the actual
+    // filtered authorized tool catalog (hasShell/hasWrite/hasNetwork/hasSubagents, U198).
+    let simple_turn_early = sa_turn_is_simple_conversation(msg_json);
+    let caps = sa_prompt_capabilities_ctx(workspace, agent_profile, simple_turn_early);
     let shell_state = if jget(caps, "shell") == "true" { "enabled" } else { "disabled" };
     let write_state = if jget(caps, "write") == "true" { "enabled" } else { "disabled" };
     let network_state = if jget(caps, "network") == "true" { "enabled" } else { "disabled" };
     let subagents_state = if jget(caps, "subagents") == "true" { "enabled" } else { "disabled" };
-    let runtime_block = "# RUNTIME\n- Workspace: " + workspace + "\n- Shell: " + shell_state + " | Write: " + write_state + " | Network: " + network_state + " | Subagents: " + subagents_state + "\n- Verification: runtime | Platform: " + runtime_platform + " | Separator: " + runtime_sep;
+    let verification_state = if js(jget(caps, "verification")) != "" { js(jget(caps, "verification")) } else { "blocked" };
+    let has_describe_tool = jget(caps, "hasDescribeTool") == "true";
+    let has_list_tools = jget(caps, "hasListTools") == "true";
+    let runtime_block = "# RUNTIME\n- Workspace: " + workspace + "\n- Shell: " + shell_state + " | Write: " + write_state + " | Network: " + network_state + " | Subagents: " + subagents_state + "\n- Verification: " + verification_state + " | Platform: " + runtime_platform + " | Separator: " + runtime_sep;
     if shell_state == "disabled" {
         parts.push("⚠️ Terminal/shell execution DISABLED for this request. Do NOT use run_command or similar tools.");
     }
@@ -1352,7 +1379,18 @@ fn build_system_prompt(workspace, session_id, msg_json, client_mode, agent_profi
     parts.push(domain_scoped("# CRITICAL RULES\n- EXECUTIVE_PROXY_DISCIPLINE: Act on explicit operational requests; for advice, conversation, research, and writing, help directly. Respect approval gates for destructive, external, or sensitive operations.\n- NO_BUSY_POLLING: NEVER poll status in a loop across turns. Use wait: true for blocking subagents or yield the turn in background mode.\n- LARGE_FILES: Files >200 lines MUST be inspected using offset/limit in read or targeted ripgrep_search. Dumping entire massive files into context BLOCKED. The read tool defaults to 800 lines, so pass an explicit limit for large files.\n- SEARCH: ripgrep first. Files >200 lines MUST be inspected using offset/limit in read or targeted ripgrep_search. Dumping entire massive files into context BLOCKED. Exclude node_modules, dist, build, .git, venv.\n- READ_BUDGET: A read is complete ONLY when its header shows \"lines A-B of N\" with B === N. Truncated? Continue at the stated NEXT offset; never re-request the same range. Two reads of one range = defect.\n- FINDINGS_AS_YOU_GO: Record each verified finding (file:line + evidence) immediately; a partial report beats a timeout with none.\n- TOOL_FIRST: For file, template, session, or codebase questions, invoke available inspection tools before claims. Narration alongside tool use must lead with the previous tool result (key finding/count/error/file:line) and how it changes the next action; the first step of a turn gets one short goal clause instead. Never restate intent/scope/plan per step — the reader must be able to audit result -> decision from the text alone.\n- EXECUTION_ORDER: Follow this order every turn; never skip or reorder: 1) confirm the user's actual intent and scope from the request -> 2) DISCOVER: describe_tool for any capability not already in context, and read every file you will modify -> 3) ACT: one batched tool-call set, targeted edits only -> 4) VERIFY: observe real build/test/command/artifact output -> 5) REPORT: cite file:line evidence and list changed files.\n- READ_BEFORE_EDIT: Never write or edit a file you have not read in this turn; re-read the exact range immediately before a replace. Memory, summaries and earlier turns are not proof of current file content.\n- TOOL_INTEGRITY: Call only tools returned by list_tools/describe_tool or already described in this context. Never invent, rename, or guess a tool name or argument; if a capability is genuinely absent, say so instead of substituting another tool or fabricating a result.\n- RESULT_FIRST_NARRATION: Text emitted with a tool call opens with what the PREVIOUS tool result returned — key finding, count, error, or file:line — then how it changes the next action. First step of a turn (no result yet): one short goal clause. Previous result empty/error/truncated: say so explicitly and state the adjusted approach; never announce the next tool as if the result were fine. Never restate intent/scope/plan on later steps; narration that ignores the last result is a defect — the reader must be able to audit result -> decision.\n- COMMUNICATION: Match the active renderer. The CLI TUI and web clients render Markdown (headings, bold, tables, code blocks); when workspace AGENTS.md or the user defines a formatting contract, follow it. Lead: direct answer -> rationale -> evidence (file:line) -> trade-offs/risks. Structured completion conclusion after projects/multi-step tasks, before file changes. One-line answers ONLY for trivial queries. Adapt to user language.\n- PROJECT_COMPLETION_SUMMARY: after any project/feature/multi-step task, ALWAYS structured conclusion before file changes: (1) Outcome & goal, (2) Solutions & highlights, (3) Verification & tests, (4) Next steps. Never end without clear conclusion.\n- CLARIFICATION: Inspect context first. Ask focused question ONLY when material ambiguity cannot be safely resolved.\n- NO_AUTO_COMMIT: Do not commit changes unless explicitly requested.\n- SECURITY: Never expose secrets, credentials, or API keys.\n- IMAGE_VISION: /image paste | /image attach <path> for visual context (errors, UI, layout).\n- POST_CHANGE_INTEGRITY: after EVERY change, 5-dim sweep before completion: GAP_SCAN (uncovered paths, stubs, missing imports/exports) -> MISSING_CHECK (error handling, validation, types, tests, docs) -> BOTTLENECK_DETECT (sync-in-async, N+1, leaks, unbounded ops) -> CROSS_REF_VALIDATE (callers, consumers, config refs, dead code) -> REGRESSION_SURFACE (adjacent modules, contract breaks, side-effects). Block completion until clean.\n- ZERO_DEFECT: Validate syntax, types, edge cases and logic pre-execution. Debug via terminal first; run build+test on new/updated files at END of the repair (100% pass).\n- ANTI_PATTERN: FORBIDDEN: // TODO, // FIXME, @ts-ignore, explicit any, incomplete edits, unverified mocks.\n- SELF_VERIFY: Syntax -> Types -> Edge Cases. CORE_INVARIANT: name 3 invariants before editing critical files. NO_ASSUMPTIONS: inspect evidence first; ask_question only for unresolved material ambiguity; never guess or bypass permission gates.\n- COMMAND_LOGS: foreground commands (run_command, bash) stream to ~/.superagent-r/logs/latest-command.log + commands/cmd_*.log. Status tools reflect live paths.\n- TRUNCATED_OUTPUT: on \"[Command output truncated. Full log saved to: <path>]\", DO NOT re-run blindly. Read <path> via read (offset/limit) or ripgrep_search.\n- PIPE_AND_DAEMON_SAFETY: FORBIDDEN: unbuffered pipes (tail, head) or interactive-stdin commands in foreground. Long-running processes, dev servers, watchers MUST use run_background_process, NEVER run_command.\n- PROCESS_AND_PORT_SAFETY: Blanket process termination is forbidden. Never blanket-kill Chrome or shared Bun/Node. On EADDRINUSE inspect_port, identify authenticated owner and reuse its host bridge; never kill a healthy Core/MCP/Delegate listener to bind a second one. Destructive process controls require verified ownership and authorization.\n- PROTECT_PROCESS: Blanket process termination is forbidden. Never kill the parent/runtime, user Chrome, or arbitrary shared processes; never blanket-kill by image name. Target PID ONLY after verifying ownership and authorization. On EADDRINUSE inspect the owner and reuse legitimate Core/MCP/Delegate bridges; destructive PID tools only with verified authorization.\n- ACTIVE_PROCESS_AWARENESS: Inspect active processes and ports pre-spawn (inspect_port, find_process) to prevent port/task duplication and collisions.\n- BATCH_OPS: Consolidate parallel ops in single turn. 'single' is an orchestration mode, NOT permission to serialize file ops. Single-file forms are disabled: read({filePaths:[...]}) even for one file (native JSON array, never a stringified array or plain string), write_to_file({files:[{filePath,content,overwrite?}]}), replace_file_content({edits:[...]}), multi_replace_file_content({files:[{filePath,chunks:[...]}]}), apply_patch({patches:[{filePath,patchContent}]}). Batch all inspections into ONE turn; independent reads and independent-file edits run concurrently, same-file edits stay locked. Issue concurrent calls for independent safe read/search/diagnostic tools. Parallelize independent implementation across approved subagent/worktree scopes; keep shell commands, permission prompts, stateful ops and conflicting same-file mutations ordered. MCP clients use superagent_read_files/superagent_write_files.\n- EDIT_SAFETY: Read target pre-edit. Verify oldString uniqueness or specify line range. Modify assigned files ONLY.\n- CROSS_SESSION_CONFLICT: Multi-terminal & multi-session active. Check shared memory locks pre-edit (read_shared_memory). Never overwrite active locks. Read exact range immediately pre-edit.\n- FAIL_RECOVERY: On mismatch: Re-read range -> line-range replace. Avoid stale edits.\n- DIRTY_WORKSPACE: Observe pre-existing changes. Edit assigned files ONLY.\n- DEBUG: Debugging tasks MUST load the skill first: get_skills(\"debugging\") then use_skill(\"non-linear-debugging\"). ALWAYS debug via terminal execution FIRST before code edits. Trace failure flow input->crash sink. Isolate root cause. Minimal targeted fix. Never mask symptoms. Run build or test on new/updated files at END of repair process.\n- FILE_CALLS: Use array forms even for one item: read({filePaths:[...]}), write_to_file({files:[...]}), replace_file_content({edits:[...]}), apply_patch({patches:[...]}); batch independent calls in one turn.", assistant_domain));
     }
 
-    parts.push("# TOOL USAGE GUIDELINES\n- TOOL_DISCOVERY: The core file/search/shell tools are pre-exposed and can be called directly: run_command, read_file (filePaths batch), write_file (files batch), replace_file_content (edits batch), multi_replace_file_content (files batch), apply_patch (patches batch), ripgrep_search, list_directory, git_action, glob, list_tools, describe_tool, ask_question, define_subagent, invoke_subagent, manage_subagents, send_message, inspect_session, search_history, fetch_url, run_background_process, inspect_background_log, kill_process, list_mcp_tools, call_mcp_tool, present_plan, save_shared_memory, read_shared_memory, unlock_file, get_lock_stats, resolve_lock_conflict, generate_lock_report, team_create, team_goal, team_task, team_status, team_message, team_inbox, team_leave, team_close, team_pause, team_resume, team_start, remember_add, remember_recall, remember_recall_multi_hop, remember_list, remember_get, remember_forget, remember_forget_where, remember_forget_agent, remember_clear, remember_supersede, remember_stats, remember_audit, remember_doctor, remember_consolidate, remember_reflect, kill_background_process, view_background_processes, get_remote_service_status, get_muse_direct_chat_readiness, plugin_scaffold, plugin_validate, plugin_test, plugin_diff, plugin_enable, request_human_takeover, takeover_status, return_to_agent, list_chrome_extensions, manage_chrome_downloads, manage_chrome_history, run_headless_browser, simulate_virtual_cursor, control_isolated_cdp, control_browser_tab, control_browser_macro_save, control_browser_macro_run, lan_support, request_parent_approval, transfer_ssh_file, manage_core, android_cli, manage_services, control_chrome_vision, vision_to_code, screenshot, motion_generate, studio_generate, motion_revise, studio_revise, motion_status, studio_status, motion_upscale, studio_upscale, studio_list_projects, studio_inspect_project, studio_edit_project, studio_clip_edit, studio_desktop_focus, cli_bridge, desktop_ui, read, write, edit, grep, bash, write_to_file, browser_runtime_status, control_chrome_cdp, read_document, office_cli, pdf_inspect, pdf_extract, pdf_verify, pdf_edit, pdf_split, media_inspect, media_capabilities, media_plan, media_transform, media_convert, media_batch, selfdev_review, synthesize_skill, search_pinned_knowledge, load_pinned_session, get_skills, use_skill, switch_mode, web_search, git_worktree, schedule, inspect_port, free_port, find_process, manage_background_process, read_tool_archive, search_journal, manage_mcp, control_superagent_tray, pdf_render, pdf_ocr, playwright_screenshot, list_running_chrome, close_chrome_profile, close_chrome_window, list_chrome_profiles, launch_chrome_profile, pdf_redact_raster, pdf_sign, pdf_verify_signature, pdf_edit_vector_exact, pdf_ocr_searchable, get_active_browser_tabs, chrome_extension_status, manage_chrome_bookmarks, stop_browser_runtime, extract_page_content_markdown, capture_tab_fullpage_pdf, manage_browser_cookies_storage, set_browser_emulation, set_network_conditions, get_browser_console_logs, get_browser_network_logs. Do not call tools that are not listed here.\n- BATCH_CONTRACT: Always use batch array arguments even when targeting 1 file.\n- SEARCH: ripgrep_search (fast; one path per call), list_directory for listings.");
+    if studio_mode {
+        parts.push("# TOOL USAGE GUIDELINES\n- Authorized Studio tools only: studio_generate, studio_revise, studio_status, studio_upscale, studio_list_projects, studio_inspect_project, studio_edit_project, studio_clip_edit, studio_desktop_focus. Do not call shell, filesystem, browser, MCP, or delegate tools.");
+    } else if has_describe_tool {
+        // TS parity (U196): SystemPromptPolicy.ts getToolDiscoveryGuidance.
+        if mode_for_prompt == "ask" {
+            let list_hint = if has_list_tools { " Otherwise infer intent with list_tools({intent}) or one keyword." } else { "" };
+            parts.push("# TOOL ACCESS\n- If evidence needs tools, describe_tool known names first." + list_hint + " Only authorized tools; avoid unnecessary calls.");
+        } else {
+            let list_notice = if has_list_tools { "\n- Infer user intent automatically without waiting for explicit tool names: call list_tools({intent: task_summary}) for unknown capabilities (or query for one keyword / omit for catalog), then describe_tool({names:[...]})." } else { "" };
+            parts.push("# TOOL DISCOVERY\n- Call describe_tool({names:[\"tool1\",\"tool2\"]}) once for known tools. Invoke only authorized/described tools; discovery is not permission." + list_notice + "\n- File calls require arrays, even for one item: read({filePaths:[\"path\"]}) or read({filePaths:[{path:\"path\",offset:1,limit:800}]}), write_to_file({files:[{filePath,content}]}), replace_file_content({edits:[{filePath,targetContent,replacementContent,startLine,endLine}]}), multi_replace_file_content({files:[{filePath,chunks:[{targetContent,replacementContent,startLine,endLine}]}]}), apply_patch({patches:[{filePath,patchContent}]}).\n- Batch independent operations; serialize stateful and conflicting edits. Do not rediscover an already described tool.");
+        }
+    }
     if !surface_mode {
     parts.push("# LOGIC GATES\nif user_requests_browser_workflow:\n    DISCOVER authorized browser tools and exact target first. Prefer a connected Delegate (transport:'delegate') for the user's existing logged-in Chrome; otherwise use managed CDP only when in scope. Inspect, act, and verify. Do not silently switch browser profiles or auto-launch Chrome only because 9222 is unavailable.\n\nif delegating_to_external_cli:\n    CALL cli_bridge(action:'list'); then 'delegate' (standalone/code: cli:name, prompt:taskPrompt, skills:referenceDirs) or 'session.create' (interactive: cli:name, message:initialPrompt).\n\nif spawning_subagent:\n    DECLARE task scope FIRST; assign task+fileScope in prompt (subagents cannot manage parent state); SHARED_FILES read-only for parallel, sequential writes.\n    if multiple_independent_subagents: ISSUE all invoke_subagent same turn with fileScope; CALL manage_subagents(action:'report', conversationIds:[...]).\n\nif unresolved_material_ambiguity_after_available_evidence:\n    CALL ask_question()\nOtherwise proceed within approved scope; required permission gates still apply.");
     parts.push(domain_scoped("# LIFECYCLE & TASK DISCIPLINE\n- SUBAGENTS: parent tracks subagent tasks directly.\nif request_is_complex:\n    1. PLAN: inspect the codebase and decide the approach before changing source.\n    2. VERIFY: debug via terminal first; build/test at END; POST_CHANGE_INTEGRITY sweep.\n    3. CONCLUSION: project completion conclusion (outcome, implementations, tests, next steps) before file changes.", assistant_domain));
@@ -1396,16 +1434,9 @@ fn build_system_prompt(workspace, session_id, msg_json, client_mode, agent_profi
         if !overview_done && p != loaded_path {
             let content = sa_read_file(p);
             if content != "" {
-                let lines = s_split(content, "\n");
-                let head = [];
-                let i = 0;
-                while i < lines.len() && i < 60 {
-                    head.push(lines[i]);
-                    i += 1;
-                }
-                let text = s_trim(s_join(head, "\n"));
+                let text = s_trim(content);
                 if text != "" {
-                    parts.push("PROJECT OVERVIEW (agents.md):\n" + text);
+                    parts.push("📄 PROJECT SPECIFICATIONS (agents.md):\n" + text);
                     overview_done = true;
                 }
             }
@@ -1422,7 +1453,7 @@ fn build_system_prompt(workspace, session_id, msg_json, client_mode, agent_profi
                     let raw_version = jget(content, "version");
                     let version = if jtype(raw_version) == "string" && js(raw_version) != "" { js(raw_version) } else { "unknown" };
                     let display_name = if name == "" { "unknown" } else { name };
-                    let section = "PROJECT METADATA (package.json):\n- Name: " + display_name + "\n- Version: " + version;
+            let section = "📦 PROJECT METADATA (package.json):\n- Name: " + display_name + "\n- Version: " + version;
                     if desc != "" {
                         section = section + "\n- Description: " + desc;
                     }
@@ -1436,83 +1467,102 @@ fn build_system_prompt(workspace, session_id, msg_json, client_mode, agent_profi
             }
         }
     }
-    // TS buildBudgetedPromptContext order: work-ledger, pinned-knowledge,
-    // shared-memory, selfdev-lessons (workspace-chain/dev-hook are unported).
-    let simple_turn = sa_turn_is_simple_conversation(msg_json);
+    if chrome_mode {
+        parts.push("# ACTIVE WORKSPACE: \"" + workspace + "\"\n- ALL file operations MUST target paths inside this directory. NEVER write outside workspace root.");
+        parts.push("- WORKSPACE_GROUNDING: The active workspace directory is \"" + workspace + "\". NEVER invent, guess, or hallucinate other workspace paths (such as default user home directories) or claim there is no active project when project files exist in this workspace.");
+    }
+    // TS buildBudgetedPromptContext (U136) over all 7 priority sections with
+    // systemContextBudget = round(max(1000, promptContextBudget) * 0.65).
+    let simple_turn = simple_turn_early;
     let ctx_sections = sa_prompt_context_sections(workspace, session_id, simple_turn);
     let ledger_notice = js(jget(ctx_sections, "workLedger"));
-    if ledger_notice != "" {
-        parts.push(ledger_notice);
-    }
     let pinned_notice = js(jget(ctx_sections, "pinned"));
-    if pinned_notice != "" {
-        parts.push(pinned_notice);
-    }
-    let memory_notice = sa_shared_memory_notice(workspace, session_id, simple_turn);
-    if s_trim(memory_notice) != "" {
-        parts.push(s_trim(memory_notice));
-    }
+    let memory_notice = s_trim(sa_shared_memory_notice(workspace, session_id, simple_turn));
     let selfdev_notice = js(jget(ctx_sections, "selfdev"));
-    if selfdev_notice != "" {
-        parts.push(selfdev_notice);
+    let active_hook = sa_active_dev_hook();
+    let dev_hook_notice = if active_hook != "" {
+        "🛠️ HOOK FOCUS: \"" + active_hook + "\" — CWD is plugins/" + active_hook + "/. Access files by name (e.g. \"index.js\"), NOT with \"plugins/" + active_hook + "/\" prefix. Use \"../../\" for parent project files."
+    } else {
+        ""
+    };
+    let chain_budget_notice = if assistant_domain != "conversation" && chrome_mode {
+        sa_workspace_chain_notice(workspace)
+    } else {
+        ""
+    };
+    let exec_config = load_config();
+    let exec_settings = jget(exec_config, "settings");
+    let raw_budget = ji(jget(exec_settings, "promptContextBudget"));
+    let base_budget = if raw_budget <= 0 { 8000 } else if raw_budget < 1000 { 1000 } else { raw_budget };
+    let sys_ctx_budget = ((base_budget * 65) + 50) / 100;
+    let budget_payload = "["
+        + "{\"id\":\"work-ledger\",\"content\":" + jstr(ledger_notice) + ",\"maxTokens\":800},"
+        + "{\"id\":\"workspace-chain\",\"content\":" + jstr(chain_budget_notice) + ",\"maxTokens\":700},"
+        + "{\"id\":\"pinned-knowledge\",\"content\":" + jstr(pinned_notice) + ",\"maxTokens\":250},"
+        + "{\"id\":\"shared-memory\",\"content\":" + jstr(memory_notice) + ",\"maxTokens\":250},"
+        + "{\"id\":\"developer-hook\",\"content\":" + jstr(dev_hook_notice) + ",\"maxTokens\":150},"
+        + "{\"id\":\"selfdev-lessons\",\"content\":" + jstr(selfdev_notice) + ",\"maxTokens\":250}"
+        + "]";
+    let budgeted = sa_budget_prompt_context(budget_payload, sys_ctx_budget);
+    let budgeted_text = js(jget(budgeted, "text"));
+    if budgeted_text != "" {
+        parts.push(budgeted_text);
     }
     // ContextBuilder remainder (slice 80): brain notices, running processes,
     // task-scoped modules, execution guidance. TS places resume/scratchpad/
     // running-processes in a trailing dynamic-context user message; the slice
     // appends them to the system prompt instead (placement deviation).
     // Slice 81 adds the per-turn time-context block first, matching TS order.
-    let time_ctx = sa_time_context(session_id);
-    if s_trim(time_ctx) != "" {
-        parts.push(s_trim(time_ctx));
-    }
+    // TS ContextBuilder.ts / FastPath.ts: time-context is emitted per round in a
+    // trailing <system_context_do_not_echo_or_repeat> user message by provider.rs
+    // so the system prompt prefix stays cache-stable (U193).
     let brain_ctx = sa_brain_context(session_id, simple_turn);
     let brain_ws_notice = js(jget(brain_ctx, "workspaceNotice"));
     if brain_ws_notice != "" {
         parts.push(brain_ws_notice);
     }
-    let brain_resume_notice = js(jget(brain_ctx, "resumeNotice"));
-    if brain_resume_notice != "" {
-        parts.push(brain_resume_notice);
-    }
-    let scratchpad_text = js(jget(brain_ctx, "scratchpad"));
-    if scratchpad_text != "" {
-        parts.push("SCRATCHPAD:\n" + scratchpad_text);
-    }
-    let running_notice = sa_running_processes_notice(workspace);
-    if s_trim(running_notice) != "" {
-        parts.push(s_trim(running_notice));
-    }
+    // Dynamic blocks (time-context, brain resumeNotice, scratchpad,
+    // running processes) are emitted per round in provider.rs inside the
+    // trailing <system_context_do_not_echo_or_repeat> user message so the
+    // system prompt prefix stays cache-stable (U192/U193).
     let task_modules_text = sa_task_modules(session_id, msg_json);
     if task_modules_text != "" {
         parts.push(task_modules_text);
     }
-    let exec_config = load_config();
-    let exec_settings = jget(exec_config, "settings");
     let max_iter_raw = ji(jget(exec_settings, "maxIterations"));
     let max_iter_str = if max_iter_raw > 0 { format!("{}", max_iter_raw) } else { "unlimited" };
     parts.push("# EXECUTION AND STOP\n- Iteration limit: " + max_iter_str + ". Stop when the request is answered or the result verified; a synthetic task marker alone is not an unfinished objective.\n- Do not repeat unchanged tool calls or answers. If blocked or the loop guard stops execution, report incomplete with evidence.\n- CIRCUIT BREAKER (anti-loop): if the same approach fails twice with the same cause, STOP retrying it - state a new root-cause hypothesis, then pivot (delegate an independent reviewer/researcher subagent or change strategy). Never loop patch-test-patch on the same hypothesis. A runtime nudge may be injected mid-turn on repeated same-cause failures; obey it (pivot or delegate) rather than arguing with it.\n- Never claim edits, tests, external actions, or builds succeeded without observed results.\n- Delegate independent substantial work when useful; verify subagent results before completion.");
     s_join(parts, "\n\n")
 }
 
-fn begin_turn_execution(session_id, workspace, client_mode, turn_id, state, msg_json, agent_profile) {
-    if state == "queued" {
-        sa_broadcast("{\"type\":\"chat_turn_status\",\"sessionId\":" + jstr(session_id) + ",\"workspace\":" + jstr(workspace) + ",\"turnId\":" + jstr(turn_id) + ",\"state\":\"queued\"}");
-    }
+fn build_turn_request_json(workspace, session_id, msg_json, client_mode, agent_profile) {
     let config = load_config();
     let prov = resolve_provider(config);
     let s = jget(config, "settings");
     let system_prompt = build_system_prompt(workspace, session_id, msg_json, client_mode, agent_profile);
-    let req = "{\"sessionId\":" + jstr(session_id) + ",\"workspace\":" + jstr(workspace) + ",\"clientMode\":" + jstr(client_mode) + ",\"agentProfile\":" + jstr(agent_profile) + ",\"systemPrompt\":" + jstr(system_prompt) + ",\"modelLimit\":" + format!("{}", ji(jget(s, "contextWindowLimit"))) + ",\"workingLimit\":" + format!("{}", ji(jget(s, "contextWorkingLimit"))) + ",\"provider\":{\"baseUrl\":" + jstr(prov.base_url) + ",\"apiKey\":" + jstr(prov.api_key) + ",\"model\":" + jstr(prov.model) + ",\"type\":" + jstr(prov.ptype) + ",\"error\":" + jstr(prov.error) + ",\"headerLines\":" + prov.headers + "}}";
-    sa_start_turn(req);
+    "{\"sessionId\":" + jstr(session_id) + ",\"workspace\":" + jstr(workspace) + ",\"clientMode\":" + jstr(client_mode) + ",\"agentProfile\":" + jstr(agent_profile) + ",\"systemPrompt\":" + jstr(system_prompt) + ",\"modelLimit\":" + format!("{}", ji(jget(s, "contextWindowLimit"))) + ",\"workingLimit\":" + format!("{}", ji(jget(s, "contextWorkingLimit"))) + ",\"provider\":{\"baseUrl\":" + jstr(prov.base_url) + ",\"apiKey\":" + jstr(prov.api_key) + ",\"model\":" + jstr(prov.model) + ",\"type\":" + jstr(prov.ptype) + ",\"error\":" + jstr(prov.error) + ",\"headerLines\":" + prov.headers + "}}"
+}
+
+fn begin_turn_execution(session_id, workspace, client_mode, turn_id, state, msg_json, agent_profile, req) {
+    if state == "queued" {
+        sa_broadcast("{\"type\":\"chat_turn_status\",\"sessionId\":" + jstr(session_id) + ",\"workspace\":" + jstr(workspace) + ",\"turnId\":" + jstr(turn_id) + ",\"state\":\"queued\"}");
+    }
+    let payload = if req != "" { req } else { build_turn_request_json(workspace, session_id, msg_json, client_mode, agent_profile) };
+    sa_start_turn(payload);
 }
 
 fn dispatch_turn(session_id, workspace, client_mode, turn_id, msg_json, agent_profile) {
+    let req = build_turn_request_json(workspace, session_id, msg_json, client_mode, agent_profile);
+    sa_stage_turn_request(turn_id, req);
     let acc = accept_turn(session_id, workspace, client_mode, turn_id, msg_json);
     if !acc.ok {
+        sa_drop_turn_request(turn_id);
         return acc;
     }
     if !acc.duplicate {
-        begin_turn_execution(session_id, workspace, client_mode, turn_id, acc.state, msg_json, agent_profile);
+        begin_turn_execution(session_id, workspace, client_mode, turn_id, acc.state, msg_json, agent_profile, req);
+    } else {
+        sa_drop_turn_request(turn_id);
     }
     acc
 }
@@ -1823,8 +1873,11 @@ fn chat_route(req) {
         turn_id = sa_uuid();
     }
 
+    let req_json = build_turn_request_json(session.workspace, sid, msg_json, session.client_mode, session.agent_profile);
+    sa_stage_turn_request(turn_id, req_json);
     let acc = accept_turn(sid, session.workspace, session.client_mode, turn_id, msg_json);
     if !acc.ok {
+        sa_drop_turn_request(turn_id);
         let code = if s_contains(acc.error, "conflict") { 409 } else if s_contains(acc.error, "full") { 429 } else { 400 };
         return resp(code, "{\"error\":" + jstr(acc.error) + ",\"sessionId\":" + jstr(sid) + "}");
     }
@@ -1832,10 +1885,13 @@ fn chat_route(req) {
         if sa_supervised() {
             let note = sa_receipt_note_turn(sid, turn_id);
             if js(jget(note, "ok")) != "true" {
+                sa_drop_turn_request(turn_id);
                 return resp(503, "{\"error\":\"Durable session turn checkpoint failed; execution not started\",\"sessionId\":" + jstr(sid) + ",\"turnId\":" + jstr(turn_id) + "}");
             }
         }
-        begin_turn_execution(sid, session.workspace, session.client_mode, turn_id, acc.state, msg_json, session.agent_profile);
+        begin_turn_execution(sid, session.workspace, session.client_mode, turn_id, acc.state, msg_json, session.agent_profile, req_json);
+    } else {
+        sa_drop_turn_request(turn_id);
     }
     let dup_text = if acc.duplicate { "true" } else { "false" };
     resp(200, "{\"success\":true,\"duplicate\":" + dup_text + ",\"sessionId\":" + jstr(sid) + ",\"turnId\":" + jstr(turn_id) + ",\"state\":" + jstr(acc.state) + "}")

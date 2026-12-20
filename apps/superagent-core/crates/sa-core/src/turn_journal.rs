@@ -329,32 +329,82 @@ pub(crate) fn queue_has_pending(session_id: &str) -> bool {
     count > 0
 }
 
+fn pending_turn_requests() -> &'static std::sync::Mutex<std::collections::HashMap<String, TurnRequest>> {
+    static MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, TurnRequest>>> =
+        std::sync::OnceLock::new();
+    MAP.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn staged_turn_requests() -> &'static std::sync::Mutex<std::collections::HashMap<String, TurnRequest>> {
+    static MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, TurnRequest>>> =
+        std::sync::OnceLock::new();
+    MAP.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+pub(crate) fn stage_turn_request(turn_id: &str, req: TurnRequest) {
+    if !turn_id.is_empty() {
+        staged_turn_requests()
+            .lock()
+            .unwrap()
+            .insert(turn_id.to_string(), req);
+    }
+}
+
+pub(crate) fn drop_staged_turn_request(turn_id: &str) {
+    if !turn_id.is_empty() {
+        staged_turn_requests().lock().unwrap().remove(turn_id);
+    }
+}
+
+fn take_turn_request(turn_id: &str, current: &mut TurnRequest) {
+    if let Some(staged) = staged_turn_requests().lock().unwrap().remove(turn_id) {
+        *current = staged;
+        return;
+    }
+    if let Some(updated) = pending_turn_requests()
+        .lock()
+        .unwrap()
+        .remove(&current.session_id)
+    {
+        *current = updated;
+    }
+}
+
 pub(crate) fn start_turn(req: TurnRequest) {
     {
         let mut guard = state().lock().unwrap();
         if guard.running_sessions.iter().any(|s| s == &req.session_id) {
+            pending_turn_requests()
+                .lock()
+                .unwrap()
+                .insert(req.session_id.clone(), req);
             return;
         }
         guard.running_sessions.push(req.session_id.clone());
     }
+    let mut current_req = req;
     std::thread::spawn(move || loop {
-        process_session_turns(&req);
+        process_session_turns(&mut current_req);
         {
             let mut guard = state().lock().unwrap();
-            guard.running_sessions.retain(|s| s != &req.session_id);
+            guard.running_sessions.retain(|s| s != &current_req.session_id);
         }
-        if !queue_has_pending(&req.session_id) {
+        if !queue_has_pending(&current_req.session_id) {
+            pending_turn_requests()
+                .lock()
+                .unwrap()
+                .remove(&current_req.session_id);
             break;
         }
         let mut guard = state().lock().unwrap();
-        if guard.running_sessions.iter().any(|s| s == &req.session_id) {
+        if guard.running_sessions.iter().any(|s| s == &current_req.session_id) {
             break;
         }
-        guard.running_sessions.push(req.session_id.clone());
+        guard.running_sessions.push(current_req.session_id.clone());
     });
 }
 
-pub(crate) fn process_session_turns(req: &TurnRequest) {
+pub(crate) fn process_session_turns(req: &mut TurnRequest) {
     loop {
         let turn_id = {
             let conn = match open_rw() {
@@ -373,6 +423,7 @@ pub(crate) fn process_session_turns(req: &TurnRequest) {
                 None => return,
             }
         };
+        take_turn_request(&turn_id, req);
         {
             let conn = match open_rw() {
                 Ok(conn) => conn,
@@ -671,48 +722,70 @@ pub(crate) fn persist_assistant_message(
         return;
     };
     let now = now_ms_i64();
-    let seq: i64 = conn
-        .query_row(
-            "SELECT COALESCE(MAX(sequence_order),-1)+1 FROM messages WHERE session_id = ?1",
-            rusqlite::params![req.session_id],
-            |row| row.get(0),
-        )
-        .unwrap_or(0);
-    if conn
-        .execute(
-            "INSERT INTO messages (session_id, role, content, timestamp, sequence_order, turn_id, tool_calls, tool_results) VALUES (?1,'assistant',?2,?3,?4,?5,?6,?7)",
-            rusqlite::params![
-                req.session_id,
-                text,
-                now,
-                seq,
-                turn_id,
-                if tool_calls_json.is_empty() {
-                    Option::<String>::None
-                } else {
-                    Some(tool_calls_json.to_string())
-                },
-                if tool_results_json.is_empty() {
-                    Option::<String>::None
-                } else {
-                    Some(tool_results_json.to_string())
-                }
-            ],
-        )
-        .is_err()
-    {
-        return;
-    }
-    let rid = conn.last_insert_rowid();
     let display = session_display_name(&conn, &req.session_id);
-    let _ = conn.execute(
-        "INSERT INTO messages_fts (rowid, session_id, role, content, display_name) VALUES (?1,?2,'assistant',?3,?4)",
-        rusqlite::params![rid, req.session_id, text, display],
-    );
-    let _ = conn.execute(
-        "UPDATE sessions SET message_count = message_count + 1, last_modified = ?1, updated_at = ?1 WHERE id = ?2",
-        rusqlite::params![now, req.session_id],
-    );
+    let insert_row = |role: &str,
+                          content: &str,
+                          tc_opt: Option<&str>,
+                          tr_opt: Option<&str>|
+     -> bool {
+        let seq: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(sequence_order),-1)+1 FROM messages WHERE session_id = ?1",
+                rusqlite::params![req.session_id],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        if conn
+            .execute(
+                "INSERT INTO messages (session_id, role, content, timestamp, sequence_order, turn_id, tool_calls, tool_results) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                rusqlite::params![req.session_id, role, content, now, seq, turn_id, tc_opt, tr_opt],
+            )
+            .is_err()
+        {
+            return false;
+        }
+        let rid = conn.last_insert_rowid();
+        let _ = conn.execute(
+            "INSERT INTO messages_fts (rowid, session_id, role, content, display_name) VALUES (?1,?2,?3,?4,?5)",
+            rusqlite::params![rid, req.session_id, role, content, display],
+        );
+        true
+    };
+    let mut inserted = 0i64;
+    if !tool_calls_json.is_empty() && !tool_results_json.is_empty() {
+        // Match TS ToolPhase/historySessions shape: separate assistant(tool_calls),
+        // tool(content='', tool_results), and trailing assistant(text) rows.
+        if insert_row("assistant", "", Some(tool_calls_json), None) {
+            inserted += 1;
+        }
+        if insert_row("tool", "", None, Some(tool_results_json)) {
+            inserted += 1;
+        }
+        if !text.is_empty() && insert_row("assistant", text, None, None) {
+            inserted += 1;
+        }
+    } else if insert_row(
+        "assistant",
+        text,
+        if tool_calls_json.is_empty() {
+            None
+        } else {
+            Some(tool_calls_json)
+        },
+        if tool_results_json.is_empty() {
+            None
+        } else {
+            Some(tool_results_json)
+        },
+    ) {
+        inserted += 1;
+    }
+    if inserted > 0 {
+        let _ = conn.execute(
+            "UPDATE sessions SET message_count = message_count + ?1, last_modified = ?2, updated_at = ?2 WHERE id = ?3",
+            rusqlite::params![inserted, now, req.session_id],
+        );
+    }
 }
 
 pub(crate) fn new_uuid() -> String {

@@ -85,13 +85,6 @@ fn desk_test_pending(mode: &str) -> String {
         .unwrap_or_default()
 }
 
-fn desk_test_token() -> String {
-    desk_sessions()
-        .lock()
-        .map(|s| s.keys().next().cloned().unwrap_or_default())
-        .unwrap_or_default()
-}
-
 fn desk_test_view_token() -> String {
     desk_sessions()
         .lock()
@@ -262,18 +255,25 @@ fn fixture() -> (PathBuf, String, Arc<Mutex<Vec<String>>>, u16) {
                     continue;
                 }
                 let parsed: Value = serde_json::from_str(&body_text).unwrap_or(Value::Null);
-                let last_role = parsed
+                let last_msg = parsed
                     .pointer("/messages")
                     .and_then(|m| m.as_array())
-                    .and_then(|a| a.last())
+                    .and_then(|a| {
+                        a.iter().rev().find(|m| {
+                            let is_dyn = m.get("role").and_then(|r| r.as_str()) == Some("user")
+                                && m.get("content")
+                                    .and_then(|c| c.as_str())
+                                    .map(|s| s.contains("<system_context_do_not_echo_or_repeat>"))
+                                    .unwrap_or(false);
+                            !is_dyn
+                        })
+                    });
+                let last_role = last_msg
                     .and_then(|m| m.get("role"))
                     .and_then(|r| r.as_str())
                     .unwrap_or("")
                     .to_string();
-                let last_content = parsed
-                    .pointer("/messages")
-                    .and_then(|m| m.as_array())
-                    .and_then(|a| a.last())
+                let last_content = last_msg
                     .and_then(|m| m.get("content"))
                     .and_then(|c| c.as_str())
                     .unwrap_or("")
@@ -294,7 +294,10 @@ fn fixture() -> (PathBuf, String, Arc<Mutex<Vec<String>>>, u16) {
                         sse_text("scope-denied")
                     } else if last_content.contains("MARKER-XYZZY") {
                         sse_text("read-ok")
-                    } else if last_content.contains("??") && !last_content.contains("\"targetWindow\"") {
+                } else if last_content.contains("??")
+                    && !last_content.contains("\"targetWindow\"")
+                    && !last_content.contains("Running Chrome browsers")
+                {
                         sse_text("git-ok")
                     } else if last_content.contains("Patched") {
                         sse_text("patched-ok")
@@ -804,7 +807,7 @@ fn fixture() -> (PathBuf, String, Arc<Mutex<Vec<String>>>, u16) {
                         sse_text("desk-coords-ok")
                     } else if last_content.contains("\"code\": \"TARGET_NOT_FOUND\"") {
                         sse_text("desk-target-ok")
-                    } else if last_content.contains("Wrote alias69.txt") {
+                    } else if last_content.contains("Created file: alias69.txt") || last_content.contains("File written successfully: alias69.txt") {
                         sse_text("alias-write-ok")
                     } else if last_content.contains("second line") && !last_content.contains("hello69") {
                         sse_text("alias-read-offset-ok")
@@ -816,7 +819,7 @@ fn fixture() -> (PathBuf, String, Arc<Mutex<Vec<String>>>, u16) {
                         sse_text("alias-read-ok")
                     } else if last_content.contains("bash69") {
                         sse_text("alias-bash-ok")
-                    } else if last_content.contains("Wrote alias69b.txt") {
+                    } else if last_content.contains("Created file: alias69b.txt") || last_content.contains("File written successfully: alias69b.txt") {
                         sse_text("alias-wtf-ok")
                     } else if last_content.contains("Single-file write is disabled") {
                         sse_text("alias-wtf-bad-ok")
@@ -828,7 +831,7 @@ fn fixture() -> (PathBuf, String, Arc<Mutex<Vec<String>>>, u16) {
                         sse_text("mode-blocked-ok")
                     } else if last_content.contains("mode69content") {
                         sse_text("mode-read-ok")
-                    } else if last_content.contains("Wrote mode69out.txt") {
+                    } else if last_content.contains("Created file: mode69out.txt") || last_content.contains("File written successfully: mode69out.txt") {
                         sse_text("mode-write-ok")
                     } else if last_content.contains("read_workspace supports Google Docs, Sheets, Slides, Drive, and Forms URLs") {
                         sse_text("ws-unknown-ok")
@@ -986,7 +989,7 @@ fn fixture() -> (PathBuf, String, Arc<Mutex<Vec<String>>>, u16) {
                         sse_text("resolved-ok")
                     } else if last_content.contains("Multi-Terminal Lock Health") {
                         sse_text("report-ok")
-                    } else if last_content.contains("Wrote locked.txt") {
+                    } else if last_content.contains("Created file: locked.txt") || last_content.contains("File written successfully: locked.txt") {
                         sse_text("wrote-ok")
                     } else if last_content.contains("Plan approved by the user.") {
                         sse_text("plan-ok")
@@ -7225,7 +7228,7 @@ fn test_crc32(data: &[u8]) -> u32 {
 fn write_tiny_png(path: &std::path::Path) {
     use std::io::Write as _;
     let mut png: Vec<u8> = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-    let mut chunk = |kind: &[u8; 4], data: &[u8], out: &mut Vec<u8>| {
+    let chunk = |kind: &[u8; 4], data: &[u8], out: &mut Vec<u8>| {
         out.extend_from_slice(&(data.len() as u32).to_be_bytes());
         out.extend_from_slice(kind);
         out.extend_from_slice(data);
@@ -7254,7 +7257,7 @@ fn write_tiny_png(path: &std::path::Path) {
 fn write_alpha_png(path: &std::path::Path) {
     use std::io::Write as _;
     let mut png: Vec<u8> = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-    let mut chunk = |kind: &[u8; 4], data: &[u8], out: &mut Vec<u8>| {
+    let chunk = |kind: &[u8; 4], data: &[u8], out: &mut Vec<u8>| {
         out.extend_from_slice(&(data.len() as u32).to_be_bytes());
         out.extend_from_slice(kind);
         out.extend_from_slice(data);
@@ -9963,6 +9966,80 @@ fn chrome_extras_flow() {
 }
 
 #[test]
+fn background_list_logs_reads_workspace_task_db_metadata() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, config_dir, _captured, _stub_port) = fixture();
+    let ws = dir.to_string_lossy().replace('\\', "/");
+    let log_path = dir.join("legacy-task.log");
+    std::fs::write(&log_path, "legacy-log-line\n").unwrap();
+    let log_path_s = log_path.to_string_lossy().replace('\\', "/");
+    let wsid = crate::daemon_exec::workspace_id_for(&ws);
+    {
+        let conn = Connection::open(format!("{config_dir}/history.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS workspace_tasks (
+                workspace_id TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                command TEXT NOT NULL,
+                pid INTEGER NOT NULL,
+                log_path TEXT,
+                is_detached_window INTEGER NOT NULL DEFAULT 0,
+                window_label TEXT,
+                auto_retry INTEGER NOT NULL DEFAULT 0,
+                on_exit TEXT,
+                has_exited INTEGER NOT NULL DEFAULT 0,
+                exit_code INTEGER,
+                completed_at INTEGER,
+                is_hidden INTEGER NOT NULL DEFAULT 0,
+                cwd TEXT,
+                PRIMARY KEY (workspace_id, task_id)
+            );",
+        )
+        .unwrap();
+        for (task_id, hidden) in [("legacy_task", 0), ("legacy_hidden", 1)] {
+            conn.execute(
+                "INSERT INTO workspace_tasks (workspace_id, task_id, command, pid, log_path, has_exited, exit_code, is_hidden, cwd) VALUES (?1, ?2, ?3, ?4, ?5, 1, 0, ?6, ?7)",
+                rusqlite::params![
+                    wsid,
+                    task_id,
+                    format!("command for {task_id}"),
+                    1234i64,
+                    log_path_s,
+                    hidden,
+                    ws
+                ],
+            )
+            .unwrap();
+        }
+    }
+    assert_eq!(
+        crate::bg_tools::bg_logs_dir_for(&ws),
+        Path::new(&config_dir)
+            .join("workspaces")
+            .join(&wsid)
+            .join("tasks")
+    );
+    let metas = crate::bg_tools::bg_workspace_db_log_metas(&ws);
+    assert_eq!(metas.len(), 1, "{:?}", metas.len());
+    assert_eq!(metas[0].id, "legacy_task");
+    assert_eq!(metas[0].command, "command for legacy_task");
+    assert_eq!(metas[0].status, "Exited (0)");
+    let log_dir = Path::new(&config_dir).join("logs");
+    std::fs::create_dir_all(&log_dir).unwrap();
+    let listing = crate::background_logs::perform_list_logs(
+        Some(20.0),
+        &log_dir,
+        &metas,
+        now_ms_i64(),
+    );
+    assert!(listing.contains("legacy_task"), "{listing}");
+    assert!(listing.contains("command for legacy_task"), "{listing}");
+    assert!(listing.contains("[Exited (0)]"), "{listing}");
+    assert!(!listing.contains("legacy_hidden"), "{listing}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn search_journal_prompts_for_missing_key_and_persists_it() {
     let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (dir, config_dir, _captured, _stub_port) = fixture();
@@ -10199,6 +10276,206 @@ fn active_workspace_chain_nodes_contribute_skill_dirs() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn workspace_chain_topology_notice_matches_ts_format() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, config_dir, _captured, _stub_port) = fixture();
+    let ws = dir.to_string_lossy().replace('\\', "/");
+    let normalized_ws = crate::host::resolve_path(&ws)
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_lowercase();
+    std::fs::write(
+        Path::new(&config_dir).join("model-config.json"),
+        serde_json::json!({
+            "workspaceChains": [{
+                "id": "chain1",
+                "name": "Chain One",
+                "description": "Primary project chain",
+                "primaryNodeId": "n1",
+                "nodes": [
+                    {
+                        "id": "n1", "label": "Primary", "role": "primary",
+                        "type": "local", "path": ws, "description": "Main workspace"
+                    },
+                    {
+                        "id": "n2", "label": "Remote", "role": "worker",
+                        "type": "ssh", "dependsOn": ["n1"],
+                        "sshConfig": {"username": "dev", "host": "example.test", "port": 2222, "remoteCwd": "/srv/app"}
+                    }
+                ]
+            }],
+            "activeWorkspaceChainIds": { normalized_ws: "chain1" }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let notice = crate::rune_natives::sa_workspace_chain_notice(&ws);
+    assert!(notice.starts_with("\n\n# WORKSPACE CHAIN ACTIVE\n"), "{notice}");
+    assert!(notice.contains("Chain: Chain One (chain1)"), "{notice}");
+    assert!(notice.contains("Description: Primary project chain"), "{notice}");
+    assert!(notice.contains("  - n1: Primary (primary) [ACTIVE] [PRIMARY]"), "{notice}");
+    assert!(notice.contains("    Description: Main workspace"), "{notice}");
+    assert!(notice.contains("  - n2: Remote (worker) "), "{notice}");
+    assert!(notice.contains("    Type: ssh | Location: dev@example.test:2222/srv/app → depends: [n1]"), "{notice}");
+    assert!(notice.contains("- ACTIVE NODE: Primary (n1) — type=local, role=primary"), "{notice}");
+    assert!(notice.contains("- **Execution**: If targeting the ACTIVE node"), "{notice}");
+    assert!(crate::rune_natives::sa_workspace_chain_notice("/no/such/workspace").is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn model_config_recovers_corrupt_and_missing_provider_fields() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, config_dir, _captured, _stub_port) = fixture();
+    let config_path = Path::new(&config_dir).join("model-config.json");
+    let backup_path = Path::new(&config_dir).join("model-config.json.bak");
+    std::fs::write(
+        &backup_path,
+        serde_json::json!({
+            "providers": [{"id": "recovered", "apiKey": "secret-key"}],
+            "settings": {"maxIterations": 7},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(&config_path, "{broken-json").unwrap();
+    let recovered = crate::misc_tools::load_model_config_json();
+    assert_eq!(recovered["providers"][0]["id"], "recovered", "{recovered}");
+    assert_eq!(recovered["providers"][0]["apiKey"], "secret-key");
+    let corrupt: Vec<_> = std::fs::read_dir(&config_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().contains("model-config.json.corrupt-"))
+        .collect();
+    assert!(!corrupt.is_empty(), "corrupt config must be backed up");
+    let backed_up = std::fs::read_to_string(&corrupt[0].path()).unwrap();
+    assert_eq!(backed_up, "{broken-json");
+
+    // Valid JSON with a missing providers field recovers provider credentials
+    // from a backup while preserving the other parsed fields.
+    std::fs::write(&config_path, r#"{"settings":{"maxIterations":9}}"#).unwrap();
+    let recovered = crate::misc_tools::load_model_config_json();
+    assert_eq!(recovered["settings"]["maxIterations"], 9, "{recovered}");
+    assert_eq!(recovered["providers"][0]["id"], "recovered", "{recovered}");
+    assert_eq!(recovered["providers"][0]["apiKey"], "secret-key");
+
+    // All-empty provider keys restore by id from backup, and protocol-less
+    // baseUrls are repaired (localhost -> http, others -> https) and persisted.
+    std::fs::write(
+        &backup_path,
+        serde_json::json!({"providers": [{"id": "p1", "apiKey": "restored-key"}]})
+            .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        &config_path,
+        serde_json::json!({
+            "providers": [
+                {"id": "p1", "apiKey": "", "baseUrl": "localhost:3000/v1"},
+                {"id": "p2", "apiKey": "", "baseUrl": "ai.example/v1"},
+                {"id": "p3", "apiKey": "", "baseUrl": "127.0.0.1:11434"}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let repaired = crate::misc_tools::load_model_config_json();
+    assert_eq!(repaired["providers"][0]["apiKey"], "restored-key", "{repaired}");
+    assert_eq!(repaired["providers"][0]["baseUrl"], "http://localhost:3000/v1");
+    assert_eq!(repaired["providers"][1]["baseUrl"], "https://ai.example/v1");
+    assert_eq!(repaired["providers"][2]["baseUrl"], "http://127.0.0.1:11434");
+    let persisted: Value =
+        serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+    assert_eq!(persisted["providers"][0]["apiKey"], "restored-key", "{persisted}");
+    assert_eq!(persisted["providers"][1]["baseUrl"], "https://ai.example/v1");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn plugin_master_key_is_created_restored_and_refuses_bad_size() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, config_dir, _captured, _stub_port) = fixture();
+    let key_path = Path::new(&config_dir).join(".secret-key");
+    let bak_path = Path::new(&config_dir).join(".secret-key.bak");
+    let _ = std::fs::remove_file(&key_path);
+    let _ = std::fs::remove_file(&bak_path);
+    let first = crate::plugin_tools::pl_master_key().expect("fresh master key");
+    assert_eq!(first.len(), 32);
+    let raw = std::fs::read_to_string(&key_path).unwrap();
+    let bak_raw = std::fs::read_to_string(&bak_path).unwrap();
+    assert_eq!(raw, bak_raw);
+    {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        assert_eq!(STANDARD.decode(raw.trim()).unwrap().len(), 32);
+    }
+    // Empty primary restores from backup.
+    std::fs::write(&key_path, "").unwrap();
+    assert_eq!(crate::plugin_tools::pl_master_key().unwrap(), first);
+    // Corrupt primary with valid backup restores backup.
+    std::fs::write(&key_path, "bad-key").unwrap();
+    assert_eq!(crate::plugin_tools::pl_master_key().unwrap(), first);
+    // Wrong-size primary and invalid backup -> refuse to overwrite.
+    std::fs::write(&key_path, "bad-primary").unwrap();
+    std::fs::write(&bak_path, "bad-bak").unwrap();
+    assert!(crate::plugin_tools::pl_master_key().is_none());
+    assert_eq!(std::fs::read_to_string(&key_path).unwrap(), "bad-primary");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn model_config_materializes_defaults_and_repairs_legacy_schema() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, config_dir, _captured, _stub_port) = fixture();
+    let config_path = Path::new(&config_dir).join("model-config.json");
+    let _ = std::fs::remove_file(&config_path);
+    let defaulted = crate::misc_tools::load_model_config_json();
+    assert_eq!(defaulted["settings"]["timeContextEnabled"], true, "{defaulted}");
+    assert_eq!(defaulted["presets"]["single"][0]["id"], "default-single", "{defaulted}");
+    assert_eq!(defaulted["providers"][0]["id"], "default-anthropic", "{defaulted}");
+    assert_eq!(defaulted["activePresetId"]["single"], "default-single", "{defaulted}");
+    assert!(config_path.is_file(), "default config must be materialized");
+    std::fs::write(
+        &config_path,
+        serde_json::json!({
+            "providers": [{"id": "p1", "apiKey": "key1"}],
+            "settings": {"maxIterations": 7},
+            "presets": {
+                "multi": [{
+                    "id": "legacy",
+                    "name": "Legacy Setup",
+                    "models": {
+                        "master": {"providerProfileId": "gone", "model": "legacy-model"}
+                    }
+                }]
+            },
+            "activePresetId": "legacy"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let repaired = crate::misc_tools::load_model_config_json();
+    assert!(repaired["presets"].get("multi").is_none(), "{repaired}");
+    assert_eq!(repaired["presets"]["single"][0]["id"], "legacy", "{repaired}");
+    assert_eq!(
+        repaired["presets"]["single"][0]["models"]["superagent"]["providerProfileId"],
+        "p1",
+        "{repaired}"
+    );
+    assert_eq!(
+        repaired["presets"]["single"][0]["models"]["superagent"]["model"],
+        "legacy-model",
+        "{repaired}"
+    );
+    assert_eq!(repaired["activePresetId"]["single"], "legacy", "{repaired}");
+    assert_eq!(repaired["settings"]["maxIterations"], 7, "{repaired}");
+    let persisted: Value =
+        serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+    assert!(persisted["presets"].get("multi").is_none(), "{persisted}");
+    assert_eq!(persisted["activePresetId"]["single"], "legacy", "{persisted}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ─── U91/U94: team worker lifecycle and enforced task scope ──────────────────
 
 #[test]
@@ -10218,6 +10495,9 @@ fn subagent_concurrency_cap_blocks_fifth_running_worker() {
                 result: None,
                 inbox: Vec::new(),
                 file_scope: Vec::new(),
+                parent_subagent_id: None,
+                abort_flag: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                last_activity_ms: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0)),
             });
         }
     }
@@ -10382,6 +10662,8 @@ fn team_worker_assignment_and_enforced_scope() {
         file_scope: effective.scope.clone(),
         instance_id: "sub_assign_2".to_string(),
         team_id: Some(second.team_id.clone()),
+        abort_flag: None,
+        last_activity_ms: None,
     });
     assert!(crate::policy::sub_scope_allows(
         &worker,
@@ -10510,19 +10792,20 @@ fn team_inbox_pump_delivers_unread_board_messages() {
     let team_id = team_lifecycle_team_id(&conn);
     drop(conn);
 
+    let lead_id = crate::host::lead_agent_id_for_session("sess_team_u91_inbox");
     assert!(
-        crate::team_tools::team_pump_inbox_once(&team_id, "sess_team_u91_inbox", 5).is_none(),
+        crate::team_tools::team_pump_inbox_once(&team_id, &lead_id, 5).is_none(),
         "an empty board has nothing to push"
     );
     let (posted, post_err) =
         crate::team_tools::execute_team_message(&lead, &serde_json::json!({"message": "hello board"}));
     assert!(!post_err, "post message: {posted}");
-    let nudge = crate::team_tools::team_pump_inbox_once(&team_id, "sess_team_u91_inbox", 5)
+    let nudge = crate::team_tools::team_pump_inbox_once(&team_id, &lead_id, 5)
         .expect("unread broadcast must be pushed");
     assert!(nudge.contains("[TEAM_INBOX]"), "{nudge}");
-    assert!(nudge.contains("sess_team_u91_inbox (note): hello board"), "{nudge}");
+    assert!(nudge.contains(&format!("{lead_id} (note): hello board")), "{nudge}");
     assert!(
-        crate::team_tools::team_pump_inbox_once(&team_id, "sess_team_u91_inbox", 5).is_none(),
+        crate::team_tools::team_pump_inbox_once(&team_id, &lead_id, 5).is_none(),
         "the pump advances the inbox cursor"
     );
     let (posted, post_err) = crate::team_tools::execute_team_message(
@@ -10531,7 +10814,7 @@ fn team_inbox_pump_delivers_unread_board_messages() {
     );
     assert!(!post_err, "post addressed message: {posted}");
     assert!(
-        crate::team_tools::team_pump_inbox_once(&team_id, "sess_team_u91_inbox", 5).is_none(),
+        crate::team_tools::team_pump_inbox_once(&team_id, &lead_id, 5).is_none(),
         "messages addressed elsewhere are not delivered"
     );
 
@@ -10548,6 +10831,9 @@ fn team_inbox_pump_delivers_unread_board_messages() {
             result: None,
             inbox: Vec::new(),
             file_scope: Vec::new(),
+            parent_subagent_id: None,
+            abort_flag: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            last_activity_ms: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0)),
         });
     }
     crate::subagent_tools::push_subagent_inbox("sub_inbox_probe", nudge.clone());
@@ -11306,7 +11592,7 @@ fn bg_remote_flow() {
         .append(true)
         .open(&log_path)
         .unwrap();
-    let mut child = hidden_command(ping_cmd)
+    let child = hidden_command(ping_cmd)
         .args(&ping_args)
         .current_dir(&dir)
         .stdin(std::process::Stdio::null())
@@ -11328,6 +11614,8 @@ fn bg_remote_flow() {
             stdin: None,
             exit_code: None,
             has_exited: false,
+            on_exit: None,
+            restart_attempts: 0,
         });
     }
 
@@ -12750,11 +13038,29 @@ message(ws, msg) {
     );
     let out_prepare = run_turn(&mut engine, "prepare the replay click please", "recflow-010");
     assert!(out_prepare.contains("rec-prepare-ok"), "assembled: {out_prepare}");
-    {
+    let appr_id = {
         let appr = extract_after("approvalId");
         assert!(!appr.is_empty(), "approvalId must be issued");
         std::env::set_var("SUPERAGENT_TEST_APPR_ID", &appr);
-    }
+        appr
+    };
+    // U173: pending approval must fail closed (no YOLO / in-tool self-approval).
+    let out_denied = run_turn(&mut engine, "execute the replay click please", "recflow-011-deny");
+    assert!(
+        out_denied.contains("Explicit local operator approval required"),
+        "pending approval must fail closed: {out_denied}"
+    );
+    // Simulate out-of-band operator approval written by Tray / operator review.
+    let appr_path = dir
+        .join("cdp-sessions")
+        .join("gateway")
+        .join("replay-approvals")
+        .join(format!("{appr_id}.json"));
+    let mut appr_json: Value =
+        serde_json::from_str(&std::fs::read_to_string(&appr_path).expect("approval file"))
+            .expect("approval json");
+    appr_json["status"] = Value::String("approved".to_string());
+    std::fs::write(&appr_path, appr_json.to_string()).expect("write approved");
     let out_exec = run_turn(&mut engine, "execute the replay click please", "recflow-011");
     assert!(out_exec.contains("rec-exec-ok"), "assembled: {out_exec}");
     assert!(
@@ -15197,6 +15503,12 @@ fn contextbuilder_notices_flow() {
     let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (dir, config_dir, captured, _stub_port) = fixture();
     let ws = dir.to_string_lossy().replace('\\', "/");
+    let mut overview = String::from("OVERVIEW-HEAD-MARKER\n");
+    for i in 0..70 {
+        overview.push_str(&format!("overview filler line {i}\n"));
+    }
+    overview.push_str("OVERVIEW-TAIL-AFTER-60\n");
+    std::fs::write(dir.join("AGENTS.md"), overview).unwrap();
 
     let mut engine = build_engine(include_str!("core.rn")).expect("engine");
     let post = |path: &str, body: Value| {
@@ -15262,6 +15574,14 @@ fn contextbuilder_notices_flow() {
     assert!(out1.contains("ctxbuild80-ok"), "turn1 assembled: {out1}");
     let after1 = captured.lock().unwrap().len();
     let joined1 = joined_since(0);
+    assert!(
+        joined1.contains("📄 PROJECT SPECIFICATIONS (agents.md):"),
+        "TS overview label missing"
+    );
+    assert!(
+        joined1.contains("OVERVIEW-TAIL-AFTER-60"),
+        "workspace agents.md must be injected in full, not cut at 60 lines"
+    );
     assert!(joined1.contains("BRAIN_WORKSPACE:"), "brain workspace notice");
     assert!(joined1.contains("# PDF DOCUMENT WORKFLOW"), "pdf task module");
     assert!(joined1.contains("# EXECUTION AND STOP"), "execution guidance");
@@ -15314,6 +15634,8 @@ fn contextbuilder_notices_flow() {
             stdin: None,
             exit_code: None,
             has_exited: false,
+            on_exit: None,
+            restart_attempts: 0,
         });
     }
 
@@ -15499,6 +15821,9 @@ fn time_context_flow() {
         "disabled block absent: {req5}"
     );
 
+    // Restore enabled flag so subsequent unit tests sharing HostState config_dir stay isolated.
+    cfg["settings"]["timeContextEnabled"] = Value::Bool(true);
+    let _ = std::fs::write(&cfg_path, cfg.to_string());
     unsubscribe_events(sub_id);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -16744,5 +17069,124 @@ fn chrome_profile_flow() {
     std::env::remove_var("SUPERAGENT_TEST_CHROME_UDD");
     unsubscribe_events(sub_id);
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn studio_mode_prompt_excludes_full_tool_catalog() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, _config_dir, _captured, _stub_port) = fixture();
+    let ws = dir.to_string_lossy().replace('\\', "/");
+    let mut engine = build_engine(include_str!("core.rn")).expect("engine");
+    let prompt_val = engine
+        .vm
+        .call(
+            ["build_system_prompt"],
+            (ws, "studio-sess-1", "[]", "studio", "studio"),
+        )
+        .expect("studio prompt");
+    let prompt: String = rune::from_value(prompt_val).expect("prompt string");
+    assert!(prompt.contains("# RULE PRECEDENCE"), "{prompt}");
+    assert!(prompt.contains("Authorized Studio tools only:"), "{prompt}");
+    assert!(
+        !prompt.contains("The core file/search/shell tools are pre-exposed"),
+        "studio prompt must not advertise full tool catalog: {prompt}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn subagent_prompt_prepends_team_contract_and_write_mandate() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, config_dir, captured, stub_port) = fixture();
+    team_lifecycle_enable(&config_dir);
+    let ws = dir.to_string_lossy().replace('\\', "/");
+    let mut lead = team_lifecycle_request("sess_u194_prompt", &ws);
+    lead.provider_base_url = format!("http://127.0.0.1:{stub_port}/v1");
+    let (created, create_err) =
+        crate::team_tools::execute_team_create(&lead, &serde_json::json!({"objective": "Order"}));
+    assert!(!create_err, "team create: {created}");
+    let (added, add_err) = crate::team_tools::execute_team_task(
+        &lead,
+        &serde_json::json!({"action": "add", "title": "edit file"}),
+    );
+    assert!(!add_err, "task add: {added}");
+    let (out, err) = crate::subagent_tools::execute_invoke_subagent(
+        &lead,
+        &serde_json::json!({
+            "typeName": "coder",
+            "prompt": "reply done",
+            "wait": true
+        }),
+    );
+    assert!(!err, "invoke coder: {out}");
+    let reqs = captured.lock().unwrap();
+    let raw_req = reqs.last().expect("captured provider request");
+    let json_body = raw_req
+        .split_once("\r\n\r\n")
+        .map(|(_, b)| b)
+        .unwrap_or(raw_req.as_str());
+    let last: Value = serde_json::from_str(json_body).expect("captured json");
+    let sys = last
+        .pointer("/messages/0/content")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let team_pos = sys.find("# TEAM CONTRACT").expect("team contract present");
+    let role_pos = sys.find("# SUBAGENT ROLE:").expect("subagent role present");
+    assert!(team_pos < role_pos, "team contract must precede role body");
+    assert!(sys.contains("## FILE MODIFICATION MANDATE"), "write mandate missing");
+    state().lock().unwrap().sub_records.clear();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn background_subagent_writes_parent_system_notification() {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (dir, _config_dir, _captured, stub_port) = fixture();
+    let ws = dir.to_string_lossy().replace('\\', "/");
+    let conn = open_rw().expect("db");
+    conn.execute(
+        "INSERT OR IGNORE INTO sessions (id, file_path, working_directory, display_name, message_count, last_modified) VALUES (?1, ?2, ?3, ?4, 0, ?5)",
+        rusqlite::params!["sess_u57_notify", format!("{ws}/sess.json"), ws, "notify", now_ms_i64()],
+    )
+    .unwrap();
+    drop(conn);
+    let mut req = team_lifecycle_request("sess_u57_notify", &ws);
+    req.provider_base_url = format!("http://127.0.0.1:{stub_port}/v1");
+    let (out, err) = crate::subagent_tools::execute_invoke_subagent(
+        &req,
+        &serde_json::json!({
+            "typeName": "researcher",
+            "prompt": "ping background",
+            "wait": false
+        }),
+    );
+    assert!(!err, "{out}");
+    assert!(out.contains("in background. Conversation ID: "), "{out}");
+    let mut found = false;
+    for _ in 0..100 {
+        let conn = open_rw().expect("db");
+        let content: Option<String> = conn
+            .query_row(
+                "SELECT content FROM messages WHERE session_id = ?1 AND role = 'system' ORDER BY id DESC LIMIT 1",
+                rusqlite::params!["sess_u57_notify"],
+                |r| r.get(0),
+            )
+            .ok();
+        if let Some(c) = content {
+            assert!(
+                c.starts_with("[SUBAGENT_UNVERIFIED]")
+                    || c.starts_with("[SUBAGENT_COMPLETED]")
+                    || c.starts_with("[SUBAGENT_BLOCKED]")
+                    || c.starts_with("[SUBAGENT_FAILED]"),
+                "unexpected notice: {c}"
+            );
+            found = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(found, "background subagent must persist parent system notification");
+    state().lock().unwrap().sub_records.clear();
     let _ = std::fs::remove_dir_all(&dir);
 }

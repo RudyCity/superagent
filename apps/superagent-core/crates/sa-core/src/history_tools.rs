@@ -300,8 +300,54 @@ fn history_search_debug_prefix(
 ) -> String {
     let terms_json = serde_json::to_string(terms).unwrap_or_else(|_| "[]".to_string());
     format!(
-        "[DEBUG LOGS]\n[DEBUG] Starting history search for query: \"{query}\" (isMulti: false, crossSession: {cross})\n[DEBUG] Tokenized query terms: {terms_json}\n[DEBUG] Native FTS keyword search matched {matched_rows} message row(s).\n[DEBUG] Ranking: message timestamp DESC (semantic hybrid scoring is not ported)."
+        "[DEBUG LOGS]\n[DEBUG] Starting history search for query: \"{query}\" (isMulti: false, crossSession: {cross})\n[DEBUG] Tokenized query terms: {terms_json}\n[DEBUG] Native FTS keyword search matched {matched_rows} message row(s).\n[DEBUG] Ranking: hybrid BM25+subsequence over native FTS matches (ties: timestamp DESC)."
     )
+}
+
+fn rank_history_rows(
+    mut rows: Vec<(String, String, String, i64, String)>,
+    query: &str,
+) -> Vec<(String, String, String, i64, String)> {
+    if rows.len() <= 1 {
+        return rows;
+    }
+    let terms = pinned_query_terms(query);
+    if terms.is_empty() {
+        return rows;
+    }
+    let num_docs = rows.len();
+    let lengths: Vec<f64> = rows
+        .iter()
+        .map(|(_, _, content, _, _)| content.split_whitespace().count().max(1) as f64)
+        .collect();
+    let avg_doc_length = lengths.iter().sum::<f64>() / num_docs as f64;
+    let mut doc_freqs: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (_, _, content, _, _) in &rows {
+        let lower = content.to_lowercase();
+        for term in &terms {
+            if lower.contains(term.as_str()) || pinned_subsequence(&lower, term) {
+                *doc_freqs.entry(term.clone()).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut scored: Vec<(f64, i64, usize)> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, (_, _, content, ts, _))| {
+            let s = lexical_bm25_score(content, "", &terms, &doc_freqs, num_docs, lengths[i], avg_doc_length);
+            (s, *ts, i)
+        })
+        .collect();
+    scored.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.1.cmp(&a.1))
+    });
+    let mut out = Vec::with_capacity(rows.len());
+    for (_, _, idx) in scored {
+        out.push(std::mem::take(&mut rows[idx]));
+    }
+    out
 }
 
 pub(crate) fn execute_search_history(req: &TurnRequest, args: &Value) -> (String, bool) {
@@ -322,7 +368,7 @@ pub(crate) fn execute_search_history(req: &TurnRequest, args: &Value) -> (String
         .get("debug")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let rows = history_search_rows(&query, 150);
+    let rows = rank_history_rows(history_search_rows(&query, 150), &query);
     let mut lines: Vec<String> = Vec::new();
     for (session_id, role, content, timestamp, _display) in &rows {
         if !cross {
@@ -451,16 +497,17 @@ fn pinned_query_terms(query: &str) -> Vec<String> {
     }
 }
 
-fn pinned_bm25_score(
-    entry: &PinnedEntryRow,
+fn lexical_bm25_score(
+    content_raw: &str,
+    tag_raw: &str,
     terms: &[String],
     doc_freqs: &std::collections::HashMap<String, usize>,
     num_docs: usize,
     doc_length: f64,
     avg_doc_length: f64,
 ) -> f64 {
-    let content = entry.content.to_lowercase();
-    let tag = entry.tag.clone().unwrap_or_default().to_lowercase();
+    let content = content_raw.to_lowercase();
+    let tag = tag_raw.to_lowercase();
     let k1 = 1.2f64;
     let b = 0.75f64;
     let mut score = 0.0f64;
@@ -470,7 +517,7 @@ fn pinned_bm25_score(
         let idf = ((n - df + 0.5) / (df + 0.5) + 1.0).ln();
         let mut tf = 0.0f64;
         let mut penalty = 1.0f64;
-        if tag.contains(term.as_str()) {
+        if !tag.is_empty() && tag.contains(term.as_str()) {
             tf += 3.0;
         }
         if content.contains(term.as_str()) {
@@ -492,6 +539,18 @@ fn pinned_bm25_score(
         }
     }
     score
+}
+
+fn pinned_bm25_score(
+    entry: &PinnedEntryRow,
+    terms: &[String],
+    doc_freqs: &std::collections::HashMap<String, usize>,
+    num_docs: usize,
+    doc_length: f64,
+    avg_doc_length: f64,
+) -> f64 {
+    let tag = entry.tag.as_deref().unwrap_or("");
+    lexical_bm25_score(&entry.content, tag, terms, doc_freqs, num_docs, doc_length, avg_doc_length)
 }
 
 pub(crate) fn execute_search_pinned_knowledge(req: &TurnRequest, args: &Value) -> (String, bool) {
@@ -831,6 +890,29 @@ mod session_query_tests {
         assert!(prefix.contains("crossSession: true"));
         assert!(prefix.contains("Tokenized query terms: [\"needle\"]"));
         assert!(prefix.contains("matched 3 message row(s)"));
-        assert!(prefix.contains("timestamp DESC"));
+        assert!(prefix.contains("hybrid BM25+subsequence"));
+    }
+
+    #[test]
+    fn hybrid_bm25_ranks_more_relevant_older_row_above_newer_match() {
+        let rows = vec![
+            (
+                "s_new".to_string(),
+                "user".to_string(),
+                "unrelated filler text mentioning alpha once in passing".to_string(),
+                2000,
+                "new".to_string(),
+            ),
+            (
+                "s_old".to_string(),
+                "user".to_string(),
+                "alpha alpha beta beta alpha exact match".to_string(),
+                1000,
+                "old".to_string(),
+            ),
+        ];
+        let ranked = super::rank_history_rows(rows, "alpha beta");
+        assert_eq!(ranked[0].0, "s_old");
+        assert_eq!(ranked[1].0, "s_new");
     }
 }

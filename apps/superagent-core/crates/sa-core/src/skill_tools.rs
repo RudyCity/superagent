@@ -388,7 +388,22 @@ fn installed_skills(workspace: &str) -> Vec<InstalledSkillRow> {
     let package_root = crate::rune_natives::sa_package_root();
     let cfg = load_model_config_json();
     let chain_dirs = active_chain_local_skill_dirs(&ws, &cfg);
-    let cache_key = format!("{ws}|{home}|{config_dir}|{package_root}|{}", chain_dirs.join("|"));
+    let process_cwd = std::env::current_dir()
+        .ok()
+        .map(|p| p.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_string())
+        .unwrap_or_default();
+    let mut cwd_dirs: Vec<String> = Vec::new();
+    if !process_cwd.is_empty() {
+        cwd_dirs.push(format!("{process_cwd}/skills"));
+        cwd_dirs.push(format!("{process_cwd}/.superagent/skills"));
+        cwd_dirs.push(format!("{process_cwd}/.agents/skills"));
+        cwd_dirs.push(format!("{process_cwd}/.claude/skills"));
+    }
+    let cache_key = format!(
+        "{ws}|{home}|{config_dir}|{package_root}|{}|{}",
+        chain_dirs.join("|"),
+        cwd_dirs.join("|")
+    );
     let now = crate::rune_natives::now_ms_i64();
     let cache = INSTALLED_SKILLS_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
     if let Ok(guard) = cache.lock() {
@@ -455,6 +470,7 @@ fn installed_skills(workspace: &str) -> Vec<InstalledSkillRow> {
         }
     }
     dirs.extend(chain_dirs);
+    dirs.extend(cwd_dirs);
     dirs.push(format!("{ws}/skills"));
     dirs.push(format!("{ws}/.superagent/skills"));
     dirs.push(format!("{ws}/.agents/skills"));

@@ -1,6 +1,5 @@
 // Browser CDP family: managed CDP client, page actions, frames,
 // coordinator leases, recorder/workflows, terminal bridge and archive.
-use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -9,14 +8,14 @@ use serde_json::{Map, Value};
 use crate::host::{
     ask_permission, current_config, file_policy, hidden_command, home_dir, http_get_full,
     http_get_text,
-    iso_from_ms, normalize_cmp_path, now_ms_i64, pl_as_string, pl_content_matches, rand_bytes,
-    pl_split_shell_words, resolve_against_workspace, resolve_path, run_hidden, sa_uuid,
+    iso_from_ms, normalize_cmp_path, now_ms_i64, pl_as_string, pl_content_matches, rand_bytes, resolve_against_workspace, resolve_path, run_hidden, sa_uuid,
     session_granted, state, yolo_mode, Policy, core_http_read_response,
     ToolCallAccum, TurnRequest,
 };
 use crate::pdf_tools::{resolve_bundled_script, resolve_bundled_script_dir};
 use crate::remember_tools::rm_arg_string;
 use crate::service_tools::{svc_http_get, svc_now_ms};
+use crate::shared_tools::{take_utf16, utf16_len};
 use crate::studio_tools::stu_normalize_path;
 use crate::team_tools::team_arg_string;
 
@@ -107,7 +106,7 @@ fn cdp_auto_launch(port: u16) -> bool {
     let home_slashed = home_dir().to_string_lossy().replace('\\', "/");
     let dir = format!("{home_slashed}/.superagent-r/chrome-debug-profile");
     let _ = std::fs::create_dir_all(&dir);
-    let mut args: Vec<String> = vec![
+    let args: Vec<String> = vec![
         format!("--remote-debugging-port={port}"),
         "--remote-debugging-address=127.0.0.1".to_string(),
         format!("--user-data-dir={dir}"),
@@ -161,6 +160,7 @@ pub(crate) fn cdp_list_targets(port: u16) -> Result<Vec<Value>, String> {
 }
 
 #[derive(Clone)]
+#[allow(dead_code)]
 pub(crate) struct CdpDialogEntry {
     dtype: String,
     message: String,
@@ -244,15 +244,191 @@ fn cdp_format_dialog_entry(d: &CdpDialogEntry) -> String {
 }
 
 pub(crate) struct CdpClient {
-    ws: tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
+    ws: Option<tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>>,
     next_id: i64,
     target_id: String,
     port: u16,
     events: Vec<Value>,
+    ws_url: String,
+    pooled: bool,
+    healthy: bool,
+}
+
+#[derive(Clone)]
+struct CdpFileChooserEvent {
+    backend_node_id: Option<i64>,
+    frame_id: Option<String>,
+    mode: Option<String>,
+}
+
+#[derive(Default)]
+struct CdpFileChooserState {
+    armed: bool,
+    pending: Option<CdpFileChooserEvent>,
+}
+
+static CDP_FILE_CHOOSERS: OnceLock<Mutex<std::collections::HashMap<String, CdpFileChooserState>>> =
+    OnceLock::new();
+
+fn cdp_file_choosers() -> &'static Mutex<std::collections::HashMap<String, CdpFileChooserState>> {
+    CDP_FILE_CHOOSERS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn cdp_file_chooser_armed(target_id: &str) -> bool {
+    cdp_file_choosers()
+        .lock()
+        .unwrap()
+        .get(target_id)
+        .map(|s| s.armed)
+        .unwrap_or(false)
+}
+
+fn cdp_file_chooser_set_armed(target_id: &str, armed: bool) {
+    let mut map = cdp_file_choosers().lock().unwrap();
+    let entry = map.entry(target_id.to_string()).or_default();
+    entry.armed = armed;
+    if armed {
+        entry.pending = None;
+    }
+}
+
+fn cdp_file_chooser_record(target_id: &str, params: &Value) {
+    let mut map = cdp_file_choosers().lock().unwrap();
+    let entry = map.entry(target_id.to_string()).or_default();
+    entry.pending = Some(CdpFileChooserEvent {
+        backend_node_id: params.get("backendNodeId").and_then(|v| v.as_i64()),
+        frame_id: params.get("frameId").and_then(|v| v.as_str()).map(|s| s.to_string()),
+        mode: params.get("mode").and_then(|v| v.as_str()).map(|s| s.to_string()),
+    });
+}
+
+fn cdp_file_chooser_take(target_id: &str) -> Option<CdpFileChooserEvent> {
+    let mut map = cdp_file_choosers().lock().unwrap();
+    let entry = map.get_mut(target_id)?;
+    let ev = entry.pending.take();
+    if ev.is_some() {
+        entry.armed = false;
+    }
+    ev
+}
+
+struct CdpPooledEntry {
+    ws_url: String,
+    ws: Option<tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>>,
+    next_id: i64,
+}
+
+static CDP_POOL: OnceLock<Mutex<std::collections::HashMap<(u16, String), CdpPooledEntry>>> =
+    OnceLock::new();
+static CDP_POOL_PUMP_STARTED: OnceLock<()> = OnceLock::new();
+
+fn cdp_pool() -> &'static Mutex<std::collections::HashMap<(u16, String), CdpPooledEntry>> {
+    CDP_POOL.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn cdp_set_read_timeout(
+    ws: &mut tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
+    timeout: Option<std::time::Duration>,
+) {
+    if let tungstenite::stream::MaybeTlsStream::Plain(stream) = ws.get_ref() {
+        let _ = stream.set_read_timeout(timeout);
+    }
+}
+
+fn cdp_ensure_pool_pump() {
+    CDP_POOL_PUMP_STARTED.get_or_init(|| {
+        std::thread::Builder::new()
+            .name("sa-cdp-pool-pump".to_string())
+            .spawn(|| loop {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                let keys: Vec<(u16, String)> = {
+                    let guard = cdp_pool().lock().unwrap();
+                    guard
+                        .iter()
+                        .filter(|((_, tid), entry)| {
+                            entry.ws.is_some()
+                                && (cdp_debug_capture_active(tid) || cdp_file_chooser_armed(tid))
+                        })
+                        .map(|(k, _)| k.clone())
+                        .collect()
+                };
+                for key in keys {
+                    let taken = {
+                        let mut guard = cdp_pool().lock().unwrap();
+                        if let Some(entry) = guard.get_mut(&key) {
+                            entry.ws.take().map(|ws| (entry.ws_url.clone(), ws, entry.next_id))
+                        } else {
+                            None
+                        }
+                    };
+                    let Some((ws_url, ws, next_id)) = taken else {
+                        continue;
+                    };
+                    let mut client = CdpClient {
+                        ws: Some(ws),
+                        next_id,
+                        target_id: key.1.clone(),
+                        port: key.0,
+                        events: Vec::new(),
+                        ws_url,
+                        pooled: true,
+                        healthy: true,
+                    };
+                    client.poll_events(10, 32);
+                    // Drop returns healthy ws to CDP_POOL or discards broken socket.
+                }
+            })
+            .ok();
+    });
+}
+
+fn cdp_pool_take(port: u16, target_id: &str, ws_url: &str) -> Option<CdpClient> {
+    let mut guard = cdp_pool().lock().unwrap();
+    let entry = guard.get_mut(&(port, target_id.to_string()))?;
+    if entry.ws_url != ws_url {
+        entry.ws = None;
+        return None;
+    }
+    let mut ws = entry.ws.take()?;
+    cdp_set_read_timeout(&mut ws, Some(std::time::Duration::from_secs(30)));
+    Some(CdpClient {
+        ws: Some(ws),
+        next_id: entry.next_id,
+        target_id: target_id.to_string(),
+        port,
+        events: Vec::new(),
+        ws_url: ws_url.to_string(),
+        pooled: true,
+        healthy: true,
+    })
+}
+
+#[cfg(test)]
+fn cdp_pool_evict(port: u16, target_id: &str) {
+    let mut guard = cdp_pool().lock().unwrap();
+    guard.remove(&(port, target_id.to_string()));
+}
+
+impl Drop for CdpClient {
+    fn drop(&mut self) {
+        if self.pooled && self.healthy && !self.target_id.is_empty() {
+            if let Some(ws) = self.ws.take() {
+                let mut guard = cdp_pool().lock().unwrap();
+                guard.insert(
+                    (self.port, self.target_id.clone()),
+                    CdpPooledEntry {
+                        ws_url: self.ws_url.clone(),
+                        ws: Some(ws),
+                        next_id: self.next_id,
+                    },
+                );
+            }
+        }
+    }
 }
 
 fn cdp_connect(ws_url: &str) -> Result<CdpClient, String> {
-    let (mut ws, _) = tungstenite::connect(ws_url)
+    let (ws, _) = tungstenite::connect(ws_url)
         .map_err(|e| format!("Could not connect to CDP websocket {ws_url}: {e}"))?;
     if let tungstenite::stream::MaybeTlsStream::Plain(stream) = ws.get_ref() {
         let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(30)));
@@ -266,15 +442,122 @@ fn cdp_connect(ws_url: &str) -> Result<CdpClient, String> {
         .and_then(|p| p.parse::<u16>().ok())
         .unwrap_or(9222);
     Ok(CdpClient {
-        ws,
+        ws: Some(ws),
         next_id: 0,
         target_id: String::new(),
         port: port_from_url,
         events: Vec::new(),
+        ws_url: ws_url.to_string(),
+        pooled: false,
+        healthy: true,
     })
 }
 
 impl CdpClient {
+    fn dispatch_event(&mut self, method: &str, params: &Value, raw: &Value) {
+        if method == "Page.javascriptDialogOpening" {
+            self.handle_dialog_event(params);
+        } else if method == "Page.fileChooserOpened" {
+            cdp_file_chooser_record(&self.target_id.clone(), params);
+        }
+        cdp_debug_record_event(&self.target_id.clone(), method, params);
+        {
+            let archive_key = format!("managed:{}:{}", self.port, self.target_id);
+            if let Some(kind) = match method {
+                "Runtime.consoleAPICalled" => Some("console"),
+                "Runtime.exceptionThrown" => Some("exception"),
+                "Log.entryAdded" => Some("log"),
+                "Network.requestWillBeSent" => Some("request"),
+                "Network.responseReceived" => Some("response"),
+                "Network.loadingFailed" => Some("request_failed"),
+                "Network.loadingFinished" => Some("request_finished"),
+                _ => None,
+            } {
+                let details = match kind {
+                    "console" => serde_json::json!({
+                        "level": params.get("type").cloned().unwrap_or(Value::Null),
+                    }),
+                    "exception" => serde_json::json!({
+                        "lineNumber": params.pointer("/exceptionDetails/lineNumber").cloned().unwrap_or(Value::Null),
+                        "columnNumber": params.pointer("/exceptionDetails/columnNumber").cloned().unwrap_or(Value::Null),
+                    }),
+                    "log" => serde_json::json!({
+                        "level": params.pointer("/entry/level").cloned().unwrap_or(Value::Null),
+                        "lineNumber": params.pointer("/entry/lineNumber").cloned().unwrap_or(Value::Null),
+                    }),
+                    "request" => serde_json::json!({
+                        "method": params.pointer("/request/method").cloned().unwrap_or(Value::Null),
+                    }),
+                    "response" => serde_json::json!({
+                        "status": params.pointer("/response/status").cloned().unwrap_or(Value::Null),
+                    }),
+                    "request_failed" => serde_json::json!({
+                        "canceled": params.get("canceled").cloned().unwrap_or(Value::Null),
+                    }),
+                    _ => serde_json::json!({}),
+                };
+                cdp_archive_record_diagnostic(&archive_key, kind, &details);
+            }
+        }
+        if self.events.len() < 1000 {
+            self.events.push(raw.clone());
+        }
+    }
+
+    fn poll_events(&mut self, timeout_ms: u64, max_frames: usize) {
+        let Some(ws) = self.ws.as_mut() else {
+            self.healthy = false;
+            return;
+        };
+        cdp_set_read_timeout(ws, Some(std::time::Duration::from_millis(timeout_ms.max(1))));
+        let mut pending_events: Vec<(String, Value, Value)> = Vec::new();
+        for _ in 0..max_frames {
+            let Some(ws) = self.ws.as_mut() else {
+                self.healthy = false;
+                break;
+            };
+            match ws.read() {
+                Ok(tungstenite::Message::Text(t)) => {
+                    if let Ok(value) = serde_json::from_str::<Value>(&t) {
+                        if let Some(method) = value.get("method").and_then(|v| v.as_str()) {
+                            pending_events.push((
+                                method.to_string(),
+                                value.get("params").cloned().unwrap_or(Value::Null),
+                                value,
+                            ));
+                        }
+                    }
+                }
+                Ok(tungstenite::Message::Ping(p)) => {
+                    let _ = ws.send(tungstenite::Message::Pong(p));
+                }
+                Ok(tungstenite::Message::Close(_)) => {
+                    self.healthy = false;
+                    break;
+                }
+                Ok(_) => continue,
+                Err(tungstenite::Error::Io(ref e))
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    break;
+                }
+                Err(_) => {
+                    self.healthy = false;
+                    break;
+                }
+            }
+        }
+        if let Some(ws) = self.ws.as_mut() {
+            cdp_set_read_timeout(ws, Some(std::time::Duration::from_secs(30)));
+        }
+        for (method, params, raw) in pending_events {
+            self.dispatch_event(&method, &params, &raw);
+        }
+    }
+
     pub(crate) fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
         self.call_session(method, params, None)
     }
@@ -291,22 +574,35 @@ impl CdpClient {
         if let Some(sid) = session_id {
             request["sessionId"] = Value::String(sid.to_string());
         }
-        self.ws
-            .send(tungstenite::Message::Text(request.to_string().into()))
-            .map_err(|e| format!("CDP send failed: {e}"))?;
+        let ws = self
+            .ws
+            .as_mut()
+            .ok_or_else(|| "CDP socket is unavailable".to_string())?;
+        if let Err(e) = ws.send(tungstenite::Message::Text(request.to_string().into())) {
+            self.healthy = false;
+            return Err(format!("CDP send failed: {e}"));
+        }
         loop {
-            let frame = self
+            let ws = self
                 .ws
-                .read()
-                .map_err(|e| format!("CDP receive failed: {e}"))?;
+                .as_mut()
+                .ok_or_else(|| "CDP socket is unavailable".to_string())?;
+            let frame = match ws.read() {
+                Ok(f) => f,
+                Err(e) => {
+                    self.healthy = false;
+                    return Err(format!("CDP receive failed: {e}"));
+                }
+            };
             let text = match frame {
                 tungstenite::Message::Text(t) => t,
                 tungstenite::Message::Ping(p) => {
-                    let _ = self.ws.send(tungstenite::Message::Pong(p));
+                    let _ = ws.send(tungstenite::Message::Pong(p));
                     continue;
                 }
                 tungstenite::Message::Close(_) => {
-                    return Err("CDP connection closed by browser".to_string())
+                    self.healthy = false;
+                    return Err("CDP connection closed by browser".to_string());
                 }
                 _ => continue,
             };
@@ -316,51 +612,7 @@ impl CdpClient {
             if let Some(method) = value.get("method").and_then(|v| v.as_str()) {
                 let method = method.to_string();
                 let params = value.get("params").cloned().unwrap_or(Value::Null);
-                if method == "Page.javascriptDialogOpening" {
-                    self.handle_dialog_event(&params);
-                }
-                cdp_debug_record_event(&self.target_id.clone(), &method, &params);
-                {
-                    let archive_key = format!("managed:{}:{}", self.port, self.target_id);
-                    if let Some(kind) = match method.as_str() {
-                        "Runtime.consoleAPICalled" => Some("console"),
-                        "Runtime.exceptionThrown" => Some("exception"),
-                        "Log.entryAdded" => Some("log"),
-                        "Network.requestWillBeSent" => Some("request"),
-                        "Network.responseReceived" => Some("response"),
-                        "Network.loadingFailed" => Some("request_failed"),
-                        "Network.loadingFinished" => Some("request_finished"),
-                        _ => None,
-                    } {
-                        let details = match kind {
-                            "console" => serde_json::json!({
-                                "level": params.get("type").cloned().unwrap_or(Value::Null),
-                            }),
-                            "exception" => serde_json::json!({
-                                "lineNumber": params.pointer("/exceptionDetails/lineNumber").cloned().unwrap_or(Value::Null),
-                                "columnNumber": params.pointer("/exceptionDetails/columnNumber").cloned().unwrap_or(Value::Null),
-                            }),
-                            "log" => serde_json::json!({
-                                "level": params.pointer("/entry/level").cloned().unwrap_or(Value::Null),
-                                "lineNumber": params.pointer("/entry/lineNumber").cloned().unwrap_or(Value::Null),
-                            }),
-                            "request" => serde_json::json!({
-                                "method": params.pointer("/request/method").cloned().unwrap_or(Value::Null),
-                            }),
-                            "response" => serde_json::json!({
-                                "status": params.pointer("/response/status").cloned().unwrap_or(Value::Null),
-                            }),
-                            "request_failed" => serde_json::json!({
-                                "canceled": params.get("canceled").cloned().unwrap_or(Value::Null),
-                            }),
-                            _ => serde_json::json!({}),
-                        };
-                        cdp_archive_record_diagnostic(&archive_key, kind, &details);
-                    }
-                }
-                if self.events.len() < 1000 {
-                    self.events.push(value.clone());
-                }
+                self.dispatch_event(&method, &params, &value);
                 continue;
             }
             if value.get("id").and_then(|v| v.as_i64()) != Some(id) {
@@ -422,9 +674,9 @@ impl CdpClient {
             "method": "Page.handleJavaScriptDialog",
             "params": handle_params,
         });
-        let _ = self
-            .ws
-            .send(tungstenite::Message::Text(request.to_string().into()));
+        if let Some(ws) = self.ws.as_mut() {
+            let _ = ws.send(tungstenite::Message::Text(request.to_string().into()));
+        }
     }
 }
 
@@ -496,10 +748,10 @@ fn cdp_redact_text(input: &str) -> String {
     let Ok(re) = regex::Regex::new(
         r"(?i)(authorization|cookie|token|password|secret|api[_-]?key)\s*[:=]\s*[^\s,;]+",
     ) else {
-        return input.chars().take(1200).collect();
+        return take_utf16(input, 1200);
     };
     let redacted = re.replace_all(input, "$1=[REDACTED]");
-    redacted.chars().take(1200).collect()
+    take_utf16(&redacted, 1200)
 }
 
 fn cdp_redact_value_text(value: &Value) -> String {
@@ -978,8 +1230,19 @@ pub(crate) fn cdp_page_client(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    cdp_ensure_pool_pump();
+    if let Some(mut client) = cdp_pool_take(port, &tid, &ws_url) {
+        if cdp_debug_capture_active(&tid) {
+            client.poll_events(10, 32);
+        }
+        if client.healthy {
+            return Ok((client, tid, title));
+        }
+    }
     let mut client = cdp_connect(&ws_url)?;
     client.target_id = tid.clone();
+    client.port = port;
+    client.pooled = true;
     let _ = client.call("Page.enable", serde_json::json!({}));
     if cdp_debug_capture_active(&tid) {
         let _ = client.call("Runtime.enable", serde_json::json!({}));
@@ -1037,9 +1300,78 @@ fn process_start_time_ms(pid: u32) -> Option<i64> {
     }
     #[cfg(not(windows))]
     {
-        let _ = pid;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            let btime = std::fs::read_to_string("/proc/stat")
+                .ok()
+                .and_then(|text| {
+                    text.lines().find_map(|line| {
+                        line.strip_prefix("btime ")
+                            .and_then(|v| v.trim().parse::<i64>().ok())
+                    })
+                });
+            if let Some(btime) = btime {
+                if let Some(ms) = parse_proc_start_time_ms(&stat, btime) {
+                    return Some(ms);
+                }
+            }
+        }
+        if let Ok(out) = std::process::Command::new("ps")
+            .args(["-o", "etime=", "-p", &pid.to_string()])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .output()
+        {
+            if out.status.success() {
+                if let Some(secs) =
+                    parse_etime_seconds(&String::from_utf8_lossy(&out.stdout))
+                {
+                    return Some(now_ms_i64().saturating_sub(secs.saturating_mul(1000)));
+                }
+            }
+        }
         None
     }
+}
+
+#[allow(dead_code)]
+fn parse_proc_start_time_ms(stat: &str, btime_secs: i64) -> Option<i64> {
+    let after_comm = stat.rsplit_once(')')?.1;
+    let start_ticks = after_comm
+        .split_whitespace()
+        .nth(19)?
+        .parse::<i64>()
+        .ok()?;
+    Some(btime_secs.saturating_mul(1000).saturating_add(start_ticks.saturating_mul(10)))
+}
+
+#[allow(dead_code)]
+fn parse_etime_seconds(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (days, rest) = if let Some((d, r)) = trimmed.split_once('-') {
+        (d.parse::<i64>().ok()?, r)
+    } else {
+        (0, trimmed)
+    };
+    let parts: Vec<i64> = rest
+        .split(':')
+        .map(|p| p.trim().parse::<i64>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    let seconds = match parts.as_slice() {
+        [m, s] => m.saturating_mul(60).saturating_add(*s),
+        [h, m, s] => h
+            .saturating_mul(3600)
+            .saturating_add(m.saturating_mul(60))
+            .saturating_add(*s),
+        _ => return None,
+    };
+    Some(
+        days.saturating_mul(86400)
+            .saturating_add(seconds),
+    )
 }
 
 pub(crate) fn execute_browser_runtime_status(args: &Value) -> (String, bool) {
@@ -1112,7 +1444,61 @@ pub(crate) fn execute_browser_runtime_status(args: &Value) -> (String, bool) {
             lines.push(format!("**Error / Warning**: {}", e));
         }
     }
+    let reg_path = Path::new(&current_config().config_dir).join("process-registry-v1.json");
+    if let Some((record_id, rec_state, component)) =
+        lookup_browser_supervisor_record(&reg_path, port, listening_pid)
+    {
+        lines.push(format!("**Supervisor Record**: `{}`", record_id));
+        lines.push(format!("**Supervisor State**: {}", rec_state));
+        if !component.is_empty() {
+            lines.push(format!("**Supervisor Component**: `{}`", component));
+        }
+    }
     (lines.join("\n"), false)
+}
+
+fn lookup_browser_supervisor_record(
+    registry_path: &Path,
+    port: u16,
+    listening_pid: Option<u32>,
+) -> Option<(String, String, String)> {
+    let raw = std::fs::read_to_string(registry_path).ok()?;
+    let parsed: Value = serde_json::from_str(&raw).ok()?;
+    if parsed.get("version").and_then(|v| v.as_i64()) != Some(1) {
+        return None;
+    }
+    let records = parsed.get("records")?.as_array()?;
+    let port_flag = format!("--remote-debugging-port={port}");
+    // Prefer exact listening PID match; otherwise match an active browser record for this port.
+    let best = records
+        .iter()
+        .filter(|r| {
+            let comp = r.get("component").and_then(|v| v.as_str()).unwrap_or("");
+            let is_browser = comp.to_ascii_lowercase().contains("browser")
+                || comp.to_ascii_lowercase().contains("chrome");
+            let state = r.get("state").and_then(|v| v.as_str()).unwrap_or("");
+            let active = !matches!(state, "exited" | "failed" | "terminated");
+            is_browser && active
+        })
+        .find(|r| {
+            if let Some(pid) = listening_pid {
+                if r.get("pid").and_then(|v| v.as_u64()) == Some(pid as u64) {
+                    return true;
+                }
+            }
+            r.get("sanitizedArgs")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|a| a.as_str())
+                        .any(|a| a == port_flag || a.contains(&port_flag))
+                })
+                .unwrap_or(false)
+        })?;
+    let record_id = best.get("recordId").and_then(|v| v.as_str())?.to_string();
+    let rec_state = best.get("state").and_then(|v| v.as_str()).unwrap_or("unknown").to_string();
+    let component = best.get("component").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    Some((record_id, rec_state, component))
 }
 
 const CDP_SNAPSHOT_JS: &str = r##"/*cdp-snapshot-walk*/(() => {
@@ -1821,7 +2207,7 @@ fn cdp_build_check_form_js(form_selector: Option<&str>) -> String {
 }
 
 fn cdp_truncate(s: &str, n: usize) -> String {
-    s.chars().take(n).collect()
+    take_utf16(s, n)
 }
 
 fn cdp_parse_timeout(v: Option<&Value>, def: i64) -> i64 {
@@ -2062,12 +2448,33 @@ fn cdp_format_snapshot_diff(
     )
 }
 
-fn cdp_snapshot_key(port: u16, target_id: &str) -> String {
-    format!("{port}:legacy:{target_id}:0")
+fn cdp_snapshot_rev(port: u16, target_id: &str) -> i64 {
+    let key = cdp_coord_key(port, target_id);
+    cdp_coord_load(&key)
+        .ok()
+        .flatten()
+        .and_then(|s| s.get("revision").and_then(|v| v.as_i64()))
+        .unwrap_or(0)
 }
 
-fn cdp_snapshot_store_set(port: u16, target_id: &str, fresh: Vec<Value>) {
-    let key = cdp_snapshot_key(port, target_id);
+fn cdp_snapshot_key_scoped(port: u16, target_id: &str, agent_id: Option<&str>) -> String {
+    let actor = agent_id.filter(|s| !s.trim().is_empty()).unwrap_or("legacy");
+    let rev = cdp_snapshot_rev(port, target_id);
+    format!("{port}:{actor}:{target_id}:{rev}")
+}
+
+#[allow(dead_code)]
+fn cdp_snapshot_key(port: u16, target_id: &str) -> String {
+    cdp_snapshot_key_scoped(port, target_id, None)
+}
+
+fn cdp_snapshot_store_set_scoped(
+    port: u16,
+    target_id: &str,
+    agent_id: Option<&str>,
+    fresh: Vec<Value>,
+) {
+    let key = cdp_snapshot_key_scoped(port, target_id, agent_id);
     let mut guard = state().lock().unwrap();
     if let Some(entry) = guard
         .cdp_snapshots
@@ -2083,8 +2490,17 @@ fn cdp_snapshot_store_set(port: u16, target_id: &str, fresh: Vec<Value>) {
     }
 }
 
-fn cdp_snapshot_get(port: u16, target_id: &str) -> Option<Vec<Value>> {
-    let key = cdp_snapshot_key(port, target_id);
+#[cfg(test)]
+fn cdp_snapshot_store_set(port: u16, target_id: &str, fresh: Vec<Value>) {
+    cdp_snapshot_store_set_scoped(port, target_id, None, fresh);
+}
+
+fn cdp_snapshot_get_scoped(
+    port: u16,
+    target_id: &str,
+    agent_id: Option<&str>,
+) -> Option<Vec<Value>> {
+    let key = cdp_snapshot_key_scoped(port, target_id, agent_id);
     state()
         .lock()
         .unwrap()
@@ -2092,6 +2508,11 @@ fn cdp_snapshot_get(port: u16, target_id: &str) -> Option<Vec<Value>> {
         .iter()
         .find(|(t, _, _)| t == &key)
         .map(|(_, cur, _)| cur.clone())
+}
+
+#[cfg(test)]
+fn cdp_snapshot_get(port: u16, target_id: &str) -> Option<Vec<Value>> {
+    cdp_snapshot_get_scoped(port, target_id, None)
 }
 
 fn cdp_resolve_action_selector(
@@ -2108,7 +2529,11 @@ fn cdp_resolve_action_selector(
         _ => None,
     };
     if let Some(idx) = index_int {
-        let Some(entries) = cdp_snapshot_get(port, target_id) else {
+        let agent_owned = field("agentId")
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        let Some(entries) = cdp_snapshot_get_scoped(port, target_id, agent_owned.as_deref()) else {
             return Err(
                 "control_chrome_cdp failed: no snapshot for this tab yet. Run command 'snapshot' first, then click/type with {\"index\": N}."
                     .to_string(),
@@ -2205,7 +2630,7 @@ fn cdp_wait_for_in_page(
             found_text: None,
             reason: Some(format!(
                 "unexpected wait_for result: {}",
-                raw.chars().take(200).collect::<String>()
+                take_utf16(&raw, 200)
             )),
         },
     }
@@ -2244,7 +2669,7 @@ fn cdp_parse_action_result(raw: &str) -> CdpActionParsed {
         typed: String::new(),
         reason: format!(
             "unexpected result: {}",
-            raw.chars().take(200).collect::<String>()
+            take_utf16(raw, 200)
         ),
     }
 }
@@ -2700,24 +3125,36 @@ fn cdp_generate_bezier(
     points
 }
 
-fn cdp_cursor_get(tid: &str) -> (f64, f64) {
+fn cdp_cursor_key(tid: &str, cursor_id: &str) -> String {
+    let id = if cursor_id.is_empty() { "legacy" } else { cursor_id };
+    format!("{tid}:{id}")
+}
+
+fn cdp_cursor_get_for(tid: &str, cursor_id: &str) -> (f64, f64) {
+    let key = cdp_cursor_key(tid, cursor_id);
     let guard = state().lock().unwrap();
     guard
         .cursor_positions
         .iter()
-        .find(|(t, _)| t == tid)
+        .find(|(t, _)| t == &key)
         .map(|(_, p)| *p)
         .unwrap_or((400.0, 300.0))
 }
 
-fn cdp_cursor_set(tid: &str, pt: (f64, f64)) {
+fn cdp_cursor_set_for(tid: &str, cursor_id: &str, pt: (f64, f64)) {
+    let key = cdp_cursor_key(tid, cursor_id);
     let rounded = ((pt.0 * 10.0).round() / 10.0, (pt.1 * 10.0).round() / 10.0);
     let mut guard = state().lock().unwrap();
-    if let Some(entry) = guard.cursor_positions.iter_mut().find(|(t, _)| t == tid) {
+    if let Some(entry) = guard.cursor_positions.iter_mut().find(|(t, _)| t == &key) {
         entry.1 = rounded;
     } else {
-        guard.cursor_positions.push((tid.to_string(), rounded));
+        guard.cursor_positions.push((key, rounded));
     }
+}
+
+#[cfg(test)]
+fn cdp_cursor_set(tid: &str, pt: (f64, f64)) {
+    cdp_cursor_set_for(tid, "legacy", pt);
 }
 
 fn cdp_cursor_display_name(name: &str) -> String {
@@ -2756,9 +3193,62 @@ fn cdp_cursor_initials(name: &str) -> String {
 
 const CDP_CURSOR_DOM_ID: &str = "__superagent_virtual_cursor__";
 const CDP_CURSOR_COLOR: &str = "#1d4ed8";
+const CDP_CURSOR_COLORS: [&str; 7] = [
+    "#1d4ed8", "#7c3aed", "#047857", "#b45309", "#be185d", "#0f766e", "#b91c1c",
+];
 
-fn cdp_cursor_overlay_js(name: &str) -> String {
-    let dom_id_json = serde_json::to_string(CDP_CURSOR_DOM_ID).unwrap();
+fn cdp_encode_uri_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')' => out.push(*b as char),
+            _ => {
+                out.push('%');
+                out.push_str(&format!("{b:02X}"));
+            }
+        }
+    }
+    out
+}
+
+fn cdp_cursor_dom_id(cursor_id: &str) -> String {
+    let id = if cursor_id.is_empty() { "legacy" } else { cursor_id };
+    if id == "legacy" {
+        CDP_CURSOR_DOM_ID.to_string()
+    } else {
+        format!("{CDP_CURSOR_DOM_ID}{}", cdp_encode_uri_component(id))
+    }
+}
+
+fn cdp_cursor_color(cursor_id: &str) -> &'static str {
+    let id = if cursor_id.is_empty() { "legacy" } else { cursor_id };
+    if id == "legacy" {
+        return CDP_CURSOR_COLORS[0];
+    }
+    let mut hash: u32 = 2_166_136_261;
+    let mut buf = [0u16; 2];
+    for ch in id.chars() {
+        let code = ch.encode_utf16(&mut buf)[0] as u32;
+        hash ^= code;
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    CDP_CURSOR_COLORS[(hash as usize) % CDP_CURSOR_COLORS.len()]
+}
+
+fn cdp_cursor_overlay_js(name: &str, cursor_id: &str) -> String {
+    let dom_id_json = serde_json::to_string(&cdp_cursor_dom_id(cursor_id)).unwrap();
+    let color = cdp_cursor_color(cursor_id);
     let label_json = serde_json::to_string(&cdp_cursor_display_name(name)).unwrap();
     let initials_json = serde_json::to_string(&cdp_cursor_initials(name)).unwrap();
     format!(
@@ -2770,7 +3260,7 @@ fn cdp_cursor_overlay_js(name: &str) -> String {
       el.setAttribute('data-superagent-cursor', 'true');
       el.setAttribute('aria-hidden', 'true');
       el.style.cssText = 'position:fixed;top:0;left:0;width:22px;height:22px;z-index:2147483647;pointer-events: none;transform:translate3d(-50px,-50px,0);opacity:0;transition:opacity .18s ease;will-change:transform;';
-      el.innerHTML = '<span data-superagent-cursor-glyph style="display:block;width:22px;height:22px;pointer-events:none"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" style="filter:drop-shadow(0 2px 3px rgba(0,0,0,.4))"><path d="M4 3L18 12L11.5 13.5L9 20L4 3Z" fill="{CDP_CURSOR_COLOR}" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"/></svg></span><div data-superagent-cursor-ripple style="position:absolute;top:0;left:0;width:24px;height:24px;border:2px solid {CDP_CURSOR_COLOR};border-radius:50%;opacity:0;transform:scale(.4);pointer-events:none;"></div><span data-superagent-cursor-name style="position:absolute;top:19px;left:14px;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:{CDP_CURSOR_COLOR};color:#fff;padding:4px 8px;border:1px solid rgba(255,255,255,.75);border-radius:7px;font:600 12px/1.2 system-ui,-apple-system,Segoe UI,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.25);pointer-events:none;"></span>';
+      el.innerHTML = '<span data-superagent-cursor-glyph style="display:block;width:22px;height:22px;pointer-events:none"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" style="filter:drop-shadow(0 2px 3px rgba(0,0,0,.4))"><path d="M4 3L18 12L11.5 13.5L9 20L4 3Z" fill="{color}" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"/></svg></span><div data-superagent-cursor-ripple style="position:absolute;top:0;left:0;width:24px;height:24px;border:2px solid {color};border-radius:50%;opacity:0;transform:scale(.4);pointer-events:none;"></div><span data-superagent-cursor-name style="position:absolute;top:19px;left:14px;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:{color};color:#fff;padding:4px 8px;border:1px solid rgba(255,255,255,.75);border-radius:7px;font:600 12px/1.2 system-ui,-apple-system,Segoe UI,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.25);pointer-events:none;"></span>';
       (document.body || document.documentElement).appendChild(el);
     }}
     const label = el.querySelector('[data-superagent-cursor-name]');
@@ -2779,7 +3269,7 @@ fn cdp_cursor_overlay_js(name: &str) -> String {
     if (!avatar) {{
       avatar = document.createElement('span');
       avatar.setAttribute('data-superagent-cursor-avatar', 'true');
-      avatar.style.cssText = 'position:absolute;top:-16px;left:14px;min-width:20px;height:20px;padding:0 3px;box-sizing:border-box;border-radius:50%;background:{CDP_CURSOR_COLOR};border:1px solid #fff;color:#fff;text-align:center;font:600 9px/19px system-ui,sans-serif;pointer-events:none;';
+      avatar.style.cssText = 'position:absolute;top:-16px;left:14px;min-width:20px;height:20px;padding:0 3px;box-sizing:border-box;border-radius:50%;background:{color};border:1px solid #fff;color:#fff;text-align:center;font:600 9px/19px system-ui,sans-serif;pointer-events:none;';
       el.appendChild(avatar);
     }}
     avatar.textContent = {initials_json};
@@ -2791,8 +3281,9 @@ fn cdp_cursor_overlay_js(name: &str) -> String {
     )
 }
 
-fn cdp_cursor_update_js(x: f64, y: f64, ripple: bool, reveal: bool) -> String {
-    let dom_id_json = serde_json::to_string(CDP_CURSOR_DOM_ID).unwrap();
+fn cdp_cursor_update_js(x: f64, y: f64, ripple: bool, reveal: bool, cursor_id: &str) -> String {
+    let dom_id_json = serde_json::to_string(&cdp_cursor_dom_id(cursor_id)).unwrap();
+    let color = cdp_cursor_color(cursor_id);
     let xs = cdp_num_fmt(x);
     let ys = cdp_num_fmt(y);
     let reveal_block = if reveal {
@@ -2853,7 +3344,7 @@ fn cdp_cursor_update_js(x: f64, y: f64, ripple: bool, reveal: bool) -> String {
               ? '<path d="M9 3h6M12 3v18M9 21h6M9 8L7 10M15 8l2 2M9 16l-2-2M15 16l2-2" fill="none" stroke="white" stroke-width="2.8" stroke-linecap="round"/><path d="M9 3h6M12 3v18M9 21h6" stroke="black" stroke-width="1.3"/>'
               : kind === 'crosshair'
               ? '<circle cx="12" cy="12" r="5" fill="none" stroke="white" stroke-width="2.4"/><path d="M12 1v7m0 8v7M1 12h7m8 0h7" stroke="white" stroke-width="2.4"/>'
-              : '<path d="M4 3L18 12L11.5 13.5L9 20L4 3Z" fill="{CDP_CURSOR_COLOR}" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"/>';
+              : '<path d="M4 3L18 12L11.5 13.5L9 20L4 3Z" fill="{color}" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"/>';
             glyph.innerHTML = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" style="filter:drop-shadow(0 2px 3px rgba(0,0,0,.4))">' + shape + '</svg>';
           }}
           el.setAttribute('data-superagent-cursor-kind', kind);
@@ -2865,8 +3356,8 @@ fn cdp_cursor_update_js(x: f64, y: f64, ripple: bool, reveal: bool) -> String {
     )
 }
 
-fn cdp_cursor_remove_js() -> String {
-    let dom_id_json = serde_json::to_string(CDP_CURSOR_DOM_ID).unwrap();
+fn cdp_cursor_remove_js(cursor_id: &str) -> String {
+    let dom_id_json = serde_json::to_string(&cdp_cursor_dom_id(cursor_id)).unwrap();
     format!(
         r##"(() => {{
     const el = document.getElementById({dom_id_json});
@@ -2886,13 +3377,15 @@ fn cdp_cursor_persist(
     tid: &str,
     pos: (f64, f64),
     name: &str,
+    cursor_id: &str,
 ) -> bool {
+    let key = cdp_cursor_key(tid, cursor_id);
     let previous: Option<String> = {
         let guard = state().lock().unwrap();
         guard
             .cursor_scripts
             .iter()
-            .find(|(t, _)| t == tid)
+            .find(|(t, _)| t == &key)
             .map(|(_, id)| id.clone())
     };
     if let Some(prev) = previous {
@@ -2902,15 +3395,15 @@ fn cdp_cursor_persist(
         ) {
             Ok(_) => {
                 let mut guard = state().lock().unwrap();
-                guard.cursor_scripts.retain(|(t, _)| t != tid);
+                guard.cursor_scripts.retain(|(t, _)| t != &key);
             }
             Err(_) => return false,
         }
     }
     let source = format!(
         "(() => {{\n    if (window !== window.top) return;\n    const mount = () => {{\n      if (!document.body && !document.documentElement) return;\n      {};\n      {};\n    }};\n    if (document.documentElement) mount();\n    else document.addEventListener('DOMContentLoaded', mount, {{ once: true }});\n  }})()",
-        cdp_cursor_overlay_js(name),
-        cdp_cursor_update_js(pos.0, pos.1, false, false)
+        cdp_cursor_overlay_js(name, cursor_id),
+        cdp_cursor_update_js(pos.0, pos.1, false, false, cursor_id)
     );
     match client.call(
         "Page.addScriptToEvaluateOnNewDocument",
@@ -2919,9 +3412,7 @@ fn cdp_cursor_persist(
         Ok(res) => match res.get("identifier").and_then(|v| v.as_str()) {
             Some(identifier) if !identifier.is_empty() => {
                 let mut guard = state().lock().unwrap();
-                guard
-                    .cursor_scripts
-                    .push((tid.to_string(), identifier.to_string()));
+                guard.cursor_scripts.push((key, identifier.to_string()));
                 true
             }
             _ => false,
@@ -2930,13 +3421,14 @@ fn cdp_cursor_persist(
     }
 }
 
-fn cdp_cursor_remove_persistent(client: &mut CdpClient, tid: &str) {
+fn cdp_cursor_remove_persistent(client: &mut CdpClient, tid: &str, cursor_id: &str) {
+    let key = cdp_cursor_key(tid, cursor_id);
     let identifier: Option<String> = {
         let guard = state().lock().unwrap();
         guard
             .cursor_scripts
             .iter()
-            .find(|(t, _)| t == tid)
+            .find(|(t, _)| t == &key)
             .map(|(_, id)| id.clone())
     };
     if let Some(id) = identifier {
@@ -2945,11 +3437,11 @@ fn cdp_cursor_remove_persistent(client: &mut CdpClient, tid: &str) {
             serde_json::json!({"identifier": id}),
         );
         let mut guard = state().lock().unwrap();
-        guard.cursor_scripts.retain(|(t, _)| t != tid);
+        guard.cursor_scripts.retain(|(t, _)| t != &key);
     }
     let _ = client.call(
         "Runtime.evaluate",
-        serde_json::json!({"expression": cdp_cursor_remove_js()}),
+        serde_json::json!({"expression": cdp_cursor_remove_js(cursor_id)}),
     );
 }
 
@@ -2962,11 +3454,12 @@ fn cdp_dispatch_mouse_move(
     step_delay_ms: i64,
     visual: bool,
     name: &str,
+    cursor_id: &str,
 ) -> Result<usize, String> {
     if visual {
         let _ = client.call(
             "Runtime.evaluate",
-            serde_json::json!({"expression": cdp_cursor_overlay_js(name)}),
+            serde_json::json!({"expression": cdp_cursor_overlay_js(name, cursor_id)}),
         );
     }
     let trajectory = cdp_generate_bezier(from, to, steps_opt);
@@ -2979,16 +3472,16 @@ fn cdp_dispatch_mouse_move(
         if visual {
             let _ = client.call(
                 "Runtime.evaluate",
-                serde_json::json!({"expression": cdp_cursor_update_js(pt.0, pt.1, false, true)}),
+                serde_json::json!({"expression": cdp_cursor_update_js(pt.0, pt.1, false, true, cursor_id)}),
             );
         }
         if step_delay_ms > 0 && i + 1 < total {
             std::thread::sleep(std::time::Duration::from_millis(step_delay_ms as u64));
         }
     }
-    cdp_cursor_set(tid, to);
+    cdp_cursor_set_for(tid, cursor_id, to);
     if visual {
-        cdp_cursor_persist(client, tid, to, name);
+        cdp_cursor_persist(client, tid, to, name, cursor_id);
     }
     Ok(total)
 }
@@ -3093,7 +3586,11 @@ fn cdp_resolve_drag_location(
         }
     }
     if let Some(idx) = raw_idx {
-        let Some(entries) = cdp_snapshot_get(port, tid) else {
+        let agent_owned = field("agentId")
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        let Some(entries) = cdp_snapshot_get_scoped(port, tid, agent_owned.as_deref()) else {
             return Err(format!(
                 "control_chrome_cdp failed: no snapshot for tab '{tid}'. Run 'snapshot' first before referencing index {idx}."
             ));
@@ -3125,7 +3622,7 @@ fn cdp_resolve_drag_location(
             .or_else(|| entry.get("name").and_then(|v| v.as_str()))
             .unwrap_or(&selector);
         let label: String = label_raw.split_whitespace().collect::<Vec<_>>().join(" ");
-        let label40: String = label.chars().take(40).collect();
+        let label40: String = take_utf16(&label, 40);
         return Ok((
             center,
             format!("index {idx} (<{tag}> \"{label40}\")"),
@@ -3159,7 +3656,12 @@ fn cdp_resolve_drag_location(
         return Ok((center, format!("selector '{sel}'"), Some(sel)));
     }
     if role == "source" {
-        return Ok(cdp_drag_source_fallback(tid));
+        let agent_val = field("agentId");
+        let agent_owned = agent_val
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("legacy");
+        return Ok(cdp_drag_source_fallback_for(tid, agent_owned));
     }
     Err(
         "control_chrome_cdp failed: drag_and_drop requires a target (targetSelector, targetIndex, target {x,y}, or dx/dy offsets)."
@@ -3167,8 +3669,16 @@ fn cdp_resolve_drag_location(
     )
 }
 
+#[allow(dead_code)]
 fn cdp_drag_source_fallback(tid: &str) -> ((f64, f64), String, Option<String>) {
-    let (x, y) = cdp_cursor_get(tid);
+    cdp_drag_source_fallback_for(tid, "legacy")
+}
+
+fn cdp_drag_source_fallback_for(
+    tid: &str,
+    cursor_id: &str,
+) -> ((f64, f64), String, Option<String>) {
+    let (x, y) = cdp_cursor_get_for(tid, cursor_id);
     (
         (x, y),
         format!(
@@ -3237,10 +3747,11 @@ fn cdp_dispatch_drag(
     target_selector: Option<&str>,
     visual: bool,
     name: &str,
+    cursor_id: &str,
 ) -> Result<usize, String> {
     let mut total_steps: usize = 0;
     if mode == "mouse" || mode == "both" {
-        let cursor_from = cdp_cursor_get(tid);
+        let cursor_from = cdp_cursor_get_for(tid, cursor_id);
         let pre = cdp_dispatch_mouse_move(
             client,
             tid,
@@ -3250,6 +3761,7 @@ fn cdp_dispatch_drag(
             8,
             visual,
             name,
+            cursor_id,
         )?;
         total_steps += pre;
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -3260,7 +3772,7 @@ fn cdp_dispatch_drag(
         if visual {
             let _ = client.call(
                 "Runtime.evaluate",
-                serde_json::json!({"expression": cdp_cursor_update_js(start.0, start.1, true, true)}),
+                serde_json::json!({"expression": cdp_cursor_update_js(start.0, start.1, true, true, cursor_id)}),
             );
         }
         if hold_ms > 0 {
@@ -3287,7 +3799,7 @@ fn cdp_dispatch_drag(
             if visual {
                 let _ = client.call(
                     "Runtime.evaluate",
-                    serde_json::json!({"expression": cdp_cursor_update_js(pt.0, pt.1, false, true)}),
+                    serde_json::json!({"expression": cdp_cursor_update_js(pt.0, pt.1, false, true, cursor_id)}),
                 );
             }
             if step_delay_ms > 0 && i + 1 < tlen {
@@ -3302,9 +3814,9 @@ fn cdp_dispatch_drag(
             "Input.dispatchMouseEvent",
             serde_json::json!({"type": "mouseReleased", "x": cdp_num_value(target.0), "y": cdp_num_value(target.1), "button": "left", "buttons": 0, "clickCount": 1}),
         )?;
-        cdp_cursor_set(tid, target);
+        cdp_cursor_set_for(tid, cursor_id, target);
         if visual {
-            cdp_cursor_persist(client, tid, target, name);
+            cdp_cursor_persist(client, tid, target, name, cursor_id);
         }
     }
     if mode == "html5" || mode == "both" {
@@ -3330,6 +3842,7 @@ fn cdp_execute_cursor_command(
     command: &str,
     field: &dyn Fn(&str) -> Value,
     name: &str,
+    cursor_id: &str,
 ) -> Result<String, String> {
     let field_str = |key: &str| -> String {
         match field(key) {
@@ -3346,7 +3859,7 @@ fn cdp_execute_cursor_command(
     };
     match command {
         "get_cursor" => {
-            let pos = cdp_cursor_get(tid);
+            let pos = cdp_cursor_get_for(tid, cursor_id);
             Ok(format!(
                 "control_chrome_cdp: Current cursor position: ({}, {}) for tab '{}'.",
                 cdp_num_fmt(pos.0),
@@ -3357,18 +3870,18 @@ fn cdp_execute_cursor_command(
         "show_cursor" => {
             client.call(
                 "Runtime.evaluate",
-                serde_json::json!({"expression": cdp_cursor_overlay_js(name)}),
+                serde_json::json!({"expression": cdp_cursor_overlay_js(name, cursor_id)}),
             )?;
-            let position = cdp_cursor_get(tid);
+            let position = cdp_cursor_get_for(tid, cursor_id);
             client.call(
                 "Input.dispatchMouseEvent",
                 serde_json::json!({"type": "mouseMoved", "x": cdp_num_value(position.0), "y": cdp_num_value(position.1), "buttons": 0}),
             )?;
             let _ = client.call(
                 "Runtime.evaluate",
-                serde_json::json!({"expression": cdp_cursor_update_js(position.0, position.1, false, true)}),
+                serde_json::json!({"expression": cdp_cursor_update_js(position.0, position.1, false, true, cursor_id)}),
             );
-            let persistent = cdp_cursor_persist(client, tid, position, name);
+            let persistent = cdp_cursor_persist(client, tid, position, name, cursor_id);
             Ok(if persistent {
                 "control_chrome_cdp: visual cursor overlay enabled on page (persistent across navigation).".to_string()
             } else {
@@ -3376,7 +3889,7 @@ fn cdp_execute_cursor_command(
             })
         }
         "hide_cursor" => {
-            cdp_cursor_remove_persistent(client, tid);
+            cdp_cursor_remove_persistent(client, tid, cursor_id);
             Ok(
                 "control_chrome_cdp: visual cursor overlay removed from page and navigation registration removed."
                     .to_string(),
@@ -3396,7 +3909,7 @@ fn cdp_execute_cursor_command(
                         .to_string(),
                 );
             }
-            let current = cdp_cursor_get(tid);
+            let current = cdp_cursor_get_for(tid, cursor_id);
             let x_raw = field("x");
             let y_raw = field("y");
             let x = if matches!(x_raw, Value::Number(_)) {
@@ -3420,11 +3933,11 @@ fn cdp_execute_cursor_command(
             if visual {
                 client.call(
                     "Runtime.evaluate",
-                    serde_json::json!({"expression": cdp_cursor_overlay_js(name)}),
+                    serde_json::json!({"expression": cdp_cursor_overlay_js(name, cursor_id)}),
                 )?;
                 let _ = client.call(
                     "Runtime.evaluate",
-                    serde_json::json!({"expression": cdp_cursor_update_js(x, y, false, true)}),
+                    serde_json::json!({"expression": cdp_cursor_update_js(x, y, false, true, cursor_id)}),
                 );
             }
             client.call(
@@ -3435,9 +3948,9 @@ fn cdp_execute_cursor_command(
                 "Input.dispatchMouseEvent",
                 serde_json::json!({"type": "mouseWheel", "x": cdp_num_value(x), "y": cdp_num_value(y), "deltaX": cdp_num_value(delta_x), "deltaY": cdp_num_value(delta_y)}),
             )?;
-            cdp_cursor_set(tid, (x, y));
+            cdp_cursor_set_for(tid, cursor_id, (x, y));
             if visual {
-                cdp_cursor_persist(client, tid, (x, y), name);
+                cdp_cursor_persist(client, tid, (x, y), name, cursor_id);
             }
             Ok(format!(
                 "control_chrome_cdp: real CDP wheel dispatched at ({}, {}) delta ({}, {}).",
@@ -3539,7 +4052,7 @@ fn cdp_execute_cursor_command(
                             .to_string(),
                     );
                 }
-                let from = cdp_cursor_get(tid);
+                let from = cdp_cursor_get_for(tid, cursor_id);
                 let move_result = (|| -> Result<usize, String> {
                     let steps_dispatched = cdp_dispatch_mouse_move(
                         client,
@@ -3550,6 +4063,7 @@ fn cdp_execute_cursor_command(
                         step_delay,
                         visual,
                         name,
+                        cursor_id,
                     )?;
                     if dwell_ms > 0.0 {
                         std::thread::sleep(std::time::Duration::from_millis(dwell_ms as u64));
@@ -3557,7 +4071,7 @@ fn cdp_execute_cursor_command(
                     if visual {
                         let _ = client.call(
                             "Runtime.evaluate",
-                            serde_json::json!({"expression": cdp_cursor_update_js(target_pt.0, target_pt.1, true, true)}),
+                            serde_json::json!({"expression": cdp_cursor_update_js(target_pt.0, target_pt.1, true, true, cursor_id)}),
                         );
                     }
                     ensure_hit(client, &selector_raw, target_pt)?;
@@ -3584,9 +4098,18 @@ fn cdp_execute_cursor_command(
                     Err(e) => format!("control_chrome_cdp failed: {e}"),
                 });
             }
-            let from = cdp_cursor_get(tid);
-            let steps_dispatched =
-                cdp_dispatch_mouse_move(client, tid, from, target_pt, steps_opt, step_delay, visual, name)?;
+            let from = cdp_cursor_get_for(tid, cursor_id);
+            let steps_dispatched = cdp_dispatch_mouse_move(
+                client,
+                tid,
+                from,
+                target_pt,
+                steps_opt,
+                step_delay,
+                visual,
+                name,
+                cursor_id,
+            )?;
             if command == "hover_cursor" {
                 if dwell_ms > 0.0 {
                     std::thread::sleep(std::time::Duration::from_millis(dwell_ms as u64));
@@ -3832,6 +4355,21 @@ fn cdp_format_transition_summary(
         parts.push(format!("Alerts: {}", alerts.join(" | ")));
     }
     parts.join("\n")
+}
+
+fn cdp_highlight_rect_json(rect: &Value) -> String {
+    let field = |key: &str| -> String {
+        rect.get(key)
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "null".to_string())
+    };
+    format!(
+        "{{\"x\":{},\"y\":{},\"width\":{},\"height\":{}}}",
+        field("x"),
+        field("y"),
+        field("width"),
+        field("height")
+    )
 }
 
 fn cdp_build_highlight_js(selector: &str, ttl_ms: i64) -> String {
@@ -4310,11 +4848,11 @@ fn cdp_validate_upload_paths(
     };
     let valid_shape = matches!(&raw, Some(Value::Array(_)))
         && (1..=10).contains(&inputs.len())
-        && inputs.iter().all(|p| !p.is_empty() && p.chars().count() <= 4096)
+        && inputs.iter().all(|p| !p.is_empty() && utf16_len(p) <= 4096)
         || matches!(&raw, Some(Value::String(_)))
             && inputs.len() == 1
             && !inputs[0].is_empty()
-            && inputs[0].chars().count() <= 4096;
+            && utf16_len(&inputs[0]) <= 4096;
     if !valid_shape {
         return Err(
             "upload_file requires 1-10 absolute local file paths in files or filePath."
@@ -4423,7 +4961,7 @@ fn cdp_get_file_input(
         Value::String(s) if !s.is_empty() => s,
         _ => "input[type=file]".to_string(),
     };
-    if selector_raw.is_empty() || selector_raw.chars().count() > 512 {
+    if selector_raw.is_empty() || utf16_len(&selector_raw) > 512 {
         return Err("Invalid file input CSS selector.".to_string());
     }
     let document = client.call(
@@ -4685,7 +5223,7 @@ if ($stillOpen) {{ throw "Native dialog remains visible after Open; file selecti
                     let e = stderr.trim();
                     let o = stdout.trim();
                     let chosen = if !e.is_empty() { e } else { o };
-                    chosen.chars().take(700).collect::<String>()
+                    take_utf16(chosen, 700)
                 };
                 return Err(format!(
                     "Native Open dialog could not be handled: {}",
@@ -5142,6 +5680,209 @@ fn cdp_coord_dir() -> PathBuf {
     home_dir().join(".superagent-r/cdp-sessions")
 }
 
+const CDP_TAB_PREFIX: &str = "🔴 CDP · ";
+const CDP_PILL_HOST_ID: &str = "__superagent_cdp_floating_pill_host__";
+const CDP_TAB_SLOT: &str = "__superagent_cdp_tab_indicator_v1__";
+
+fn build_cdp_tab_indicator_js(mode: &str, expiry: i64) -> String {
+    let slot_json = serde_json::to_string(CDP_TAB_SLOT).unwrap();
+    let prefix_json = serde_json::to_string(CDP_TAB_PREFIX).unwrap();
+    let pill_json = serde_json::to_string(CDP_PILL_HOST_ID).unwrap();
+    let mode_json = serde_json::to_string(mode).unwrap();
+    let template = r##"(() => {
+if (window !== window.top) return false;
+const slot = __SLOT__;
+const prefix = __PREFIX__;
+const pillHostId = __PILL_HOST_ID__;
+const previous = window[slot];
+const removePill = () => {
+ try {
+  const el = typeof document !== 'undefined' && typeof document.getElementById === 'function' ? document.getElementById(pillHostId) : null;
+  if (el && el.parentNode) el.parentNode.removeChild(el);
+ } catch {}
+};
+const mountPill = () => {
+ try {
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') return;
+  if (document.getElementById(pillHostId)) return;
+  const parent = document.body || document.documentElement;
+  if (!parent) return;
+  const host = document.createElement('div');
+  host.id = pillHostId;
+  host.style.cssText = 'all:initial;position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:2147483646;pointer-events:none;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;';
+  let root = host;
+  if (typeof host.attachShadow === 'function') {
+   try { root = host.attachShadow({ mode: 'open' }); } catch {}
+  }
+  root.innerHTML = '<style>.sa-pill{pointer-events:auto;display:inline-flex;align-items:center;gap:9px;height:36px;padding:3px 10px 3px 6px;background:rgba(15,23,42,0.88);backdrop-filter:blur(14px) saturate(180%);border:1px solid rgba(255,255,255,0.15);border-radius:9999px;box-shadow:0 8px 24px -4px rgba(0,0,0,0.4),0 2px 6px rgba(0,0,0,0.25);color:#f8fafc;font-size:13px;font-weight:500;user-select:none;box-sizing:border-box;}.sa-pulse-dot{width:7px;height:7px;border-radius:50%;background:#10b981;flex-shrink:0;}.sa-status-text{white-space:nowrap;line-height:1;}.sa-close-btn{display:flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:rgba(255,255,255,0.08);border:none;color:#94a3b8;cursor:pointer;padding:0;}</style><div class="sa-pill"><span class="sa-pulse-dot"></span><span class="sa-status-text">SuperAgent Working...</span><button class="sa-close-btn" aria-label="Dismiss status" title="Dismiss status">&times;</button></div>';
+  const btn = root.querySelector('.sa-close-btn');
+  if (btn) btn.addEventListener('click', (e) => { e.stopPropagation(); removePill(); });
+  parent.appendChild(host);
+ } catch {}
+};
+if (__MODE__ === 'hide') {
+ if (previous && typeof previous.stop === 'function') previous.stop();
+ else {
+  if (document.title.startsWith(prefix)) document.title = document.title.slice(prefix.length);
+  removePill();
+ }
+ return true;
+}
+const expiresAt = __EXPIRY__;
+if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return false;
+if (previous && typeof previous.stop === 'function') previous.stop();
+let stopped = false; let timer = null; let scheduled = false;
+const observer = new MutationObserver(() => {
+ if (!scheduled && !stopped) { scheduled = true; queueMicrotask(() => { scheduled = false; apply(); }); }
+});
+const stop = () => {
+ if (stopped) return;
+ stopped = true; observer.disconnect();
+ if (timer !== null) clearTimeout(timer);
+ document.removeEventListener('DOMContentLoaded', bootstrap);
+ if (document.title.startsWith(prefix)) document.title = document.title.slice(prefix.length);
+ removePill();
+ if (window[slot] === state) delete window[slot];
+};
+const state = { stop, expiresAt };
+const apply = () => {
+ if (stopped) return;
+ if (Date.now() >= expiresAt) return stop();
+ const title = document.title || '';
+ if (!title.startsWith(prefix)) document.title = prefix + title;
+ mountPill();
+};
+const bootstrap = () => {
+ if (stopped) return;
+ if (document.head) observer.observe(document.head, { childList: true, subtree: true, characterData: true });
+ apply();
+};
+window[slot] = state;
+if (document.head || document.body) bootstrap();
+else document.addEventListener('DOMContentLoaded', bootstrap, { once: true });
+timer = setTimeout(stop, Math.min(2147483647, Math.max(1, expiresAt - Date.now())));
+return true;
+})()"##;
+    template
+        .replace("__SLOT__", &slot_json)
+        .replace("__PREFIX__", &prefix_json)
+        .replace("__PILL_HOST_ID__", &pill_json)
+        .replace("__MODE__", &mode_json)
+        .replace("__EXPIRY__", &expiry.to_string())
+}
+
+fn cdp_tab_indicator_scripts() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
+    static MAP: OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> = OnceLock::new();
+    MAP.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn show_managed_cdp_tab_indicator(port: u16, tid: &str, expires_at: i64) -> bool {
+    if expires_at <= now_ms_i64() {
+        return false;
+    }
+    let Ok((mut client, _, _)) = cdp_page_client(port, Some(tid)) else {
+        return false;
+    };
+    let key = format!("{port}:{tid}");
+    let prev = cdp_tab_indicator_scripts().lock().unwrap().remove(&key);
+    if let Some(old) = prev {
+        if client
+            .call(
+                "Page.removeScriptToEvaluateOnNewDocument",
+                serde_json::json!({"identifier": old}),
+            )
+            .is_err()
+        {
+            return false;
+        }
+    }
+    let expr = build_cdp_tab_indicator_js("show", expires_at);
+    let Ok(entry) = client.call(
+        "Page.addScriptToEvaluateOnNewDocument",
+        serde_json::json!({"source": expr}),
+    ) else {
+        return false;
+    };
+    let Some(id) = entry.get("identifier").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    cdp_tab_indicator_scripts()
+        .lock()
+        .unwrap()
+        .insert(key, id.to_string());
+    let _ = client.call(
+        "Runtime.evaluate",
+        serde_json::json!({"expression": expr, "returnByValue": true}),
+    );
+    true
+}
+
+fn hide_managed_cdp_tab_indicator(port: u16, tid: &str) {
+    let Ok((mut client, _, _)) = cdp_page_client(port, Some(tid)) else {
+        return;
+    };
+    let key = format!("{port}:{tid}");
+    let prev = cdp_tab_indicator_scripts().lock().unwrap().remove(&key);
+    if let Some(old) = prev {
+        let _ = client.call(
+            "Page.removeScriptToEvaluateOnNewDocument",
+            serde_json::json!({"identifier": old}),
+        );
+    }
+    let expr = build_cdp_tab_indicator_js("hide", 0);
+    let _ = client.call(
+        "Runtime.evaluate",
+        serde_json::json!({"expression": expr, "returnByValue": true}),
+    );
+}
+
+struct CdpCrossProcessLock {
+    lock_dir: PathBuf,
+}
+
+impl Drop for CdpCrossProcessLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.lock_dir);
+    }
+}
+
+fn cdp_coord_acquire_cross_process_lock(key: &str, wait_ms: u64) -> Result<CdpCrossProcessLock, String> {
+    let locks_root = cdp_coord_dir().join("locks");
+    std::fs::create_dir_all(&locks_root).map_err(|e| format!("Failed creating CDP locks dir: {e}"))?;
+    let lock_dir = locks_root.join(format!("{key}.lock"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(wait_ms.min(120_000));
+    loop {
+        match std::fs::create_dir(&lock_dir) {
+            Ok(()) => {
+                let meta = serde_json::json!({
+                    "pid": std::process::id(),
+                    "at": now_ms_i64(),
+                });
+                let _ = std::fs::write(lock_dir.join("owner.json"), meta.to_string());
+                return Ok(CdpCrossProcessLock { lock_dir });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                // Reclaim stale lock directory older than 120s.
+                let stale = std::fs::metadata(&lock_dir)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .map(|d| d.as_secs() > 120)
+                    .unwrap_or(false);
+                if stale {
+                    let _ = std::fs::remove_dir_all(&lock_dir);
+                    continue;
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err("CDP target lock wait timed out.".to_string());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) => return Err(format!("Failed acquiring CDP target lock: {e}")),
+        }
+    }
+}
+
 fn cdp_coord_lock() -> &'static std::sync::Mutex<()> {
     static LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| std::sync::Mutex::new(()))
@@ -5389,6 +6130,7 @@ fn cdp_coord_claim(
     cdp_coord_validate(port, target_id)?;
     let _guard = cdp_coord_lock().lock().unwrap();
     let key = cdp_coord_key(port, target_id);
+    let _xproc = cdp_coord_acquire_cross_process_lock(&key, 8_000)?;
     let now = now_ms_i64();
     if let Some(previous) = cdp_coord_load(&key)? {
         let prev_exp = previous.get("expiresAt").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -5443,6 +6185,7 @@ fn cdp_coord_release(
     cdp_coord_validate(port, target_id)?;
     let _guard = cdp_coord_lock().lock().unwrap();
     let key = cdp_coord_key(port, target_id);
+    let _xproc = cdp_coord_acquire_cross_process_lock(&key, 8_000)?;
     if let Some(session) = cdp_coord_load(&key)? {
         let exp = session.get("expiresAt").and_then(|v| v.as_i64()).unwrap_or(0);
         if exp > now_ms_i64() {
@@ -5814,6 +6557,36 @@ fn cdp_coord_heartbeat(
     }))
 }
 
+fn cdp_coord_assert_frame_allowed(
+    port: u16,
+    target_id: &str,
+    agent_id: Option<&str>,
+    session_token: Option<&str>,
+) -> Result<(), String> {
+    let key = cdp_coord_key(port, target_id);
+    let session = {
+        let _guard = cdp_coord_lock().lock().unwrap();
+        cdp_coord_load(&key)?
+    };
+    let Some(s) = session else {
+        return Ok(());
+    };
+    if s.get("expiresAt").and_then(|v| v.as_i64()).unwrap_or(0) <= now_ms_i64() {
+        return Ok(());
+    }
+    if s.get("paused") == Some(&Value::Bool(true)) {
+        cdp_coord_audit("write_denied_paused", &key, agent_id);
+        return Err("Target is paused by owner; frame write action denied.".to_string());
+    }
+    if agent_id.is_some() || session_token.is_some() {
+        if let Err(e) = cdp_coord_auth(&s, agent_id, session_token, true) {
+            cdp_coord_audit("write_denied_observer", &key, agent_id);
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
 fn cdp_coord_pause(
     port: u16,
     target_id: &str,
@@ -6045,6 +6818,146 @@ fn iso_to_ms(text: &str) -> Option<i64> {
     Some((((days * 24 + hh) * 60 + mm) * 60 + ss) * 1000 + milli)
 }
 
+fn cdp_cursor_presence_dir() -> PathBuf {
+    cdp_coord_dir().join("gateway").join("cursor-presence")
+}
+
+fn cdp_cursor_presence_file(port: u16, target_id: &str, actor_id: &str) -> PathBuf {
+    cdp_cursor_presence_dir().join(format!(
+        "{}.json",
+        cdp_coord_sha_hex(&format!("{port}:{target_id}:{actor_id}"))
+    ))
+}
+
+fn cdp_cursor_presence_valid_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    if bytes.is_empty() || bytes.len() > 96 || !bytes[0].is_ascii_alphanumeric() {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'@' | b'-'))
+}
+
+fn cdp_cursor_presence_valid(event: &Value) -> bool {
+    let port = event.get("port").and_then(|v| v.as_i64()).unwrap_or(-1);
+    let tid = event.get("targetId").and_then(|v| v.as_str()).unwrap_or("");
+    let actor = event.get("actorId").and_then(|v| v.as_str()).unwrap_or("");
+    let generation = event.get("generation").and_then(|v| v.as_str()).unwrap_or("");
+    let kind = event.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+    let at = event.get("at").and_then(|v| v.as_i64()).unwrap_or(-1);
+    let valid_coord = |k: &str| match event.get(k) {
+        None | Some(Value::Null) => true,
+        Some(v) => v
+            .as_f64()
+            .map(|f| f.is_finite() && f.abs() <= 100_000.0)
+            .unwrap_or(false),
+    };
+    (1024..=65535).contains(&port)
+        && !tid.is_empty()
+        && tid.len() <= 128
+        && tid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        && cdp_cursor_presence_valid_id(actor)
+        && cdp_valid_uuid_shape(generation)
+        && matches!(kind, "move" | "click" | "scroll" | "drag" | "type")
+        && at >= 0
+        && valid_coord("x")
+        && valid_coord("y")
+}
+
+#[allow(dead_code)]
+fn cdp_cursor_presence_publish(event: &Value) -> Result<(), String> {
+    if !cdp_cursor_presence_valid(event) {
+        return Err("Invalid cursor presence metadata.".to_string());
+    }
+    let dir = cdp_cursor_presence_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Failed creating cursor presence dir: {e}"))?;
+    let port = event["port"].as_i64().unwrap() as u16;
+    let tid = event["targetId"].as_str().unwrap();
+    let actor = event["actorId"].as_str().unwrap();
+    let path = cdp_cursor_presence_file(port, tid, actor);
+    let tmp = path.with_extension(format!("json.{}.tmp", sa_uuid()));
+    let mut data = serde_json::json!({
+        "port": port,
+        "targetId": tid,
+        "actorId": actor,
+        "generation": event["generation"],
+        "kind": event["kind"],
+        "at": event["at"],
+    });
+    if let (Some(x), Some(y)) = (
+        event.get("x").and_then(|v| v.as_f64()),
+        event.get("y").and_then(|v| v.as_f64()),
+    ) {
+        data["x"] = serde_json::json!(x);
+        data["y"] = serde_json::json!(y);
+    }
+    std::fs::write(&tmp, data.to_string()).map_err(|e| e.to_string())?;
+    let res = std::fs::rename(&tmp, &path).map_err(|e| e.to_string());
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
+fn cdp_cursor_presence_read(sessions: &[Value], now: i64) -> Vec<Value> {
+    let mut found = Vec::new();
+    for session in sessions.iter().take(128) {
+        let Some(port) = session.get("port").and_then(|v| v.as_i64()).map(|p| p as u16) else {
+            continue;
+        };
+        let Some(tid) = session.get("targetId").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(generation) = session.get("generation").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(participants) = session.get("participants").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for actor in participants.iter().take(24) {
+            let Some(actor_id) = actor.get("agentId").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let path = cdp_cursor_presence_file(port, tid, actor_id);
+            let Ok(raw) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            if raw.len() > 1024 {
+                continue;
+            }
+            let Ok(record) = serde_json::from_str::<Value>(&raw) else {
+                continue;
+            };
+            if !cdp_cursor_presence_valid(&record)
+                || record.get("port").and_then(|v| v.as_i64()) != Some(port as i64)
+                || record.get("targetId").and_then(|v| v.as_str()) != Some(tid)
+                || record.get("actorId").and_then(|v| v.as_str()) != Some(actor_id)
+                || record.get("generation").and_then(|v| v.as_str()) != Some(generation)
+            {
+                continue;
+            }
+            let at = record.get("at").and_then(|v| v.as_i64()).unwrap_or(-1);
+            if at > now + 10_000 || at < now - 30_000 {
+                continue;
+            }
+            found.push(record);
+        }
+    }
+    found
+}
+
+#[allow(dead_code)]
+fn cdp_cursor_presence_remove(port: u16, target_id: &str, actor_id: &str) {
+    if !target_id.is_empty()
+        && target_id.len() <= 128
+        && target_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        && cdp_cursor_presence_valid_id(actor_id)
+    {
+        let _ = std::fs::remove_file(cdp_cursor_presence_file(port, target_id, actor_id));
+    }
+}
+
 fn cdp_coord_status(port_filter: Option<u16>) -> Result<Value, String> {
     let all = cdp_coord_list()?;
     let sessions: Vec<Value> = all
@@ -6054,6 +6967,7 @@ fn cdp_coord_status(port_filter: Option<u16>) -> Result<Value, String> {
         .collect();
     let queue: Vec<Value> = Vec::new();
     let activity = cdp_coord_activity(&sessions);
+    let cursors = cdp_cursor_presence_read(&sessions, now_ms_i64());
     let agents: std::collections::HashSet<String> = sessions
         .iter()
         .flat_map(|s| {
@@ -6070,7 +6984,7 @@ fn cdp_coord_status(port_filter: Option<u16>) -> Result<Value, String> {
         "sessions": sessions,
         "queue": queue,
         "activity": activity,
-        "cursors": [],
+        "cursors": cursors,
         "summary": {
             "activeAgents": agents.len(),
             "activeTabs": sessions.len(),
@@ -6294,9 +7208,9 @@ fn cdp_rec_append(
     if action == "click" {
         if let Some((locator, url)) = click_binding {
             if !locator.is_empty()
-                && locator.chars().count() <= 500
+                && utf16_len(&locator) <= 500
                 && !url.is_empty()
-                && url.chars().count() <= 4096
+                && utf16_len(&url) <= 4096
             {
                 event["locatorDigest"] = Value::String(cdp_coord_sha_hex(&locator));
                 event["pageDigest"] = Value::String(cdp_coord_sha_hex(&url));
@@ -6604,7 +7518,7 @@ fn cdp_approval_read(id: &str) -> Result<Option<Value>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err("Replay approval state unavailable; denied.".to_string()),
     };
-    if text.chars().count() > 2300 {
+    if utf16_len(&text) > 2300 {
         return Err("Invalid approval metadata.".to_string());
     }
     let obj: Value = serde_json::from_str(&text)
@@ -6754,7 +7668,7 @@ struct CdpReplayProposal {
 
 fn cdp_approval_prepare(p: &CdpReplayProposal) -> Result<Value, String> {
     let selector_ok = !p.selector.is_empty()
-        && p.selector.chars().count() <= 500
+        && utf16_len(&p.selector) <= 500
         && !p.selector.chars().any(|c| (c as u32) < 0x20 || (c as u32) == 0x7f);
     if p.port < 1024
         || p.target_id.is_empty()
@@ -6769,7 +7683,7 @@ fn cdp_approval_prepare(p: &CdpReplayProposal) -> Result<Value, String> {
         || p.sequence < 1
         || !selector_ok
         || p.target_url.is_empty()
-        || p.target_url.chars().count() > 4096
+        || utf16_len(&p.target_url) > 4096
         || p.revision < 0
     {
         return Err("Invalid replay proposal.".to_string());
@@ -7167,12 +8081,12 @@ fn cdp_build_read_terminal_js(
     viewport_only: bool,
 ) -> String {
     let opts = serde_json::json!({
-        "selector": pl_as_string(selector, "").chars().take(300).collect::<String>(),
+        "selector": take_utf16(&pl_as_string(selector, ""), 300),
         "index": match index {
             None | Some(Value::Null) => Value::Null,
             Some(v) => Value::Number((cdp_term_bound(Some(v), 0.0, 0.0, 1000.0) as i64).into()),
         },
-        "terminal_id": pl_as_string(terminal_id, "").chars().take(120).collect::<String>(),
+        "terminal_id": take_utf16(&pl_as_string(terminal_id, ""), 120),
         "max_lines": cdp_term_bound(max_lines, 80.0, 1.0, 200.0) as i64,
         "max_chars": cdp_term_bound(max_chars, 12000.0, 200.0, 20000.0) as i64,
         "before_line": match before_line {
@@ -7201,9 +8115,9 @@ fn cdp_build_focus_terminal_js(
         _ => Value::Null,
     };
     let opts = serde_json::json!({
-        "selector": pl_as_string(selector, "").chars().take(300).collect::<String>(),
+        "selector": take_utf16(&pl_as_string(selector, ""), 300),
         "index": index_json,
-        "terminal_id": pl_as_string(terminal_id, "").chars().take(120).collect::<String>(),
+        "terminal_id": take_utf16(&pl_as_string(terminal_id, ""), 120),
     });
     format!(
         "/*cdp-focus-terminal*/({})({})",
@@ -7572,6 +8486,53 @@ fn cdp_term_writers() -> &'static Mutex<std::collections::HashSet<String>> {
     W.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
 }
 
+fn cdp_term_lock_path(config_dir: &str, scope: &str) -> PathBuf {
+    use sha1::{Digest as _, Sha1};
+    let digest = Sha1::digest(scope.as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    Path::new(config_dir)
+        .join("locks")
+        .join(format!("cdp-term-{}.lock", &hex[..16]))
+}
+
+fn cdp_term_lock_acquire_at(path: &Path) -> Result<(), ()> {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    for _ in 0..2 {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+        {
+            Ok(mut file) => {
+                use std::io::Write as _;
+                let _ = writeln!(file, "pid={} at={}", std::process::id(), now_ms_i64());
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let stale = std::fs::metadata(path)
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.elapsed().ok())
+                    .map(|d| d.as_secs() > 300)
+                    .unwrap_or(false);
+                if stale {
+                    let _ = std::fs::remove_file(path);
+                    continue;
+                }
+                return Err(());
+            }
+            Err(_) => return Err(()),
+        }
+    }
+    Err(())
+}
+
+fn cdp_term_lock_release_at(path: &Path) {
+    let _ = std::fs::remove_file(path);
+}
+
 fn cdp_term_num(v: Option<&Value>, fallback: f64, max: f64) -> f64 {
     match v {
         None | Some(Value::Null) => fallback,
@@ -7815,7 +8776,7 @@ fn cdp_term_visual_fallback(
     match shot_result {
         Ok(shot) => {
             let data = shot.get("data").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let omitted = data.chars().count() > 1_500_000;
+            let omitted = utf16_len(&data) > 1_500_000;
             serde_json::json!({
                 "status": "visual_only_unverified",
                 "source": "canvas-visual",
@@ -7858,7 +8819,7 @@ fn cdp_term_focus_and_dispatch(
             "write_terminal requires nonempty payload {\"text\":\"...\"}.".to_string(),
         ));
     }
-    if is_write && text.chars().count() > 4000 {
+    if is_write && utf16_len(&text) > 4000 {
         return Ok((false, "write_terminal text exceeds 4000 characters.".to_string()));
     }
     let (prepared_text, prepared_mode) = if is_write {
@@ -7869,7 +8830,7 @@ fn cdp_term_focus_and_dispatch(
     } else {
         (String::new(), "single".to_string())
     };
-    if is_write && prepared_text.chars().count() > 8000 {
+    if is_write && utf16_len(&prepared_text) > 8000 {
         return Ok((false, "encoded terminal input exceeds 8000 characters.".to_string()));
     }
     let enter = payload.get("enter") == Some(&Value::Bool(true));
@@ -7921,7 +8882,7 @@ fn cdp_term_focus_and_dispatch(
             serde_json::json!({"text": prepared_text}),
         )?;
     }
-    if (!is_write || enter) {
+    if !is_write || enter {
         if let Some((down, up)) = &key_event {
             if key_name.to_lowercase() == "enter" {
                 let mut raw_down = down.as_object().cloned().unwrap_or_default();
@@ -7961,7 +8922,7 @@ fn cdp_term_focus_and_dispatch(
     let message = if is_write {
         format!(
             "dispatched {} character(s) to {} using {} mode{}",
-            text.chars().count(),
+            utf16_len(&text),
             destination,
             prepared_mode,
             if enter {
@@ -7991,11 +8952,11 @@ fn cdp_term_poll(
     let mut combined = String::new();
     let mut polls: i64 = 0;
     let mut found_exit_code: Option<i64> = None;
-    let mut last_changed = false;
-    let mut last_reset = false;
-    let mut last_cursor: Option<i64> = None;
-    let mut last_terminal_id: Option<String> = None;
-    let mut last_agent: Option<String> = None;
+    let mut last_changed: bool;
+    let mut last_reset: bool;
+    let mut last_cursor: Option<i64>;
+    let mut last_terminal_id: Option<String>;
+    let mut last_agent: Option<String>;
     loop {
         let mut cap_payload = payload.as_object().cloned().unwrap_or_default();
         if !cap_payload.contains_key("max_lines") {
@@ -8182,9 +9143,13 @@ fn cdp_execute_terminal(
         .to_string();
     let scope = format!("port{}:{}", port, tid);
     let needs_writer = matches!(command, "write_terminal" | "send_terminal_key" | "execute_terminal");
+    let writer_lock_path = cdp_term_lock_path(&current_config().config_dir, &scope);
     if needs_writer {
         let mut writers = cdp_term_writers().lock().unwrap();
         if writers.contains(&scope) {
+            return Ok("control_chrome_cdp failed: terminal writer busy for this CDP target; retry after the active command completes.".to_string());
+        }
+        if cdp_term_lock_acquire_at(&writer_lock_path).is_err() {
             return Ok("control_chrome_cdp failed: terminal writer busy for this CDP target; retry after the active command completes.".to_string());
         }
         writers.insert(scope.clone());
@@ -8358,7 +9323,7 @@ fn cdp_execute_terminal(
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            if original.is_empty() || original.chars().count() > 3400 {
+            if original.is_empty() || utf16_len(&original) > 3400 {
                 return Ok(
                     "control_chrome_cdp failed: execute_terminal requires 1-3400 characters of text."
                         .to_string(),
@@ -8442,7 +9407,7 @@ fn cdp_execute_terminal(
             } else {
                 prepared_text.clone()
             };
-            if line.chars().count() > 8000 {
+            if utf16_len(&line) > 8000 {
                 return Ok(
                     "control_chrome_cdp failed: wrapped command exceeds 8000 characters."
                         .to_string(),
@@ -8541,11 +9506,13 @@ fn cdp_execute_terminal(
     if needs_writer {
         let mut writers = cdp_term_writers().lock().unwrap();
         writers.remove(&scope);
+        cdp_term_lock_release_at(&writer_lock_path);
     }
     let _ = agent_id_opt;
     result
 }
 
+#[allow(dead_code)]
 struct CdpArchiveInner {
     id: String,
     target_key: String,
@@ -8608,11 +9575,51 @@ fn cdp_archive_safe_error(message: &str) -> String {
     }
 }
 
+enum CdpArchiveWrite {
+    Line(PathBuf, String),
+    Flush(std::sync::mpsc::Sender<()>),
+}
+
+fn cdp_archive_writer() -> &'static Mutex<std::sync::mpsc::Sender<CdpArchiveWrite>> {
+    static WRITER: OnceLock<Mutex<std::sync::mpsc::Sender<CdpArchiveWrite>>> = OnceLock::new();
+    WRITER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<CdpArchiveWrite>();
+        std::thread::spawn(move || {
+            while let Ok(message) = rx.recv() {
+                match message {
+                    CdpArchiveWrite::Line(path, line) => {
+                        use std::io::Write as _;
+                        if let Ok(mut f) = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(&path)
+                        {
+                            let _ = writeln!(f, "{line}");
+                        }
+                    }
+                    CdpArchiveWrite::Flush(ack) => {
+                        let _ = ack.send(());
+                    }
+                }
+            }
+        });
+        Mutex::new(tx)
+    })
+}
+
 fn cdp_archive_append_line(dir: &str, file: &str, payload: &Value) {
     let path = Path::new(dir).join(file);
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-        use std::io::Write as _;
-        let _ = writeln!(f, "{}", payload.to_string());
+    if let Ok(sender) = cdp_archive_writer().lock() {
+        let _ = sender.send(CdpArchiveWrite::Line(path, payload.to_string()));
+    }
+}
+
+fn cdp_archive_flush() {
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    if let Ok(sender) = cdp_archive_writer().lock() {
+        if sender.send(CdpArchiveWrite::Flush(tx)).is_ok() {
+            let _ = rx.recv_timeout(std::time::Duration::from_secs(5));
+        }
     }
 }
 
@@ -8716,12 +9723,12 @@ fn cdp_archive_root(project_directory: &str) -> Result<String, String> {
         let b_parts: Vec<String> = b
             .trim_end_matches('/')
             .split('/')
-            .map(|s| s.to_lowercase())
+            .map(|s| if cfg!(windows) { s.to_lowercase() } else { s.to_string() })
             .collect();
         let c_parts: Vec<String> = c
             .trim_end_matches('/')
             .split('/')
-            .map(|s| s.to_lowercase())
+            .map(|s| if cfg!(windows) { s.to_lowercase() } else { s.to_string() })
             .collect();
         // TS outside(): candidate is NOT base itself and NOT inside base.
         !(c_parts.len() >= b_parts.len() && c_parts[..b_parts.len()] == b_parts[..])
@@ -9142,6 +10149,7 @@ fn cdp_archive_finalize(
         let mut g = item.lock().unwrap();
         g.final_manifest = Some(Value::Object(manifest.clone()));
     }
+    cdp_archive_flush();
     Ok(Value::Object(manifest))
 }
 
@@ -9384,7 +10392,10 @@ fn cdp_archive_start(
                     );
                     if should_stop {
                         item_c.lock().unwrap().status = "stopping".to_string();
-                        let _ = cdp_archive_finalize(&item_c, None);
+                        let item_finalize = item_c.clone();
+                        std::thread::spawn(move || {
+                            let _ = cdp_archive_finalize(&item_finalize, None);
+                        });
                         break;
                     }
                 } else {
@@ -9400,7 +10411,10 @@ fn cdp_archive_start(
                             })
                         };
                         if internal {
-                            let _ = cdp_archive_finalize(&item_c, None);
+                            let item_finalize = item_c.clone();
+                            std::thread::spawn(move || {
+                                let _ = cdp_archive_finalize(&item_finalize, None);
+                            });
                         }
                         break;
                     }
@@ -9582,10 +10596,10 @@ fn cdp_discover_parse_targets(port: u16, input: &str) -> Result<Value, String> {
         .filter(|item| item.get("id").map(|v| v.is_string()).unwrap_or(false))
         .map(|item| {
             serde_json::json!({
-                "id": item.get("id").and_then(|v| v.as_str()).unwrap_or("").chars().take(150).collect::<String>(),
-                "type": item.get("type").and_then(|v| v.as_str()).unwrap_or("").chars().take(40).collect::<String>(),
-                "title": item.get("title").and_then(|v| v.as_str()).unwrap_or("").chars().take(180).collect::<String>(),
-                "url": item.get("url").and_then(|v| v.as_str()).unwrap_or("").chars().take(350).collect::<String>(),
+                "id": take_utf16(item.get("id").and_then(|v| v.as_str()).unwrap_or(""), 150),
+                "type": take_utf16(item.get("type").and_then(|v| v.as_str()).unwrap_or(""), 40),
+                "title": take_utf16(item.get("title").and_then(|v| v.as_str()).unwrap_or(""), 180),
+                "url": take_utf16(item.get("url").and_then(|v| v.as_str()).unwrap_or(""), 350),
                 "connectable": item.get("webSocketDebuggerUrl").map(|v| v.is_string()).unwrap_or(false),
             })
         })
@@ -9644,7 +10658,7 @@ fn cdp_discover_probe_ws(port: u16) -> Value {
     match ws.read() {
         Ok(tungstenite::Message::Text(text)) => {
             let raw = text.to_string();
-            if raw.chars().count() > 1_048_576 {
+            if utf16_len(&raw) > 1_048_576 {
                 return with_err("CDP WS target response too large".to_string());
             }
             match cdp_discover_parse_targets(port, &raw) {
@@ -9727,7 +10741,7 @@ fn cdp_discover_probe(port: u16) -> Value {
     if status != 200 {
         return with_err(format!("CDP discovery HTTP {}", status));
     }
-    let mut body = &text[header_end + 4..];
+    let body = &text[header_end + 4..];
     if text.to_lowercase().contains("transfer-encoding: chunked") {
         let mut decoded = String::new();
         let mut rest = body;
@@ -9747,7 +10761,7 @@ fn cdp_discover_probe(port: u16) -> Value {
             Err(e) => with_err(e),
         };
     }
-    if body.chars().count() > 1_048_576 {
+    if utf16_len(&body) > 1_048_576 {
         return with_err("Discovery response too large".to_string());
     }
     match cdp_discover_parse_targets(port, body) {
@@ -10169,7 +11183,7 @@ fn ws_detect_failure(
         "{} {} {}",
         title_l,
         headings_l,
-        body_text.chars().take(3000).collect::<String>().to_lowercase()
+        take_utf16(body_text, 3000).to_lowercase()
     );
     let any_re = |patterns: &[&str], text: &str| -> bool {
         patterns.iter().any(|p| {
@@ -10435,9 +11449,10 @@ fn ws_paginate(
             next_cursor = Some(cursor + consumed);
         }
     } else if let Some(body_text) = value.get("bodyText").and_then(|v| v.as_str()) {
-        total = body_text.chars().count();
-        let sliced: String = body_text.chars().skip(cursor).take(max_chars).collect();
-        let consumed = sliced.chars().count();
+        total = utf16_len(body_text);
+        let skipped = take_utf16(body_text, cursor).len();
+        let sliced = take_utf16(&body_text[skipped..], max_chars);
+        let consumed = utf16_len(&sliced);
         if let Some(obj) = out.as_object_mut() {
             obj.insert("bodyText".to_string(), Value::String(sliced));
         }
@@ -10478,124 +11493,7 @@ const WS_PROBE_JS: &str = r##"/*SUPERAGENT_WS_PROBE*/(() => {
   return { url, title, bodyText, headings };
 })()"##;
 
-const WS_DOCS_JS: &str = r##"/*SUPERAGENT_WS_DOCS*/(() => {
-  const clean = (v) => String(v || "").replace(/\r\n/g, "\n").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
-  const editor = document.querySelector('.kix-appview-editor, [contenteditable="true"]') || document.body;
-  const blocks = [];
-  if (editor) {
-    for (const el of editor.querySelectorAll('h1,h2,h3,h4,h5,h6,p,li')) {
-      const text = clean(el.innerText || el.textContent || "");
-      if (!text) continue;
-      const tag = (el.tagName || "p").toLowerCase();
-      blocks.push({ type: tag === "li" ? "list_item" : (tag.startsWith("h") ? "heading" : "paragraph"), text });
-      if (blocks.length >= 500) break;
-    }
-  }
-  const bodyText = clean(editor ? (editor.innerText || "") : "");
-  return {
-    kind: "google_docs",
-    title: document.title,
-    bodyText,
-    blocks,
-    completeCandidate: false,
-    verificationScope: "dom_text",
-    verificationScopes: {
-      text_content: "unverified",
-      block_order: "unavailable",
-      image_order: "unavailable",
-      image_anchor: "unavailable",
-      image_binary: "unavailable",
-      tables: "not_read",
-      headings: "not_read",
-      lists: "not_read",
-      captions: "unavailable",
-      comments: "not_read",
-      suggestions: "not_read",
-      drawings: "not_read",
-      footnotes: "not_read",
-      document_tabs: "not_read",
-      images: "not_read",
-    },
-    warnings: [],
-  };
-})()"##;
-
-const WS_SHEETS_JS: &str = r##"/*SUPERAGENT_WS_SHEETS*/(() => {
-  const clean = (v) => String(v || "").replace(/\s+/g, " ").trim();
-  const sheets = [];
-  const collect = (doc) => {
-    const tables = Array.from(doc.querySelectorAll('table'));
-    for (const table of tables) {
-      const rows = Array.from(table.querySelectorAll('tr')).map(tr =>
-        Array.from(tr.querySelectorAll('td,th')).map(td => clean(td.innerText || td.textContent || ""))
-      ).filter(r => r.some(c => c.length > 0));
-      if (rows.length > 0) sheets.push({ name: document.title, rows, status: "verified" });
-      if (sheets.length >= 20) return;
-    }
-  };
-  try { collect(document); } catch (e) {}
-  for (const frame of Array.from(document.querySelectorAll('iframe'))) {
-    try { if (frame.contentDocument) collect(frame.contentDocument); } catch (e) {}
-    if (sheets.length >= 20) break;
-  }
-  return {
-    kind: "google_sheets",
-    title: document.title,
-    sheets,
-    completeCandidate: sheets.length > 0,
-    warnings: [],
-  };
-})()"##;
-
-const WS_SLIDES_JS: &str = r##"/*SUPERAGENT_WS_SLIDES*/(() => {
-  const clean = (v) => String(v || "").replace(/\s+/g, " ").trim();
-  const containers = Array.from(document.querySelectorAll('[data-slide-id], .slide, section')).filter(e => e.innerText && e.innerText.trim());
-  const slides = [];
-  if (containers.length > 0) {
-    for (const c of containers.slice(0, 100)) {
-      const texts = Array.from(c.querySelectorAll('h1,h2,h3,p,li,div,span'))
-        .map(e => clean(e.innerText || "")).filter(t => t.length > 0);
-      const uniq = Array.from(new Set(texts));
-      if (uniq.length > 0) slides.push({ texts: uniq });
-    }
-  }
-  if (slides.length === 0) {
-    const body = clean(document.body ? document.body.innerText : "");
-    if (body) slides.push({ texts: [body] });
-  }
-  return { kind: "google_slides", title: document.title, slides, completeCandidate: slides.length > 0, warnings: [] };
-})()"##;
-
-const WS_DRIVE_JS: &str = r##"/*SUPERAGENT_WS_GENERIC*/(() => {
-  const clean = (v) => String(v || "").replace(/\s+/g, " ").trim();
-  const items = [];
-  const seen = new Set();
-  for (const a of Array.from(document.querySelectorAll('a[href]'))) {
-    const name = clean(a.innerText || a.getAttribute('aria-label') || "");
-    const href = a.getAttribute('href') || "";
-    if (!name || seen.has(name + "|" + href)) continue;
-    seen.add(name + "|" + href);
-    items.push({ name, url: href });
-    if (items.length >= 200) break;
-  }
-  return { kind: "google_drive", title: document.title, items, completeCandidate: false, warnings: [] };
-})()"##;
-
-const WS_FORMS_JS: &str = r##"/*SUPERAGENT_WS_GENERIC*/(() => {
-  const clean = (v) => String(v || "").replace(/\s+/g, " ").trim();
-  const questions = [];
-  const nodes = Array.from(document.querySelectorAll('[role="listitem"], .freebirdFormviewerComponentsQuestionBaseRoot'));
-  for (const n of nodes.slice(0, 200)) {
-    const titleEl = n.querySelector('[role="heading"], .freebirdFormviewerComponentsQuestionBaseTitle, .m7w28c');
-    const title = clean(titleEl ? (titleEl.innerText || "") : (n.innerText || "").split("\n")[0] || "");
-    if (title) questions.push({ title });
-  }
-  if (questions.length === 0) {
-    const body = clean(document.body ? document.body.innerText : "");
-    if (body) questions.push({ title: body });
-  }
-  return { kind: "google_forms", title: document.title, questions, completeCandidate: false, warnings: [] };
-})()"##;
+include!("ws_extractors.rs");
 
 fn ws_fetch_docs_export(
     client: &mut CdpClient,
@@ -10665,6 +11563,116 @@ fn ws_fetch_docs_export(
         return None;
     }
     Some(body)
+}
+
+fn cdp_screenshot_attachment_requested(field: &dyn Fn(&str) -> Value) -> bool {
+    let truthy = |value: &Value| -> bool {
+        match value {
+            Value::Bool(b) => *b,
+            Value::String(s) => !s.is_empty(),
+            Value::Number(n) => n.as_f64().map(|f| f != 0.0).unwrap_or(false),
+            _ => false,
+        }
+    };
+    ["screenshot", "auto_screenshot", "autoScreenshot"]
+        .iter()
+        .any(|key| truthy(&field(key)))
+}
+
+fn cdp_try_attach_screenshot(
+    req: &TurnRequest,
+    port: u16,
+    target_id: Option<&str>,
+    field: &dyn Fn(&str) -> Value,
+) -> Option<String> {
+    let (mut client, _tid, _title) = cdp_page_client(port, target_id).ok()?;
+    let format = field("format")
+        .as_str()
+        .unwrap_or("png")
+        .to_string();
+    let format = if format == "jpeg" || format == "webp" {
+        format
+    } else {
+        "png".to_string()
+    };
+    let mut params = serde_json::json!({"format": format});
+    if let Some(q) = field("quality").as_f64() {
+        if format != "png" {
+            params["quality"] = Value::Number(
+                (q.round().clamp(0.0, 100.0) as i64).into(),
+            );
+        }
+    }
+    let full_page = field("fullPage").as_bool().unwrap_or(false)
+        || field("full_page").as_bool().unwrap_or(false);
+    if full_page {
+        params["captureBeyondViewport"] = Value::Bool(true);
+    }
+    let res = client.call("Page.captureScreenshot", params).ok()?;
+    let data_b64 = res.get("data").and_then(|v| v.as_str())?.to_string();
+    if data_b64.is_empty() {
+        return None;
+    }
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_b64.as_bytes())
+        .ok()?;
+    if bytes.len() > 25 * 1024 * 1024 {
+        return None;
+    }
+    let ext = if format == "jpeg" { "jpg" } else { format.as_str() };
+    let out_raw = {
+        let p = field("outputPath").as_str().unwrap_or("").to_string();
+        if p.trim().is_empty() {
+            field("output_path").as_str().unwrap_or("").to_string()
+        } else {
+            p
+        }
+    };
+    let out_path = if out_raw.trim().is_empty() {
+        format!(
+            "{}/screenshots/cdp_screenshot_{}.{}",
+            req.workspace.trim_end_matches('/'),
+            now_ms_i64(),
+            ext
+        )
+    } else {
+        resolve_against_workspace(&req.workspace, &out_raw)
+    };
+    let workspace_norm = req
+        .workspace
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_lowercase();
+    let out_norm = out_path.replace('\\', "/").to_lowercase();
+    let allow_external = std::env::var("SUPERAGENT_CDP_ALLOW_EXTERNAL_OUTPUT")
+        .map(|v| v == "true")
+        .unwrap_or(false);
+    if !allow_external
+        && !(out_norm == workspace_norm || out_norm.starts_with(&format!("{workspace_norm}/")))
+    {
+        return None;
+    }
+    if let Some(parent) = Path::new(&out_path).parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(&out_path, &bytes).ok()?;
+    let saved = out_path.replace('\\', "/");
+    let mime = if format == "jpeg" {
+        "image/jpeg"
+    } else if format == "webp" {
+        "image/webp"
+    } else {
+        "image/png"
+    };
+    let include = field("includeImageData").as_bool().unwrap_or(false)
+        || field("include_image_data").as_bool().unwrap_or(false);
+    let suffix = if include {
+        format!("\n\ndata:{mime};base64,{data_b64}")
+    } else {
+        ". Set includeImageData: true to include inline image data.".to_string()
+    };
+    Some(format!("Screenshot saved: {saved}{suffix}"))
 }
 
 pub(crate) fn execute_control_chrome_cdp(
@@ -10965,6 +11973,37 @@ pub(crate) fn execute_control_chrome_cdp(
         } else {
             command.clone()
         };
+        // U172: fence ordinary mutating CDP commands when a coordinator lease
+        // owns or pauses the target tab.
+        if matches!(
+            command.as_str(),
+            "click"
+                | "type"
+                | "navigate"
+                | "drag"
+                | "drag_and_drop"
+                | "press_key"
+                | "scroll_cursor"
+                | "move_cursor"
+                | "hover_cursor"
+                | "click_cursor"
+        ) {
+            if let Ok(picked) = cdp_pick_page_target(port, target_id_opt.as_deref()) {
+                let picked_id = picked
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if !picked_id.is_empty() {
+                    cdp_coord_assert_frame_allowed(
+                        port,
+                        &picked_id,
+                        agent_id_opt.as_deref(),
+                        session_token_opt.as_deref(),
+                    )?;
+                }
+            }
+        }
         match command.as_str() {
             "read_terminal" | "read_terminal_delta" | "write_terminal" | "send_terminal_key"
             | "list_terminal_sessions" | "clear_terminal_sessions" | "monitor_terminal_agents"
@@ -11063,6 +12102,7 @@ pub(crate) fn execute_control_chrome_cdp(
                     .to_string();
                 if command == "release_target" {
                     cdp_coord_release(port, &picked_id, &agent, session_token_opt.as_deref())?;
+                    hide_managed_cdp_tab_indicator(port, &picked_id);
                     Ok(format!(
                         "control_chrome_cdp: released target {} for agent {}",
                         picked_id, agent
@@ -11074,6 +12114,9 @@ pub(crate) fn execute_control_chrome_cdp(
                         &agent,
                         session_token_opt.as_deref(),
                     )?;
+                    if let Some(exp) = claim.get("expiresAt").and_then(|v| v.as_i64()) {
+                        let _ = show_managed_cdp_tab_indicator(port, &picked_id, exp);
+                    }
                     let mut out = claim.as_object().cloned().unwrap_or_default();
                     out.insert(
                         "status".to_string(),
@@ -11241,7 +12284,7 @@ pub(crate) fn execute_control_chrome_cdp(
                             );
                         };
                         let expected_url = field_str("expectedUrl");
-                        if expected_url.is_empty() || expected_url.chars().count() > 4096 {
+                        if expected_url.is_empty() || utf16_len(&expected_url) > 4096 {
                             return Err("resume_target requires exact expectedUrl from a fresh target snapshot.".to_string());
                         }
                         let tid_c = tid.clone();
@@ -11498,7 +12541,7 @@ pub(crate) fn execute_control_chrome_cdp(
                 }
                 let sequence_v = field("sequence");
                 let sequence: i64 = match &sequence_v {
-                    Value::Number(n) => n.as_i64().filter(|i| n.as_f64().map(|f| f.fract() == 0.0).unwrap_or(false)).unwrap_or(-1),
+                    Value::Number(n) => n.as_i64().filter(|_i| n.as_f64().map(|f| f.fract() == 0.0).unwrap_or(false)).unwrap_or(-1),
                     Value::String(s) => s.trim().parse::<i64>().unwrap_or(-1),
                     _ => -1,
                 };
@@ -11597,7 +12640,7 @@ pub(crate) fn execute_control_chrome_cdp(
                         return Err("Replay click requires a recorded click action; type and navigation cannot be replayed.".to_string());
                     }
                     let selector = field_str("selector");
-                    if selector.trim().is_empty() || selector.chars().count() > 500 {
+                    if selector.trim().is_empty() || utf16_len(&selector) > 500 {
                         return Err(
                             "Replay click requires an explicit fresh CSS selector."
                                 .to_string(),
@@ -11685,17 +12728,9 @@ pub(crate) fn execute_control_chrome_cdp(
                                 .to_string()
                         })?;
                     let mut approval = approval.clone();
-                    if approval.get("status").and_then(|v| v.as_str()) == Some("pending") {
-                        let granted = session_granted(&req.session_id)
-                            || yolo_mode() == "full"
-                            || yolo_mode() == "scoped"
-                            || ask_permission(req, tc, args, description, false);
-                        if !granted {
-                            return Err("Explicit local operator approval required or already consumed.".to_string());
-                        }
-                        approval["status"] = Value::String("approved".to_string());
-                        cdp_approval_save(&approval)?;
-                    }
+                    // U173: strict two-party operator rule matching TS
+                    // chromeCdpTools.ts:2195-2202 & chromeCdpReplayApprovals.ts:143-144.
+                    // Never allow Chat YOLO or in-tool prompt to self-approve a pending click.
                     if approval.get("status").and_then(|v| v.as_str()) != Some("approved") {
                         return Err("Explicit local operator approval required or already consumed.".to_string());
                     }
@@ -11738,15 +12773,20 @@ pub(crate) fn execute_control_chrome_cdp(
                     if moved {
                         return Err("Replay click target moved after approval; action blocked.".to_string());
                     }
-                    let from = cdp_cursor_get(&tid);
+                    let from = cdp_cursor_get_for(&tid, &actor_id);
                     let steps = cdp_dispatch_mouse_move(
                         &mut client,
                         &tid,
                         from,
                         center,
                         field("steps").as_i64(),
-                        0,
+                        field("step_delay_ms")
+                            .as_i64()
+                            .or_else(|| field("stepDelayMs").as_i64())
+                            .unwrap_or(0)
+                            .max(0),
                         true,
+                        &actor_id,
                         &actor_id,
                     )?;
                     client.call(
@@ -11802,15 +12842,20 @@ pub(crate) fn execute_control_chrome_cdp(
                 let px = position.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
                 let py = position.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
                 let (mut client, _, _) = cdp_page_client(port, Some(&tid))?;
-                let from = cdp_cursor_get(&tid);
+                let from = cdp_cursor_get_for(&tid, &actor_id);
                 let steps = cdp_dispatch_mouse_move(
                     &mut client,
                     &tid,
                     from,
                     (px, py),
                     field("steps").as_i64(),
-                    0,
+                    field("step_delay_ms")
+                        .as_i64()
+                        .or_else(|| field("stepDelayMs").as_i64())
+                        .unwrap_or(0)
+                        .max(0),
                     true,
+                    &actor_id,
                     &actor_id,
                 )?;
                 Ok(serde_json::json!({
@@ -12057,7 +13102,7 @@ pub(crate) fn execute_control_chrome_cdp(
                     }
                 }
                 let prev: Vec<Value> = {
-                    let key = cdp_snapshot_key(port, &tid);
+                    let key = cdp_snapshot_key_scoped(port, &tid, agent_id_opt.as_deref());
                     let mut guard = state().lock().unwrap();
                     match guard
                         .cdp_snapshots
@@ -12166,7 +13211,7 @@ pub(crate) fn execute_control_chrome_cdp(
                 let source_body_length = data
                     .get("bodyLength")
                     .and_then(|v| v.as_i64())
-                    .unwrap_or(body_text.chars().count() as i64);
+                    .unwrap_or(utf16_len(&body_text) as i64);
                 let links: Vec<Value> = data
                     .get("links")
                     .and_then(|v| v.as_array())
@@ -12215,8 +13260,8 @@ pub(crate) fn execute_control_chrome_cdp(
                     }
                     _ => 5000,
                 };
-                let body_len_chars = body_text.chars().count();
-                let clipped: String = body_text.chars().take(max_chars).collect();
+                let body_len_chars = utf16_len(&body_text);
+                let clipped = take_utf16(&body_text, max_chars);
                 sections.push(if clipped.is_empty() {
                     "Visible Content: (no visible text)".to_string()
                 } else {
@@ -12287,7 +13332,7 @@ pub(crate) fn execute_control_chrome_cdp(
                 Ok(sections.join("\n\n"))
             }
             "click" => {
-                let (mut client, tid, _title) =
+                let (mut client, tid, target_title) =
                     cdp_page_client(port, target_id_opt.as_deref())?;
                 let resolved = match cdp_resolve_action_selector(&field, &tid, port) {
                     Ok(s) => s,
@@ -12310,36 +13355,180 @@ pub(crate) fn execute_control_chrome_cdp(
                         ));
                     }
                 }
-                let result = client.call(
-                    "Runtime.evaluate",
-                    serde_json::json!({"expression": cdp_build_click_js(&resolved), "returnByValue": true}),
-                )?;
-                let raw = match result.pointer("/result/value") {
-                    Some(Value::String(s)) => s.clone(),
-                    Some(other) => other.to_string(),
-                    None => String::new(),
+                let guarded_highlight = field("highlightBeforeClick") == Value::Bool(true);
+                let mut initial_rect: Option<Value> = None;
+                if guarded_highlight {
+                    match cdp_verify_highlight_rect(&mut client, &resolved, None, None) {
+                        Ok(rect) => initial_rect = Some(rect),
+                        Err(err) => return Ok(format!("control_chrome_cdp failed: {err}")),
+                    }
+                }
+                let want_verify =
+                    cdp_loose_bool(&field("verify")) || cdp_loose_bool(&field("observe"));
+                let before_state = if want_verify {
+                    Some(cdp_capture_dom_state(&mut client, &tid, &target_title))
+                } else {
+                    None
                 };
-                let parsed = cdp_parse_action_result(&raw);
-                if !parsed.ok {
-                    let reason = if parsed.reason.is_empty() {
-                        "unknown reason".to_string()
+                let show_pointer = field("visualCursor") != Value::Bool(false)
+                    && field("visual") != Value::Bool(false);
+                let smooth = cdp_loose_bool(&field("smooth"))
+                    || cdp_loose_bool(&field("human"))
+                    || cdp_loose_bool(&field("realistic"));
+                let native_click = field("nativeClick") == Value::Bool(true);
+                let mut smooth_info = String::new();
+                let mut native_click_info: Option<((f64, f64), usize)> = None;
+                let action_ts = now_ms_i64() - 2;
+                let cursor_id = agent_id_opt.as_deref().unwrap_or("legacy");
+                let cursor_name = {
+                    let n = field_str("cursorName");
+                    if n.trim().is_empty() {
+                        if cursor_id == "legacy" {
+                            "SuperAgent".to_string()
+                        } else {
+                            cursor_id.to_string()
+                        }
                     } else {
-                        parsed.reason.clone()
+                        n
+                    }
+                };
+                if show_pointer || smooth || native_click {
+                    match cdp_resolve_element_center(&mut client, &resolved) {
+                        Some(center_pt)
+                            if center_pt.0.is_finite() && center_pt.1.is_finite() =>
+                        {
+                            let from = cdp_cursor_get_for(&tid, cursor_id);
+                            let steps = cdp_dispatch_mouse_move(
+                                &mut client,
+                                &tid,
+                                from,
+                                center_pt,
+                                None,
+                                8,
+                                show_pointer,
+                                &cursor_name,
+                                cursor_id,
+                            )?;
+                            if native_click {
+                                if guarded_highlight {
+                                    if let Err(err) = cdp_verify_highlight_rect(
+                                        &mut client,
+                                        &resolved,
+                                        initial_rect.as_ref(),
+                                        Some(center_pt),
+                                    ) {
+                                        return Ok(format!("control_chrome_cdp failed: {err}"));
+                                    }
+                                }
+                                if show_pointer {
+                                    let _ = client.call(
+                                        "Runtime.evaluate",
+                                        serde_json::json!({"expression": cdp_cursor_update_js(center_pt.0, center_pt.1, true, true, cursor_id)}),
+                                    );
+                                }
+                                client.call(
+                                    "Input.dispatchMouseEvent",
+                                    serde_json::json!({"type": "mousePressed", "x": cdp_num_value(center_pt.0), "y": cdp_num_value(center_pt.1), "button": "left", "clickCount": 1}),
+                                )?;
+                                std::thread::sleep(std::time::Duration::from_millis(65));
+                                client.call(
+                                    "Input.dispatchMouseEvent",
+                                    serde_json::json!({"type": "mouseReleased", "x": cdp_num_value(center_pt.0), "y": cdp_num_value(center_pt.1), "button": "left", "clickCount": 1}),
+                                )?;
+                                native_click_info = Some((center_pt, steps));
+                            } else if smooth {
+                                smooth_info = format!(
+                                    " [human-like cursor at ({}, {}) across {} steps]",
+                                    cdp_num_fmt(center_pt.0),
+                                    cdp_num_fmt(center_pt.1),
+                                    steps
+                                );
+                            }
+                        }
+                        _ if native_click => {
+                            return Ok(
+                                "control_chrome_cdp failed: nativeClick requires an element with valid viewport coordinates."
+                                    .to_string(),
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                let mut click_result = if let Some((pt, steps)) = native_click_info {
+                    format!(
+                        "control_chrome_cdp: native click dispatched at ({}, {}) across {} steps.",
+                        cdp_num_fmt(pt.0),
+                        cdp_num_fmt(pt.1),
+                        steps
+                    )
+                } else {
+                    if guarded_highlight {
+                        if let Err(err) = cdp_verify_highlight_rect(
+                            &mut client,
+                            &resolved,
+                            initial_rect.as_ref(),
+                            None,
+                        ) {
+                            return Ok(format!("control_chrome_cdp failed: {err}"));
+                        }
+                    }
+                    let result = client.call(
+                        "Runtime.evaluate",
+                        serde_json::json!({"expression": cdp_build_click_js(&resolved), "returnByValue": true}),
+                    )?;
+                    let raw = match result.pointer("/result/value") {
+                        Some(Value::String(s)) => s.clone(),
+                        Some(other) => other.to_string(),
+                        None => String::new(),
                     };
-                    return Ok(format!(
-                        "control_chrome_cdp: click failed - {}.",
-                        reason
+                    let parsed = cdp_parse_action_result(&raw);
+                    if !parsed.ok {
+                        let reason = if parsed.reason.is_empty() {
+                            "unknown reason".to_string()
+                        } else {
+                            parsed.reason.clone()
+                        };
+                        return Ok(format!(
+                            "control_chrome_cdp: click failed - {}.",
+                            reason
+                        ));
+                    }
+                    let text_str = if parsed.text.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" \"{}\"", parsed.text)
+                    };
+                    format!(
+                        "control_chrome_cdp: clicked <{}>{}{}.",
+                        parsed.tag, text_str, smooth_info
+                    )
+                };
+                let recent_dialogs = cdp_recent_dialogs(&tid, action_ts);
+                if !recent_dialogs.is_empty() {
+                    let formatted: Vec<String> =
+                        recent_dialogs.iter().map(cdp_format_dialog_entry).collect();
+                    click_result.push_str(&format!(
+                        "\nIntercepted Native Dialog(s): {}",
+                        formatted.join(" | ")
                     ));
                 }
-                let text_str = if parsed.text.is_empty() {
-                    String::new()
-                } else {
-                    format!(" \"{}\"", parsed.text)
-                };
-                Ok(format!(
-                    "control_chrome_cdp: clicked <{}>{}.",
-                    parsed.tag, text_str
-                ))
+                if let Some(before) = before_state {
+                    let debounce_ms = {
+                        let v = field("debounce_ms");
+                        if v.is_null() {
+                            200
+                        } else {
+                            cdp_parse_timeout(Some(&v), 200)
+                        }
+                    };
+                    if debounce_ms > 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(debounce_ms as u64));
+                    }
+                    let after = cdp_capture_dom_state(&mut client, &tid, &target_title);
+                    let summary = cdp_diff_dom_transition(&tid, action_ts, &before, &after);
+                    click_result.push_str(&format!("\n{summary}"));
+                }
+                Ok(click_result)
             }
             "type" => {
                 let text = field_str("text");
@@ -12506,7 +13695,6 @@ pub(crate) fn execute_control_chrome_cdp(
                     || payload.get("allSheets") == Some(&Value::Bool(true))
                     || args.get("all_sheets") == Some(&Value::Bool(true))
                     || args.get("allSheets") == Some(&Value::Bool(true));
-                let _ = all_sheets;
                 let gid_override: Option<String> = match field("gid") {
                     Value::String(s) => Some(s),
                     Value::Number(n) => Some(n.to_string()),
@@ -12535,7 +13723,12 @@ pub(crate) fn execute_control_chrome_cdp(
                     "images": "not_read",
                 });
                 let export_warning = "Text content verified through authenticated Google Docs export; rich formatting, tables, images, drawings, comments, suggestions, and footnotes are outside this verification scope and marked not_read.";
-                if app == "docs" && !rich {
+                let has_coord_session = cdp_coord_list().ok().is_some_and(|sessions| {
+                    sessions
+                        .iter()
+                        .any(|s| s.get("port").and_then(|v| v.as_i64()) == Some(port as i64))
+                });
+                if app == "docs" && !rich && !has_coord_session {
                     if let Some(text) = ws_fetch_docs_export(&mut client, &orig_url) {
                         let value = serde_json::json!({
                             "kind": "google_docs",
@@ -12699,9 +13892,13 @@ pub(crate) fn execute_control_chrome_cdp(
                             std::thread::sleep(std::time::Duration::from_millis(500));
                         }
                     }
+                    let sheets_expr: String;
                     let expr = match app {
                         "docs" => WS_DOCS_JS,
-                        "sheets" => WS_SHEETS_JS,
+                        "sheets" => {
+                            sheets_expr = ws_sheets_js(all_sheets);
+                            sheets_expr.as_str()
+                        }
                         "slides" => WS_SLIDES_JS,
                         "forms" => WS_FORMS_JS,
                         _ => WS_DRIVE_JS,
@@ -13202,10 +14399,15 @@ pub(crate) fn execute_control_chrome_cdp(
             | "get_cursor" | "scroll_cursor" => {
                 let (mut client, tid, _title) =
                     cdp_page_client(port, target_id_opt.as_deref())?;
+                let cursor_id = agent_id_opt.as_deref().unwrap_or("legacy");
                 let cursor_name = {
                     let n = field_str("cursorName");
                     if n.trim().is_empty() {
-                        "SuperAgent".to_string()
+                        if cursor_id == "legacy" {
+                            "SuperAgent".to_string()
+                        } else {
+                            cursor_id.to_string()
+                        }
                     } else {
                         n
                     }
@@ -13216,6 +14418,7 @@ pub(crate) fn execute_control_chrome_cdp(
                     &command,
                     &field,
                     &cursor_name,
+                    cursor_id,
                 )?)
             }
             "inspect_media_devices" => {
@@ -13560,7 +14763,7 @@ pub(crate) fn execute_control_chrome_cdp(
                 Ok(Value::Object(report).to_string())
             }
             "handle_file_chooser" => {
-                let (mut client, _tid, _title) =
+                let (mut client, tid, _title) =
                     cdp_page_client(port, target_id_opt.as_deref())?;
                 if field("nativeDialog") == Value::Bool(true) {
                     let files = cdp_validate_upload_paths(&field, &req.workspace)?;
@@ -13616,13 +14819,51 @@ pub(crate) fn execute_control_chrome_cdp(
                         "Page.setInterceptFileChooserDialog",
                         serde_json::json!({"enabled": true}),
                     )?;
+                    cdp_file_chooser_set_armed(&tid, true);
                     let report = serde_json::json!({
                         "status": "armed",
                         "note": "Trigger the webpage file chooser, then call handle_file_chooser with files. An already-open native Windows Open dialog cannot be controlled through CDP.",
                     });
                     return Ok(report.to_string());
                 }
-                let _files = cdp_validate_upload_paths(&field, &req.workspace)?;
+                let files = cdp_validate_upload_paths(&field, &req.workspace)?;
+                let mut event = cdp_file_chooser_take(&tid);
+                if event.is_none() {
+                    for _ in 0..5 {
+                        client.poll_events(50, 32);
+                        event = cdp_file_chooser_take(&tid);
+                        if event.is_some() {
+                            break;
+                        }
+                    }
+                }
+                if let Some(ev) = event {
+                    if let Some(backend_node_id) = ev.backend_node_id {
+                        client.call(
+                            "DOM.setFileInputFiles",
+                            serde_json::json!({
+                                "files": files,
+                                "backendNodeId": backend_node_id,
+                            }),
+                        )?;
+                        let _ = client.call(
+                            "Page.setInterceptFileChooserDialog",
+                            serde_json::json!({"enabled": false}),
+                        );
+                        let mut report = serde_json::json!({
+                            "status": "files_set",
+                            "files": files,
+                            "backendNodeId": backend_node_id,
+                        });
+                        if let Some(mode) = ev.mode {
+                            report["mode"] = Value::String(mode);
+                        }
+                        if let Some(frame_id) = ev.frame_id {
+                            report["frameId"] = Value::String(frame_id);
+                        }
+                        return Ok(report.to_string());
+                    }
+                }
                 Err(
                     "No intercepted file chooser event. Call handle_file_chooser with arm:true before clicking the upload button; a native Open dialog already on screen needs OS-level automation."
                         .to_string(),
@@ -13719,14 +14960,24 @@ pub(crate) fn execute_control_chrome_cdp(
                     return Err("Explicit iframe frameId required.".to_string());
                 }
                 if command != "frame_read"
-                    && (selector.trim().is_empty() || selector.chars().count() > 500)
+                    && (selector.trim().is_empty() || utf16_len(&selector) > 500)
                 {
                     return Err(
                         "Explicit bounded CSS selector required for iframe action.".to_string(),
                     );
                 }
-                let (mut client, _tid, _title) =
+                let (mut client, tid, _title) =
                     cdp_page_client(port, target_id_opt.as_deref())?;
+                if command == "frame_click" || command == "frame_highlight" {
+                    let ag = field_str("agentId");
+                    let tok = field_str("sessionToken");
+                    cdp_coord_assert_frame_allowed(
+                        port,
+                        &tid,
+                        if ag.is_empty() { None } else { Some(ag.as_str()) },
+                        if tok.is_empty() { None } else { Some(tok.as_str()) },
+                    )?;
+                }
                 let ctx = cdp_resolve_frame_context(&mut client, &frame_id)?;
                 let result = (|| -> Result<String, String> {
                     if command == "frame_read" {
@@ -13746,7 +14997,7 @@ pub(crate) fn execute_control_chrome_cdp(
                             .chars()
                             .take(120)
                             .collect();
-                        let text: String = text.chars().take(10000).collect();
+                        let text: String = take_utf16(&text, 10000);
                         return Ok(serde_json::json!({
                             "status": "read",
                             "frameId": frame_id,
@@ -13802,8 +15053,18 @@ pub(crate) fn execute_control_chrome_cdp(
                 if !cdp_valid_frame_id(&frame_id) {
                     return Err("Explicit child iframe frameId required.".to_string());
                 }
-                let (mut client, _tid, _title) =
+                let (mut client, tid, _title) =
                     cdp_page_client(port, target_id_opt.as_deref())?;
+                if command == "frame_type" || command == "frame_scroll" {
+                    let ag = field_str("agentId");
+                    let tok = field_str("sessionToken");
+                    cdp_coord_assert_frame_allowed(
+                        port,
+                        &tid,
+                        if ag.is_empty() { None } else { Some(ag.as_str()) },
+                        if tok.is_empty() { None } else { Some(tok.as_str()) },
+                    )?;
+                }
                 let ctx = cdp_resolve_frame_context(&mut client, &frame_id)?;
                 let result = (|| -> Result<String, String> {
                     if command == "frame_snapshot" {
@@ -13899,9 +15160,9 @@ pub(crate) fn execute_control_chrome_cdp(
                     let selector = field_str("selector");
                     let text = field_str("text");
                     if selector.is_empty()
-                        || selector.chars().count() > 500
+                        || utf16_len(&selector) > 500
                         || text.is_empty()
-                        || text.chars().count() > 10000
+                        || utf16_len(&text) > 10000
                         || text.contains('\0')
                     {
                         return Err(
@@ -14153,137 +15414,7 @@ pub(crate) fn execute_control_chrome_cdp(
                     std::thread::sleep(std::time::Duration::from_millis(debounce_ms as u64));
                 }
                 let after = cdp_capture_dom_state(&mut client, &tid, &target_title);
-                // Transition diff (dialog interception merge skipped, U156).
-                let before_url = cdp_dom_state_str(&before, "url");
-                let after_url = cdp_dom_state_str(&after, "url");
-                let before_path = cdp_dom_state_str(&before, "pathname");
-                let after_path = cdp_dom_state_str(&after, "pathname");
-                let before_search = cdp_dom_state_str(&before, "search");
-                let after_search = cdp_dom_state_str(&after, "search");
-                let before_mode = cdp_dom_state_str(&before, "viewMode");
-                let after_mode = cdp_dom_state_str(&after, "viewMode");
-                let modal_opened = !cdp_dom_state_bool(&before, "hasModal")
-                    && cdp_dom_state_bool(&after, "hasModal");
-                let drawer_opened = !cdp_dom_state_bool(&before, "hasDrawer")
-                    && cdp_dom_state_bool(&after, "hasDrawer");
-                let form_opened = (!cdp_dom_state_bool(&before, "hasForm")
-                    && cdp_dom_state_bool(&after, "hasForm"))
-                    || (before_mode == "table_list_view" && after_mode == "form_view")
-                    || (!cdp_dom_state_bool(&before, "hasModal")
-                        && cdp_dom_state_count(&after, "formInputsCount")
-                            > cdp_dom_state_count(&before, "formInputsCount") + 1);
-                let before_alerts = cdp_dom_state_list(&before, "alerts");
-                let mut after_alerts = cdp_dom_state_list(&after, "alerts");
-                {
-                    let recent = cdp_recent_dialogs(&tid, action_ts);
-                    if !recent.is_empty() {
-                        let mut merged: Vec<String> =
-                            recent.iter().map(cdp_format_dialog_entry).collect();
-                        merged.extend(after_alerts.iter().cloned());
-                        after_alerts = merged;
-                    }
-                }
-                let new_alerts: Vec<String> = after_alerts
-                    .iter()
-                    .filter(|a| !before_alerts.contains(a))
-                    .cloned()
-                    .collect();
-                let native_alert = new_alerts
-                    .iter()
-                    .find(|a| a.starts_with("[NATIVE "))
-                    .cloned();
-                let path_changed = before_path != after_path;
-                let search_changed = before_search != after_search;
-                let url_changed = before_url != after_url;
-                let (diff_type, description): (&str, String) = if modal_opened {
-                    let title = cdp_dom_state_str(&after, "modalTitle");
-                    (
-                        "modal_dialog",
-                        format!(
-                            "modal dialog opened{}",
-                            if title.is_empty() {
-                                String::new()
-                            } else {
-                                format!(" (\"{title}\")")
-                            }
-                        ),
-                    )
-                } else if form_opened {
-                    let fields = cdp_dom_state_list(&after, "formFields");
-                    let field_summary = if fields.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" ({})", fields.iter().take(4).cloned().collect::<Vec<_>>().join(", "))
-                    };
-                    (
-                        "full_page_form",
-                        format!(
-                            "full-page form view rendered with {} editable field(s){}",
-                            cdp_dom_state_count(&after, "formInputsCount"),
-                            field_summary
-                        ),
-                    )
-                } else if drawer_opened {
-                    ("drawer_panel", "slide-over drawer panel opened".to_string())
-                } else if path_changed {
-                    (
-                        "navigation",
-                        format!("route navigated from '{before_path}' to '{after_path}'"),
-                    )
-                } else if search_changed {
-                    (
-                        "query_change",
-                        format!(
-                            "URL search query changed to '{}'",
-                            if after_search.is_empty() { "(empty)" } else { &after_search }
-                        ),
-                    )
-                } else if let Some(alert) = &native_alert {
-                    (
-                        "native_dialog",
-                        format!("native browser dialog intercepted: {alert}"),
-                    )
-                } else if after_alerts.len() > before_alerts.len() || !new_alerts.is_empty() {
-                    let shown = new_alerts
-                        .first()
-                        .cloned()
-                        .or_else(|| after_alerts.first().cloned())
-                        .unwrap_or_default();
-                    (
-                        "toast_notification",
-                        format!("notification/toast displayed: \"{shown}\""),
-                    )
-                } else if cdp_dom_state_bool(&before, "hasTable")
-                    && cdp_dom_state_bool(&after, "hasTable")
-                    && cdp_dom_state_count(&before, "tableRowsCount")
-                        != cdp_dom_state_count(&after, "tableRowsCount")
-                {
-                    (
-                        "table_update",
-                        format!(
-                            "table updated (rows changed from {} to {})",
-                            cdp_dom_state_count(&before, "tableRowsCount"),
-                            cdp_dom_state_count(&after, "tableRowsCount")
-                        ),
-                    )
-                } else if url_changed {
-                    ("query_change", format!("URL updated to '{after_url}'"))
-                } else {
-                    ("none", "no visible view transition detected".to_string())
-                };
-                let after_fields = cdp_dom_state_list(&after, "formFields");
-                let summary = cdp_format_transition_summary(
-                    diff_type,
-                    &description,
-                    url_changed,
-                    &before_url,
-                    &after_url,
-                    &before_mode,
-                    &after_mode,
-                    form_opened,
-                    &after_fields,
-                    &after_alerts,
-                );
+                let summary = cdp_diff_dom_transition(&tid, action_ts, &before, &after);
                 // Refresh snapshot store (TS: only when fresh non-empty).
                 if let Ok(s_res) = client.call(
                     "Runtime.evaluate",
@@ -14299,10 +15430,12 @@ pub(crate) fn execute_control_chrome_cdp(
                         None => Vec::new(),
                     };
                     if !fresh.is_empty() {
-                        cdp_snapshot_store_set(port, &tid, fresh);
+                        cdp_snapshot_store_set_scoped(port, &tid, agent_id_opt.as_deref(), fresh);
                     }
                 }
-                let available = cdp_snapshot_get(port, &tid).map(|v| v.len()).unwrap_or(0);
+                let available = cdp_snapshot_get_scoped(port, &tid, agent_id_opt.as_deref())
+                    .map(|v| v.len())
+                    .unwrap_or(0);
                 let text_str = if parsed.text.is_empty() {
                     String::new()
                 } else {
@@ -14317,7 +15450,7 @@ pub(crate) fn execute_control_chrome_cdp(
                 let (mut client, _tid, _title) =
                     cdp_page_client(port, target_id_opt.as_deref())?;
                 let selector = field_str("selector");
-                if selector.trim().is_empty() || selector.chars().count() > 1000 {
+                if selector.trim().is_empty() || utf16_len(&selector) > 1000 {
                     return Ok(
                         "control_chrome_cdp failed: highlight_target requires a CSS selector (1-1000 characters)."
                             .to_string(),
@@ -14351,11 +15484,9 @@ pub(crate) fn execute_control_chrome_cdp(
                     .cloned()
                     .unwrap_or(Value::Null)
                     .to_string();
-                let rect_json = value
-                    .get("rect")
-                    .cloned()
-                    .unwrap_or(Value::Null)
-                    .to_string();
+                let rect_json = cdp_highlight_rect_json(
+                    &value.get("rect").cloned().unwrap_or(Value::Null),
+                );
                 Ok(format!(
                     "{{\"status\":\"highlighted\",\"tag\":{tag_json},\"rect\":{rect_json}}}"
                 ))
@@ -14396,7 +15527,7 @@ pub(crate) fn execute_control_chrome_cdp(
                     return Ok(format!(
                         "control_chrome_cdp: {} failed: {}",
                         command,
-                        error_text.chars().take(1000).collect::<String>()
+                        take_utf16(error_text, 1000)
                     ));
                 }
                 let result = res.pointer("/result/value").cloned().unwrap_or(Value::Null);
@@ -14425,10 +15556,10 @@ pub(crate) fn execute_control_chrome_cdp(
                     })
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| "current page".to_string());
-                let body = if formatted.chars().count() > max_chars {
+                let body = if utf16_len(&formatted) > max_chars {
                     format!(
                         "{}\n… [truncated at {} characters]",
-                        formatted.chars().take(max_chars).collect::<String>(),
+                        take_utf16(&formatted, max_chars),
                         max_chars
                     )
                 } else {
@@ -14475,7 +15606,7 @@ pub(crate) fn execute_control_chrome_cdp(
                 let suffix = if include_b64 {
                     format!(
                         "Base64 (limited to 1,000,000 chars):\n{}",
-                        data.chars().take(1_000_000).collect::<String>()
+                        take_utf16(&data, 1_000_000)
                     )
                 } else {
                     "Binary payload omitted by default.".to_string()
@@ -14525,10 +15656,15 @@ pub(crate) fn execute_control_chrome_cdp(
                 let drop_dwell = num_opt(&["drop_dwell_ms", "dropDwellMs"]).unwrap_or(60);
                 let visual = field("visualCursor") != Value::Bool(false)
                     && field("visual") != Value::Bool(false);
+                let cursor_id = agent_id_opt.as_deref().unwrap_or("legacy");
                 let drag_name = {
                     let n = field_str("cursorName");
                     if n.trim().is_empty() {
-                        "SuperAgent".to_string()
+                        if cursor_id == "legacy" {
+                            "SuperAgent".to_string()
+                        } else {
+                            cursor_id.to_string()
+                        }
                     } else {
                         n
                     }
@@ -14547,6 +15683,7 @@ pub(crate) fn execute_control_chrome_cdp(
                     tgt_sel.as_deref(),
                     visual,
                     &drag_name,
+                    cursor_id,
                 )?;
                 Ok(format!(
                     "control_chrome_cdp: dragged successfully from {src_desc} to {tgt_desc} in {total_steps} trajectory steps [mode: {mode}]."
@@ -14566,7 +15703,15 @@ pub(crate) fn execute_control_chrome_cdp(
         }
     })();
     match run {
-        Ok(text) => {
+        Ok(mut text) => {
+            if command != "screenshot" && cdp_screenshot_attachment_requested(&field) {
+                if let Some(suffix) =
+                    cdp_try_attach_screenshot(req, port, target_id_opt.as_deref(), &field)
+                {
+                    text.push_str("\n\n");
+                    text.push_str(&suffix);
+                }
+            }
             // Best-effort action journal (TS appends only on success categories).
             if let Some(agent) = agent_id_opt.as_deref() {
                 let action = match command.as_str() {
@@ -14597,13 +15742,13 @@ pub(crate) fn execute_control_chrome_cdp(
                             {
                                 if cdp_rec_has_active(&target_key, &actor_id) {
                                     let position = if action == "move_cursor" {
-                                        Some(cdp_cursor_get(&tid))
+                                        Some(cdp_cursor_get_for(&tid, agent))
                                     } else {
                                         None
                                     };
                                     let binding = if action == "click" {
                                         let sel = field_str("selector");
-                                        if !sel.is_empty() && sel.chars().count() <= 500 {
+                                        if !sel.is_empty() && utf16_len(&sel) <= 500 {
                                             Some((sel, url.clone()))
                                         } else {
                                             None
@@ -14691,6 +15836,7 @@ fn chrome_user_data_path() -> String {
 }
 
 #[derive(Clone)]
+#[allow(dead_code)]
 struct ChromeProfileInfo {
     directory_name: String,
     name: String,
@@ -14703,9 +15849,23 @@ fn detect_chrome_profiles(
     custom_user_data_path: Option<&str>,
     allow_directory_fallback: bool,
 ) -> Vec<ChromeProfileInfo> {
+    const PROFILES_CACHE_TTL_MS: i64 = 30_000;
     let user_data_path = custom_user_data_path
         .map(|s| s.to_string())
         .unwrap_or_else(chrome_user_data_path);
+    let cache_key = (user_data_path.clone(), allow_directory_fallback);
+    let now = now_ms_i64();
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<(String, bool), (i64, Vec<ChromeProfileInfo>)>>,
+    > = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Ok(g) = cache.lock() {
+        if let Some((ts, cached)) = g.get(&cache_key) {
+            if now - *ts < PROFILES_CACHE_TTL_MS {
+                return cached.clone();
+            }
+        }
+    }
     let mut profiles: Vec<ChromeProfileInfo> = Vec::new();
     let local_state_path = format!("{user_data_path}/Local State");
     let read_result: Result<Value, String> = (|| {
@@ -14784,6 +15944,9 @@ fn detect_chrome_profiles(
                 }
             }
         }
+    }
+    if let Ok(mut g) = cache.lock() {
+        g.insert(cache_key, (now, profiles.clone()));
     }
     profiles
 }
@@ -15593,7 +16756,7 @@ pub(crate) fn execute_launch_chrome_profile(
                 u.to_string()
             }
         };
-        if plan_url.chars().count() > 2048 {
+        if utf16_len(&plan_url) > 2048 {
             return fail("MANAGED_CDP_INVALID_URL: URL exceeds 2048 characters.".to_string());
         }
         if plan_url != "about:blank" {
@@ -16732,6 +17895,17 @@ fn vis_screenshot(client: &mut CdpClient) -> Result<String, String> {
 }
 
 fn vis_click_at(client: &mut CdpClient, x: f64, y: f64) -> Result<(), String> {
+    let _ = cdp_dispatch_mouse_move(
+        client,
+        "vision",
+        (x - 16.0, y - 10.0),
+        (x, y),
+        Some(4),
+        6,
+        false,
+        "vision",
+        "legacy",
+    );
     for ty in ["mousePressed", "mouseReleased"] {
         client.call(
             "Input.dispatchMouseEvent",
@@ -17101,40 +18275,11 @@ fn vis_diff(before_b64: &str, after_b64: &str) -> (bool, f64) {
     // Fallback byte-diff approximation (slice has no PIL diff endpoint when
     // the daemon is down).
     let decode = |s: &str| -> Vec<u8> {
+        use base64::Engine as _;
         let cleaned: String = s.chars().filter(|c| !c.is_whitespace()).collect();
-        let mut out = Vec::new();
-        let bytes = cleaned.as_bytes();
-        let mut i = 0;
-        let val = |b: u8| -> Option<u8> {
-            match b {
-                b'A'..=b'Z' => Some(b - b'A'),
-                b'a'..=b'z' => Some(b - b'a' + 26),
-                b'0'..=b'9' => Some(b - b'0' + 52),
-                b'+' => Some(62),
-                b'/' => Some(63),
-                b'=' => Some(0),
-                _ => None,
-            }
-        };
-        while i + 4 <= bytes.len() {
-            let (Some(a), Some(b), Some(c), Some(d)) = (
-                val(bytes[i]),
-                val(bytes[i + 1]),
-                val(bytes[i + 2]),
-                val(bytes[i + 3]),
-            ) else {
-                break;
-            };
-            out.push((a << 2) | (b >> 4));
-            if bytes[i + 2] != b'=' {
-                out.push(((b & 0xf) << 4) | (c >> 2));
-            }
-            if bytes[i + 3] != b'=' {
-                out.push(((c & 0x3) << 6) | d);
-            }
-            i += 4;
-        }
-        out
+        base64::engine::general_purpose::STANDARD
+            .decode(cleaned.as_bytes())
+            .unwrap_or_default()
     };
     let a = decode(before_b64);
     let b = decode(after_b64);
@@ -17438,7 +18583,7 @@ pub(crate) fn execute_control_chrome_vision(args: &Value) -> (String, bool) {
                         text_hint,
                         vis_fmt_num(cx),
                         vis_fmt_num(cy),
-                        text_value.chars().count()
+                        utf16_len(&text_value)
                     ));
                 }
                 let mut diff_feedback = String::new();
@@ -17574,7 +18719,7 @@ pub(crate) fn execute_control_chrome_vision(args: &Value) -> (String, bool) {
                     label_hint,
                     vis_fmt_num(cx),
                     vis_fmt_num(cy),
-                    typed.chars().count()
+                    utf16_len(&typed)
                 ))
             }
             "verify_visual_state" => {
@@ -17719,7 +18864,7 @@ fn vis_code_failure(code: &str, message: &str) -> String {
     format!(
         "VISION_TO_CODE_FAILED [{}]: {}\n\nLocal prerequisites:\n- UI detection: `bun scripts/setup-vision-venv.ts --download-model` (one-time ~510 MB) or `python scripts/vision_server.py 8095`.\n- Text recognition: pinned PP-OCRv6 under `~/.superagent-r/models/pdf-ocr-v6` with the `pdf-ocr-rapid` venv.\n- Never retry in a loop; if a prerequisite is missing, report it to the user instead of downloading silently.",
         code,
-        message.chars().take(600).collect::<String>()
+        take_utf16(&message, 600)
     )
 }
 
@@ -18228,6 +19373,11 @@ pub(crate) fn execute_stop_browser_runtime(
     if !allowed && !ask_permission(req, tc, args, description, false) {
         return ("Permission denied by user".to_string(), true);
     }
+    let _lifecycle_guard = cdp_coord_acquire_cross_process_lock(&format!("browser_runtime_{port_u16}"), 2_000)
+        .map_err(|e| format!("Could not stop browser on port {port}: {e}"));
+    let Ok(_guard) = _lifecycle_guard else {
+        return (_lifecycle_guard.err().unwrap_or_default(), true);
+    };
     chrome_kill_pid(pid, false);
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(3000);
     let mut exited = false;
@@ -18238,6 +19388,7 @@ pub(crate) fn execute_stop_browser_runtime(
         }
         std::thread::sleep(std::time::Duration::from_millis(150));
     }
+    let reg_path = Path::new(&current_config().config_dir).join("process-registry-v1.json");
     if !exited {
         if !chrome_pid_matches_debug_port(pid, port_u16) {
             return (
@@ -18249,6 +19400,7 @@ pub(crate) fn execute_stop_browser_runtime(
             );
         }
         chrome_kill_pid(pid, true);
+        let _ = record_browser_supervisor_exit(&reg_path, port_u16, pid, 137, "SIGKILL", now_ms_i64());
         return (
             format!(
                 "Stopped browser on port {}: Browser process (PID {}) force-terminated after 3000ms.",
@@ -18257,6 +19409,7 @@ pub(crate) fn execute_stop_browser_runtime(
             false,
         );
     }
+    let _ = record_browser_supervisor_exit(&reg_path, port_u16, pid, 0, "SIGTERM", now_ms_i64());
     (
         format!(
             "Stopped browser on port {}: Browser process (PID {}) terminated gracefully.",
@@ -18266,11 +19419,94 @@ pub(crate) fn execute_stop_browser_runtime(
     )
 }
 
+/// Monotonic terminal update for `<config_dir>/process-registry-v1.json`
+/// matching `ProcessRegistry.reconcileRecordPair` (`processRegistry.ts:281-305`).
+fn record_browser_supervisor_exit(
+    registry_path: &Path,
+    port: u16,
+    pid: u32,
+    exit_code: i64,
+    signal: &str,
+    now_ms: i64,
+) -> bool {
+    let Ok(raw) = std::fs::read_to_string(registry_path) else {
+        return false;
+    };
+    let Ok(mut parsed) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    if parsed.get("version").and_then(|v| v.as_i64()) != Some(1) {
+        return false;
+    }
+    let port_flag = format!("--remote-debugging-port={port}");
+    let mut changed = false;
+    if let Some(records) = parsed.get_mut("records").and_then(|v| v.as_array_mut()) {
+        for rec in records.iter_mut() {
+            let state = rec.get("state").and_then(|v| v.as_str()).unwrap_or("");
+            // Monotonic terminal invariant: never overwrite an already-terminal state.
+            if matches!(state, "exited" | "failed" | "terminated") {
+                continue;
+            }
+            let pid_match = rec.get("pid").and_then(|v| v.as_u64()) == Some(pid as u64);
+            let port_match = rec
+                .get("sanitizedArgs")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|a| a.as_str())
+                        .any(|a| a == port_flag || a.contains(&port_flag))
+                })
+                .unwrap_or(false);
+            if pid_match && port_match {
+                if let Some(obj) = rec.as_object_mut() {
+                    let final_state = if signal == "SIGKILL" { "terminated" } else { "exited" };
+                    obj.insert("state".to_string(), Value::String(final_state.to_string()));
+                    obj.insert("exitCode".to_string(), Value::from(exit_code));
+                    obj.insert("signal".to_string(), Value::String(signal.to_string()));
+                    obj.insert("exitedAt".to_string(), Value::from(now_ms));
+                    obj.insert("updatedAt".to_string(), Value::from(now_ms));
+                    obj.insert(
+                        "terminalObservation".to_string(),
+                        serde_json::json!({
+                            "observedAt": now_ms,
+                            "exitCode": exit_code,
+                            "signal": signal,
+                            "source": "sa-core.stop_browser_runtime"
+                        }),
+                    );
+                    changed = true;
+                }
+            }
+        }
+    }
+    if !changed {
+        return false;
+    }
+    if let Some(root) = parsed.as_object_mut() {
+        root.insert("updatedAt".to_string(), Value::from(now_ms));
+    }
+    let tmp = registry_path.with_extension(format!("tmp.{}", std::process::id()));
+    let Ok(bytes) = serde_json::to_string_pretty(&parsed) else {
+        return false;
+    };
+    if std::fs::write(&tmp, bytes).is_ok() {
+        if std::fs::rename(&tmp, registry_path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return false;
+        }
+        return true;
+    }
+    false
+}
+
 #[cfg(test)]
 mod cdp_auto_launch_tests {
     use super::{
-        cdp_auto_launch_allowed, cdp_http_get_json, cdp_snapshot_get, cdp_snapshot_store_set,
-        process_start_time_ms, CDP_PORT_CLOSED_MSG,
+        cdp_archive_append_line, cdp_archive_flush, cdp_auto_launch_allowed,
+        cdp_highlight_rect_json, cdp_http_get_json, cdp_screenshot_attachment_requested,
+        cdp_snapshot_get, cdp_snapshot_store_set, cdp_term_lock_acquire_at,
+        cdp_term_lock_path, cdp_term_lock_release_at, parse_etime_seconds,
+        parse_proc_start_time_ms, process_start_time_ms, CDP_PORT_CLOSED_MSG,
     };
 
     #[test]
@@ -18315,5 +19551,625 @@ mod cdp_auto_launch_tests {
             cdp_snapshot_get(9323, &target).unwrap()[0]["marker"],
             "port-b"
         );
+        // Agent-scoped snapshots must stay isolated on the same port and target.
+        super::cdp_snapshot_store_set_scoped(
+            9322,
+            &target,
+            Some("agent-a"),
+            vec![serde_json::json!({"marker": "agent-a"})],
+        );
+        super::cdp_snapshot_store_set_scoped(
+            9322,
+            &target,
+            Some("agent-b"),
+            vec![serde_json::json!({"marker": "agent-b"})],
+        );
+        assert_eq!(
+            super::cdp_snapshot_get_scoped(9322, &target, Some("agent-a")).unwrap()[0]["marker"],
+            "agent-a"
+        );
+        assert_eq!(
+            super::cdp_snapshot_get_scoped(9322, &target, Some("agent-b")).unwrap()[0]["marker"],
+            "agent-b"
+        );
     }
+
+    #[test]
+    fn highlight_rect_json_preserves_ts_key_order() {
+        let rect = serde_json::json!({"height": 40, "width": 30, "y": 20, "x": 10});
+        assert_eq!(
+            cdp_highlight_rect_json(&rect),
+            "{\"x\":10,\"y\":20,\"width\":30,\"height\":40}"
+        );
+    }
+
+    #[test]
+    fn archive_async_writer_preserves_order_and_flushes() {
+        let dir = std::env::temp_dir().join(format!("sa-u175-queue-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_s = dir.to_string_lossy().replace('\\', "/");
+        for i in 0..50 {
+            cdp_archive_append_line(&dir_s, "transcript.jsonl", &serde_json::json!({"i": i}));
+        }
+        cdp_archive_flush();
+        let text = std::fs::read_to_string(dir.join("transcript.jsonl")).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 50);
+        assert_eq!(lines[0], "{\"i\":0}");
+        assert_eq!(lines[49], "{\"i\":49}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn screenshot_attachment_flag_matches_ts_truthy_fields() {
+        let on = |key: &str| {
+            if key == "screenshot" {
+                serde_json::json!(true)
+            } else {
+                serde_json::Value::Null
+            }
+        };
+        assert!(cdp_screenshot_attachment_requested(&on));
+        let off = |_key: &str| serde_json::Value::Null;
+        assert!(!cdp_screenshot_attachment_requested(&off));
+        let auto = |key: &str| {
+            if key == "autoScreenshot" {
+                serde_json::json!(true)
+            } else {
+                serde_json::Value::Null
+            }
+        };
+        assert!(cdp_screenshot_attachment_requested(&auto));
+    }
+
+    #[test]
+    fn unix_process_start_time_parsers_match_proc_and_ps_formats() {
+        let mut fields = vec!["S".to_string()];
+        fields.extend((0..18).map(|i| i.to_string()));
+        fields.push("100".to_string());
+        let stat = format!("123 (chrome --type=renderer) {}", fields.join(" "));
+        assert_eq!(parse_proc_start_time_ms(&stat, 1000), Some(1_001_000));
+        assert_eq!(parse_etime_seconds("01:02"), Some(62));
+        assert_eq!(parse_etime_seconds("02:03:04"), Some(7_384));
+        assert_eq!(parse_etime_seconds("1-02:03:04"), Some(93_784));
+        assert_eq!(parse_etime_seconds(""), None);
+    }
+
+    #[test]
+    fn terminal_writer_lock_is_exclusive_and_releasable() {
+        let dir = std::env::temp_dir().join(format!("sa-u174-term-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = cdp_term_lock_path(&dir.to_string_lossy(), "port9222:target-1");
+        assert!(cdp_term_lock_acquire_at(&path).is_ok());
+        assert!(cdp_term_lock_acquire_at(&path).is_err());
+        cdp_term_lock_release_at(&path);
+        assert!(cdp_term_lock_acquire_at(&path).is_ok());
+        cdp_term_lock_release_at(&path);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn persistent_pool_reuses_socket_and_pumps_idle_events() {
+        use super::{
+            cdp_connect, cdp_debug_captures, cdp_ensure_pool_pump, cdp_file_chooser_set_armed,
+            cdp_file_chooser_take, cdp_pool_evict, cdp_pool_take, CdpCaptureState,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_srv = accepts.clone();
+        let (push_tx, push_rx) = std::sync::mpsc::channel::<()>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+
+        let srv = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            accepts_srv.fetch_add(1, Ordering::SeqCst);
+            let mut ws = tungstenite::accept(stream).unwrap();
+            // Answer Page.enable then push idle console + fileChooserOpened events.
+            push_rx.recv().unwrap();
+            let console_ev = serde_json::json!({
+                "method": "Runtime.consoleAPICalled",
+                "params": {"type": "log", "args": [{"type": "string", "value": "idle-msg"}]}
+            })
+            .to_string();
+            ws.send(tungstenite::Message::Text(console_ev.into())).unwrap();
+            let chooser_ev = serde_json::json!({
+                "method": "Page.fileChooserOpened",
+                "params": {"frameId": "f1", "mode": "selectSingle", "backendNodeId": 42}
+            })
+            .to_string();
+            ws.send(tungstenite::Message::Text(chooser_ev.into())).unwrap();
+            let _ = done_rx.recv();
+            let _ = ws.close(None);
+        });
+
+        let tid = format!("pool_tid_{}", std::process::id());
+        let ws_url = format!("ws://127.0.0.1:{port}/devtools/page/{tid}");
+        cdp_debug_captures().lock().unwrap().insert(
+            tid.clone(),
+            CdpCaptureState {
+                active: true,
+                events: Vec::new(),
+                requests: std::collections::HashMap::new(),
+            },
+        );
+        cdp_file_chooser_set_armed(&tid, true);
+        cdp_ensure_pool_pump();
+
+        // First connection goes into the pool on drop.
+        {
+            let mut client = cdp_connect(&ws_url).unwrap();
+            client.port = port;
+            client.target_id = tid.clone();
+            client.pooled = true;
+        }
+        // Re-acquiring from the pool must reuse the exact same WebSocket (1 accept).
+        {
+            let reused = cdp_pool_take(port, &tid, &ws_url);
+            assert!(reused.is_some(), "pooled CDP socket should be reused");
+            assert_eq!(accepts.load(Ordering::SeqCst), 1);
+        }
+        // While idle, trigger server-pushed events; pool pump must capture both.
+        push_tx.send(()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut got_console = false;
+        let mut got_chooser = false;
+        while std::time::Instant::now() < deadline && !(got_console && got_chooser) {
+            if !got_console {
+                let cap = cdp_debug_captures().lock().unwrap();
+                if let Some(st) = cap.get(&tid) {
+                    got_console = st
+                        .events
+                        .iter()
+                        .any(|e| e["kind"] == "console" && e.to_string().contains("idle-msg"));
+                }
+            }
+            if !got_chooser {
+                if let Some(ev) = cdp_file_chooser_take(&tid) {
+                    assert_eq!(ev.backend_node_id, Some(42));
+                    assert_eq!(ev.frame_id.as_deref(), Some("f1"));
+                    assert_eq!(ev.mode.as_deref(), Some("selectSingle"));
+                    got_chooser = true;
+                }
+            }
+            if !(got_console && got_chooser) {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+        }
+        assert!(got_console, "pool pump should capture idle Runtime.consoleAPICalled");
+        assert!(got_chooser, "pool pump should capture idle Page.fileChooserOpened");
+
+        cdp_pool_evict(port, &tid);
+        cdp_debug_captures().lock().unwrap().remove(&tid);
+        let _ = done_tx.send(());
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn frame_actions_respect_paused_coordinator_lease() {
+        use super::{cdp_coord_assert_frame_allowed, cdp_coord_key, cdp_coord_lock, cdp_coord_save};
+        let port = 9444u16;
+        let tid = format!("u168_frame_{}", std::process::id());
+        let key = cdp_coord_key(port, &tid);
+        assert!(cdp_coord_assert_frame_allowed(port, &tid, None, None).is_ok());
+        let session = serde_json::json!({
+            "key": key,
+            "port": port,
+            "targetId": tid,
+            "agentId": "owner-1",
+            "tokenHash": "deadbeef",
+            "expiresAt": crate::rune_natives::now_ms_i64() + 60_000,
+            "paused": true,
+            "participants": [{"agentId": "owner-1", "role": "owner"}],
+        });
+        {
+            let _g = cdp_coord_lock().lock().unwrap();
+            cdp_coord_save(&session).unwrap();
+        }
+        let err = cdp_coord_assert_frame_allowed(port, &tid, None, None).unwrap_err();
+        assert!(err.contains("paused"), "{err}");
+        let _ = std::fs::remove_file(super::cdp_coord_file(&key));
+    }
+
+    #[test]
+    fn multi_actor_cursors_have_distinct_ids_colors_and_positions() {
+        use super::{
+            cdp_cursor_color, cdp_cursor_dom_id, cdp_cursor_get_for, cdp_cursor_overlay_js,
+            cdp_cursor_set_for,
+        };
+        assert_eq!(cdp_cursor_dom_id("legacy"), "__superagent_virtual_cursor__");
+        assert_eq!(cdp_cursor_color("legacy"), "#1d4ed8");
+        assert_eq!(
+            cdp_cursor_dom_id("agent a/1"),
+            "__superagent_virtual_cursor__agent%20a%2F1"
+        );
+        let c1 = cdp_cursor_color("agent-alpha");
+        let c2 = cdp_cursor_color("agent-alpha");
+        let c3 = cdp_cursor_color("agent-beta");
+        assert_eq!(c1, c2);
+        assert!(super::CDP_CURSOR_COLORS.contains(&c1));
+        assert!(super::CDP_CURSOR_COLORS.contains(&c3));
+
+        let js = cdp_cursor_overlay_js("Alpha Agent", "agent-alpha");
+        assert!(js.contains("__superagent_virtual_cursor__agent-alpha"));
+        assert!(js.contains(c1));
+        assert!(js.contains("data-superagent-cursor-avatar"));
+        assert!(js.contains("\"AA\""));
+
+        let tid = format!("u154_tab_{}", std::process::id());
+        cdp_cursor_set_for(&tid, "agent-alpha", (12.0, 34.0));
+        cdp_cursor_set_for(&tid, "agent-beta", (56.0, 78.0));
+        assert_eq!(cdp_cursor_get_for(&tid, "agent-alpha"), (12.0, 34.0));
+        assert_eq!(cdp_cursor_get_for(&tid, "agent-beta"), (56.0, 78.0));
+        assert_eq!(cdp_cursor_get_for(&tid, "legacy"), (400.0, 300.0));
+    }
+
+    #[test]
+    fn click_highlight_check_and_transition_diff_work() {
+        use super::{cdp_check_highlight_rect_value, cdp_diff_dom_transition};
+        let ok_val = serde_json::json!({
+            "ok": true,
+            "rect": { "x": 10.0, "y": 20.0, "width": 100.0, "height": 40.0 }
+        });
+        let rect = cdp_check_highlight_rect_value(&ok_val, None, None).unwrap();
+        assert!(cdp_check_highlight_rect_value(&ok_val, Some(&rect), Some((60.0, 40.0))).is_ok());
+
+        let drifted = serde_json::json!({
+            "ok": true,
+            "rect": { "x": 20.0, "y": 20.0, "width": 100.0, "height": 40.0 }
+        });
+        assert!(cdp_check_highlight_rect_value(&drifted, Some(&rect), None)
+            .unwrap_err()
+            .contains("geometry changed"));
+        assert!(cdp_check_highlight_rect_value(&ok_val, Some(&rect), Some((70.0, 40.0)))
+            .unwrap_err()
+            .contains("moved away"));
+
+        let before = serde_json::json!({
+            "url": "https://example.test/list",
+            "pathname": "/list",
+            "search": "",
+            "viewMode": "table_list_view",
+            "hasModal": false,
+            "hasDrawer": false,
+            "hasForm": false,
+            "hasTable": true,
+            "tableRowsCount": 3,
+            "formInputsCount": 0,
+            "alerts": [],
+            "formFields": []
+        });
+        let after = serde_json::json!({
+            "url": "https://example.test/list",
+            "pathname": "/list",
+            "search": "",
+            "viewMode": "table_list_view",
+            "hasModal": true,
+            "modalTitle": "Confirm",
+            "hasDrawer": false,
+            "hasForm": false,
+            "hasTable": true,
+            "tableRowsCount": 3,
+            "formInputsCount": 0,
+            "alerts": [],
+            "formFields": []
+        });
+        let summary = cdp_diff_dom_transition("u133-no-dialogs", 0, &before, &after);
+        assert!(summary.contains("MODAL_DIALOG"), "{summary}");
+        assert!(summary.contains("Confirm"), "{summary}");
+    }
+
+    #[test]
+    fn workspace_extractors_match_ts_fields_and_all_sheets() {
+        let sheets_true = super::ws_sheets_js(true);
+        let sheets_false = super::ws_sheets_js(false);
+        assert!(sheets_true.contains("const shouldReadAllSheets = true;"));
+        assert!(sheets_false.contains("const shouldReadAllSheets = false;"));
+        assert!(!sheets_true.contains("__SA_ALL_SHEETS_BOOL__"));
+        assert!(sheets_true.contains("mergedRanges"));
+        assert!(sheets_true.contains("sheetTabs"));
+        assert!(super::WS_SLIDES_JS.contains("verificationScopes"));
+        assert!(super::WS_DOCS_JS.contains("binaryReference"));
+        assert!(super::WS_DRIVE_JS.contains("reachedEnd"));
+        assert!(super::WS_FORMS_JS.contains("formMode"));
+        assert!(super::WS_FORMS_JS.contains("options"));
+    }
+
+    #[test]
+    fn cursor_presence_publish_read_ttl_and_remove() {
+        let dir = std::env::temp_dir().join(format!("sa_cp_u172_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::env::set_var("SUPERAGENT_CDP_SESSION_DIR", &dir);
+        let generation = "11111111-2222-3333-4444-555555555555";
+        let now = crate::rune_natives::now_ms_i64();
+        let event = serde_json::json!({
+            "port": 9222,
+            "targetId": "tab_abc",
+            "actorId": "agent-1",
+            "generation": generation,
+            "kind": "click",
+            "at": now,
+            "x": 120.5,
+            "y": 44.0,
+        });
+        super::cdp_cursor_presence_publish(&event).unwrap();
+        let sessions = vec![serde_json::json!({
+            "port": 9222,
+            "targetId": "tab_abc",
+            "generation": generation,
+            "participants": [{"agentId": "agent-1", "role": "owner"}],
+        })];
+        let live = super::cdp_cursor_presence_read(&sessions, now);
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0]["kind"], "click");
+        // Expired >30s ago must be filtered out.
+        assert!(super::cdp_cursor_presence_read(&sessions, now + 35_000).is_empty());
+        super::cdp_cursor_presence_remove(9222, "tab_abc", "agent-1");
+        assert!(super::cdp_cursor_presence_read(&sessions, now).is_empty());
+        std::env::remove_var("SUPERAGENT_CDP_SESSION_DIR");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tab_indicator_js_and_cross_process_lock_work() {
+        let show = super::build_cdp_tab_indicator_js("show", crate::rune_natives::now_ms_i64() + 60_000);
+        assert!(show.contains("SuperAgent Working..."));
+        assert!(show.contains(super::CDP_TAB_PREFIX));
+        assert!(show.contains(super::CDP_PILL_HOST_ID));
+        let hide = super::build_cdp_tab_indicator_js("hide", 0);
+        assert!(hide.contains("\"hide\""));
+
+        let dir = std::env::temp_dir().join(format!("sa_lock_u172_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::env::set_var("SUPERAGENT_CDP_SESSION_DIR", &dir);
+        let key = "test_key_u172";
+        {
+            let guard = super::cdp_coord_acquire_cross_process_lock(key, 500).unwrap();
+            assert!(guard.lock_dir.is_dir());
+            assert!(super::cdp_coord_acquire_cross_process_lock(key, 60).is_err());
+        }
+        assert!(!dir.join("locks").join(format!("{key}.lock")).exists());
+        std::env::remove_var("SUPERAGENT_CDP_SESSION_DIR");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn browser_supervisor_registry_lookup_matches_pid_and_port() {
+        let dir = std::env::temp_dir().join(format!("sa_brow_reg_u163_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let reg = dir.join("process-registry-v1.json");
+        let data = serde_json::json!({
+            "version": 1,
+            "updatedAt": 1,
+            "runtimeGeneration": "g1",
+            "records": [
+                {
+                    "recordId": "sp_proc_exited",
+                    "pid": 4242,
+                    "component": "browser-runtime",
+                    "state": "exited",
+                    "sanitizedArgs": ["--remote-debugging-port=9222"]
+                },
+                {
+                    "recordId": "sp_proc_active_9223",
+                    "pid": 5151,
+                    "component": "chrome-browser",
+                    "state": "running",
+                    "sanitizedArgs": ["--remote-debugging-port=9223"]
+                }
+            ]
+        });
+        std::fs::write(&reg, data.to_string()).unwrap();
+        assert!(super::lookup_browser_supervisor_record(&reg, 9222, Some(4242)).is_none());
+        let found = super::lookup_browser_supervisor_record(&reg, 9223, None).unwrap();
+        assert_eq!(found.0, "sp_proc_active_9223");
+        assert_eq!(found.1, "running");
+        assert_eq!(found.2, "chrome-browser");
+        assert!(super::record_browser_supervisor_exit(&reg, 9223, 5151, 0, "SIGTERM", 9999));
+        assert!(super::lookup_browser_supervisor_record(&reg, 9223, Some(5151)).is_none());
+        // Already terminal: monotonic invariant prevents overwriting.
+        assert!(!super::record_browser_supervisor_exit(&reg, 9223, 5151, 137, "SIGKILL", 10000));
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&reg).unwrap()).unwrap();
+        assert_eq!(parsed["records"][1]["state"], "exited");
+        assert_eq!(parsed["records"][1]["signal"], "SIGTERM");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+fn cdp_check_highlight_rect_value(
+    value: &Value,
+    initial_rect: Option<&Value>,
+    point: Option<(f64, f64)>,
+) -> Result<Value, String> {
+    if value.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        let code = value
+            .get("code")
+            .and_then(|v| v.as_str())
+            .unwrap_or("HIGHLIGHT_UNAVAILABLE");
+        return Err(code.to_string());
+    }
+    let rect = value.get("rect").cloned().unwrap_or(Value::Null);
+    let num = |v: &Value, k: &str| v.get(k).and_then(|x| x.as_f64()).filter(|f| f.is_finite());
+    let (Some(x), Some(y), Some(w), Some(h)) = (
+        num(&rect, "x"),
+        num(&rect, "y"),
+        num(&rect, "width"),
+        num(&rect, "height"),
+    ) else {
+        return Err("CDP target rectangle unavailable before click.".to_string());
+    };
+    if let Some(prev) = initial_rect {
+        let drifted = ["x", "y", "width", "height"].iter().any(|k| {
+            match (num(&rect, k), num(prev, k)) {
+                (Some(a), Some(b)) => (a - b).abs() > 4.0,
+                _ => true,
+            }
+        });
+        if drifted {
+            return Err("CDP target geometry changed since highlight; action aborted.".to_string());
+        }
+    }
+    if let Some((px, py)) = point {
+        let cx = x + w / 2.0;
+        let cy = y + h / 2.0;
+        if (px - cx).abs() > 5.0 || (py - cy).abs() > 5.0 {
+            return Err("CDP target moved away from cursor; action aborted.".to_string());
+        }
+    }
+    Ok(rect)
+}
+
+fn cdp_verify_highlight_rect(
+    client: &mut CdpClient,
+    selector: &str,
+    initial_rect: Option<&Value>,
+    point: Option<(f64, f64)>,
+) -> Result<Value, String> {
+    let res = client.call(
+        "Runtime.evaluate",
+        serde_json::json!({"expression": cdp_build_highlight_js(selector, 1200), "returnByValue": true}),
+    )?;
+    let value = res.pointer("/result/value").cloned().unwrap_or(Value::Null);
+    cdp_check_highlight_rect_value(&value, initial_rect, point)
+}
+
+fn cdp_diff_dom_transition(tid: &str, action_ts: i64, before: &Value, after: &Value) -> String {
+    // Transition diff, including recent native-dialog records merged below.
+    let before_url = cdp_dom_state_str(before, "url");
+    let after_url = cdp_dom_state_str(after, "url");
+    let before_path = cdp_dom_state_str(before, "pathname");
+    let after_path = cdp_dom_state_str(after, "pathname");
+    let before_search = cdp_dom_state_str(before, "search");
+    let after_search = cdp_dom_state_str(after, "search");
+    let before_mode = cdp_dom_state_str(before, "viewMode");
+    let after_mode = cdp_dom_state_str(after, "viewMode");
+    let modal_opened = !cdp_dom_state_bool(before, "hasModal")
+        && cdp_dom_state_bool(after, "hasModal");
+    let drawer_opened = !cdp_dom_state_bool(before, "hasDrawer")
+        && cdp_dom_state_bool(after, "hasDrawer");
+    let form_opened = (!cdp_dom_state_bool(before, "hasForm")
+        && cdp_dom_state_bool(after, "hasForm"))
+        || (before_mode == "table_list_view" && after_mode == "form_view")
+        || (!cdp_dom_state_bool(before, "hasModal")
+            && cdp_dom_state_count(after, "formInputsCount")
+                > cdp_dom_state_count(before, "formInputsCount") + 1);
+    let before_alerts = cdp_dom_state_list(before, "alerts");
+    let mut after_alerts = cdp_dom_state_list(after, "alerts");
+    {
+        let recent = cdp_recent_dialogs(tid, action_ts);
+        if !recent.is_empty() {
+            let mut merged: Vec<String> =
+                recent.iter().map(cdp_format_dialog_entry).collect();
+            merged.extend(after_alerts.iter().cloned());
+            after_alerts = merged;
+        }
+    }
+    let new_alerts: Vec<String> = after_alerts
+        .iter()
+        .filter(|a| !before_alerts.contains(a))
+        .cloned()
+        .collect();
+    let native_alert = new_alerts
+        .iter()
+        .find(|a| a.starts_with("[NATIVE "))
+        .cloned();
+    let path_changed = before_path != after_path;
+    let search_changed = before_search != after_search;
+    let url_changed = before_url != after_url;
+    let (diff_type, description): (&str, String) = if modal_opened {
+        let title = cdp_dom_state_str(after, "modalTitle");
+        (
+            "modal_dialog",
+            format!(
+                "modal dialog opened{}",
+                if title.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (\"{title}\")")
+                }
+            ),
+        )
+    } else if form_opened {
+        let fields = cdp_dom_state_list(after, "formFields");
+        let field_summary = if fields.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", fields.iter().take(4).cloned().collect::<Vec<_>>().join(", "))
+        };
+        (
+            "full_page_form",
+            format!(
+                "full-page form view rendered with {} editable field(s){}",
+                cdp_dom_state_count(after, "formInputsCount"),
+                field_summary
+            ),
+        )
+    } else if drawer_opened {
+        ("drawer_panel", "slide-over drawer panel opened".to_string())
+    } else if path_changed {
+        (
+            "navigation",
+            format!("route navigated from '{before_path}' to '{after_path}'"),
+        )
+    } else if search_changed {
+        (
+            "query_change",
+            format!(
+                "URL search query changed to '{}'",
+                if after_search.is_empty() { "(empty)" } else { &after_search }
+            ),
+        )
+    } else if let Some(alert) = &native_alert {
+        (
+            "native_dialog",
+            format!("native browser dialog intercepted: {alert}"),
+        )
+    } else if after_alerts.len() > before_alerts.len() || !new_alerts.is_empty() {
+        let shown = new_alerts
+            .first()
+            .cloned()
+            .or_else(|| after_alerts.first().cloned())
+            .unwrap_or_default();
+        (
+            "toast_notification",
+            format!("notification/toast displayed: \"{shown}\""),
+        )
+    } else if cdp_dom_state_bool(before, "hasTable")
+        && cdp_dom_state_bool(after, "hasTable")
+        && cdp_dom_state_count(before, "tableRowsCount")
+            != cdp_dom_state_count(after, "tableRowsCount")
+    {
+        (
+            "table_update",
+            format!(
+                "table updated (rows changed from {} to {})",
+                cdp_dom_state_count(before, "tableRowsCount"),
+                cdp_dom_state_count(after, "tableRowsCount")
+            ),
+        )
+    } else if url_changed {
+        ("query_change", format!("URL updated to '{after_url}'"))
+    } else {
+        ("none", "no visible view transition detected".to_string())
+    };
+    let after_fields = cdp_dom_state_list(after, "formFields");
+    cdp_format_transition_summary(
+        diff_type,
+        &description,
+        url_changed,
+        &before_url,
+        &after_url,
+        &before_mode,
+        &after_mode,
+        form_opened,
+        &after_fields,
+        &after_alerts,
+    )
 }

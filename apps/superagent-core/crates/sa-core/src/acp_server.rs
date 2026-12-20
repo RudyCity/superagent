@@ -40,6 +40,7 @@ struct AcpSession {
     active_turn: bool,
 }
 
+#[allow(dead_code)]
 struct PendingPermission {
     core_permission_id: String,
     core_session: String,
@@ -390,11 +391,13 @@ impl AcpRuntime {
                 }
             }
             "session/new" => {
-                let workspace_path = params
+                let workspace_param = params
                     .get("workspacePath")
                     .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| self.config.workspace.clone());
+                    .map(|s| s.to_string());
+                let workspace_path = workspace_param.clone().unwrap_or_default();
+                let workspace_echo = workspace_param
+                    .unwrap_or_else(|| "__ACP_DEFAULT_WORKSPACE__".to_string());
                 let session_id = params
                     .get("sessionId")
                     .and_then(|v| v.as_str())
@@ -418,7 +421,7 @@ impl AcpRuntime {
                 let result_text = self.vm_call3(
                     "acp_session_new_result",
                     session_id.clone(),
-                    workspace_path,
+                    workspace_echo,
                     created_at.to_string(),
                 );
                 match result_text {
@@ -540,6 +543,7 @@ impl AcpRuntime {
 
     fn start_turn_thread(&mut self, acp_session: String, prompt_content: String) {
         let (core_port, token) = self.core_port.clone();
+        let default_workspace = self.config.workspace.clone();
         let (workspace, existing_core) = {
             let mut inner = self.inner.lock().unwrap();
             match inner.sessions.get_mut(&acp_session) {
@@ -552,8 +556,13 @@ impl AcpRuntime {
                 None => return,
             }
         };
+        let workspace = if workspace.is_empty() {
+            default_workspace
+        } else {
+            workspace
+        };
         {
-            let mut inner = self.inner.lock().unwrap();
+            let inner = self.inner.lock().unwrap();
             inner.cancelled_turns.lock().unwrap().remove(&acp_session);
         }
         let tx = self.trigger_tx.clone();
@@ -880,7 +889,7 @@ fn build_vm(script: &str) -> Result<Vm, String> {
     let runtime = Arc::new(context.runtime().map_err(|e| e.to_string())?);
     let mut sources = Sources::new();
     let source = Source::memory(script).map_err(|e| e.to_string())?;
-    sources.insert(source);
+    sources.insert(source).map_err(|e| e.to_string())?;
     let mut diagnostics = rune::Diagnostics::new();
     let prepared = rune::prepare(&mut sources)
         .with_context(&context)

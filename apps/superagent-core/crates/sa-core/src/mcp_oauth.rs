@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -939,7 +939,10 @@ impl DurableOAuthStore {
                 if existing.version != 1 || existing.mac != *expected_mac {
                     return Err("Stale OAuth writer: issuer state changed".to_string());
                 }
-                if self.sign(&existing.payload) != existing.mac {
+                let raw_payload = extract_payload_raw(&raw)
+                    .ok_or_else(|| "OAuth state integrity mismatch; refusal to overwrite".to_string())?;
+                let computed = hex_encode(&hmac_sha256(&self.key, raw_payload.as_bytes()));
+                if !constant_time_eq(&computed, &existing.mac) {
                     return Err("OAuth state integrity mismatch; refusal to overwrite".to_string());
                 }
             } else if self.last_committed_mac.is_some() {

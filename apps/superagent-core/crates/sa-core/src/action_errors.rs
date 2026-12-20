@@ -19,7 +19,7 @@ pub(crate) fn suggest_closest_action(value: &str, options: &[&str]) -> Option<St
                 dp[i][j] = if a_chars[i - 1] == b_chars[j - 1] {
                     dp[i - 1][j - 1]
                 } else {
-                    (dp[i - 1][j] + 1).min((dp[i][j - 1] + 1).min((dp[i - 1][j - 1] + 1)))
+                    (dp[i - 1][j] + 1).min((dp[i][j - 1] + 1).min(dp[i - 1][j - 1] + 1))
                 };
             }
         }

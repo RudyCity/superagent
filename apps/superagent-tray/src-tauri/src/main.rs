@@ -2553,7 +2553,29 @@ fn stage_native_binaries() {
         let tmp = bin_dir.join(format!(".{name}.{}.tmp", std::process::id()));
         if std::fs::copy(&src, &tmp).is_ok() {
             if std::fs::rename(&tmp, &dst).is_err() {
-                let _ = std::fs::remove_file(&tmp);
+                // On Windows a running .exe cannot be overwritten in-place,
+                // though it can usually be renamed aside to a .old backup.
+                let old = bin_dir.join(format!(".{name}.{}.old", std::process::id()));
+                let _ = std::fs::remove_file(&old);
+                if dst.exists() && std::fs::rename(&dst, &old).is_ok() {
+                    if std::fs::rename(&tmp, &dst).is_err() {
+                        let _ = std::fs::rename(&old, &dst);
+                        let _ = std::fs::remove_file(&tmp);
+                    }
+                } else {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            }
+        }
+        // Best-effort cleanup of stale rename-aside backups from earlier runs.
+        if let Ok(entries) = std::fs::read_dir(&bin_dir) {
+            let prefix = format!(".{name}.");
+            for entry in entries.flatten() {
+                if let Some(fname) = entry.file_name().to_str() {
+                    if fname.starts_with(&prefix) && fname.ends_with(".old") {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
             }
         }
     }

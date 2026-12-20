@@ -120,12 +120,65 @@ fn selfdev_record_injected(workspace: &str, session_id: &str, lessons: &[Value])
     }
 }
 
+const SELFDEV_CONFIG_VERSION: i64 = 1;
+
+/// Port of TS `src/core/selfdev/settings.ts:migratePersistedSelfDevConfig`.
+/// Returns `(migrated_config, needs_persist)`.
+fn migrate_persisted_selfdev_config(raw: Option<&Value>) -> (Value, bool) {
+    if let Some(obj) = raw.and_then(|v| v.as_object()) {
+        if obj
+            .get("configVersion")
+            .and_then(|v| v.as_i64())
+            .map(|ver| ver >= SELFDEV_CONFIG_VERSION)
+            .unwrap_or(false)
+        {
+            return (Value::Object(obj.clone()), false);
+        }
+        let explicit_opt_out = obj.get("userOptOut").and_then(|v| v.as_bool()) == Some(true);
+        let has_valid_legacy_enabled = match obj.get("enabled") {
+            None => true,
+            Some(Value::Bool(_)) => true,
+            Some(_) => false,
+        };
+        let enabled = if explicit_opt_out {
+            false
+        } else {
+            has_valid_legacy_enabled
+        };
+        let mut next = obj.clone();
+        next.insert("enabled".to_string(), Value::Bool(enabled));
+        next.insert("userOptOut".to_string(), Value::Bool(explicit_opt_out));
+        next.insert(
+            "configVersion".to_string(),
+            Value::Number(SELFDEV_CONFIG_VERSION.into()),
+        );
+        return (Value::Object(next), true);
+    }
+    let enabled = raw.is_none();
+    (
+        serde_json::json!({
+            "enabled": enabled,
+            "userOptOut": false,
+            "configVersion": SELFDEV_CONFIG_VERSION,
+        }),
+        true,
+    )
+}
+
 fn selfdev_config_full() -> (bool, bool, Option<String>) {
-    let raw = load_model_config_json();
-    let s = raw.get("settings").and_then(|x| x.get("selfdev")).cloned();
-    let Some(s) = s else {
-        return (true, true, None);
-    };
+    let mut raw = load_model_config_json();
+    let existing = raw.get("settings").and_then(|x| x.get("selfdev")).cloned();
+    let (s, needs_persist) = migrate_persisted_selfdev_config(existing.as_ref());
+    if needs_persist && raw.is_object() {
+        let cfg_dir = crate::host::current_config().config_dir;
+        if !cfg_dir.is_empty() && Path::new(&cfg_dir).exists() {
+            if raw.get("settings").map(|v| !v.is_object()).unwrap_or(true) {
+                raw["settings"] = serde_json::json!({});
+            }
+            raw["settings"]["selfdev"] = s.clone();
+            let _ = crate::mcp_tools::save_model_config_json(&raw);
+        }
+    }
     if !s.is_object() {
         return (false, true, None);
     }
@@ -173,51 +226,7 @@ pub(crate) struct SelfDevCfg {
 }
 
 pub(crate) fn selfdev_config() -> SelfDevCfg {
-    let raw = load_model_config_json();
-    let s = raw.get("settings").and_then(|x| x.get("selfdev")).cloned();
-    let Some(s) = s else {
-        return SelfDevCfg {
-            enabled: true,
-            store_path: None,
-        };
-    };
-    if !s.is_object() {
-        return SelfDevCfg {
-            enabled: false,
-            store_path: None,
-        };
-    }
-    let mut enabled = true;
-    let mut invalid = false;
-    for key in [
-        "enabled",
-        "collectionEnabled",
-        "injectionEnabled",
-        "redactSecrets",
-        "requireKnownEvidence",
-        "userOptOut",
-    ] {
-        match s.get(key) {
-            None => {}
-            Some(Value::Bool(b)) => {
-                if key == "enabled" {
-                    enabled = *b;
-                }
-                if key == "userOptOut" && *b {
-                    enabled = false;
-                }
-            }
-            Some(_) => invalid = true,
-        }
-    }
-    if invalid {
-        enabled = false;
-    }
-    let store_path = s
-        .get("storePath")
-        .and_then(|v| v.as_str())
-        .filter(|p| !p.trim().is_empty() && p.chars().count() <= 4096)
-        .map(|p| p.to_string());
+    let (enabled, _injection, store_path) = selfdev_config_full();
     SelfDevCfg {
         enabled,
         store_path,
@@ -598,6 +607,23 @@ fn selfdev_append_decision(
             }
         }
     }
+    let event_kind = match action {
+        "approve" | "approved" => "lesson_approved",
+        "retire" | "retired" => "lesson_retired",
+        "propose" | "proposed" => "lesson_proposed",
+        _ => "review_finding",
+    };
+    let summary = format!("selfdev {action}: {lesson_id} (v{lesson_version})");
+    let _ = selfdev_record_event(
+        workspace,
+        actor,
+        event_kind,
+        &summary,
+        &[format!("{lesson_id}:v{lesson_version}")],
+        &["selfdev".to_string(), action.to_string()],
+        reason.map(|r| serde_json::json!({ "reason": r })),
+        true,
+    );
     Ok(())
 }
 
@@ -927,6 +953,69 @@ pub(crate) fn selfdev_event_get(workspace: &str, id: &str, enabled: bool) -> Opt
     }
     let parsed: Value = serde_json::from_str(&raw).ok()?;
     selfdev_decode_event(parsed, workspace)
+}
+
+fn selfdev_record_event_conn(
+    conn: &rusqlite::Connection,
+    workspace: &str,
+    session_id: &str,
+    kind: &str,
+    summary: &str,
+    evidence: &[String],
+    tags: &[String],
+    payload: Option<Value>,
+) -> Option<String> {
+    let ts = now_ms_i64();
+    let id = format!("ev_{ts}_{}", &crate::rune_natives::rand_hex(6));
+    let mut raw = serde_json::json!({
+        "id": id,
+        "ts": ts,
+        "sessionId": session_id,
+        "workspace": workspace,
+        "kind": kind,
+        "summary": summary,
+        "evidence": evidence,
+        "tags": tags,
+        "redactionCount": 0,
+    });
+    if let Some(p) = payload {
+        raw["payload"] = p;
+    }
+    let sanitized = selfdev_decode_event(raw, workspace)?;
+    let stored_id = sanitized.get("id")?.as_str()?.to_string();
+    let stored_ts = sanitized.get("ts")?.as_i64()?;
+    let stored_kind = sanitized.get("kind")?.as_str()?.to_string();
+    let event_json = serde_json::to_string(&sanitized).ok()?;
+    if event_json.chars().count() > 40000 {
+        return None;
+    }
+    let _ = conn.execute_batch(SELFDEV_EVENTS_SCHEMA);
+    conn.execute(
+        "INSERT OR REPLACE INTO selfdev_events (workspace, id, ts, session_id, kind, event_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![workspace, stored_id, stored_ts, session_id, stored_kind, event_json],
+    )
+    .ok()?;
+    Some(stored_id)
+}
+
+/// Native event collector/writer matching TS `selfdev_events` table format.
+/// Validates and secret-redacts via `selfdev_decode_event` before persisting.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn selfdev_record_event(
+    workspace: &str,
+    session_id: &str,
+    kind: &str,
+    summary: &str,
+    evidence: &[String],
+    tags: &[String],
+    payload: Option<Value>,
+    enabled: bool,
+) -> Option<String> {
+    if !enabled || workspace.trim().is_empty() || session_id.trim().is_empty() {
+        return None;
+    }
+    let conn = open_rw().ok()?;
+    selfdev_record_event_conn(&conn, workspace, session_id, kind, summary, evidence, tags, payload)
 }
 
 fn selfdev_has_evidence(workspace: &str, id: &str, enabled: bool) -> bool {
@@ -1542,6 +1631,7 @@ fn skill_frontmatter_scalar(value: &str, limit: usize) -> String {
     trimmed.chars().take(limit).collect()
 }
 
+#[allow(dead_code)]
 fn skill_sanitize_body_step(value: &str, limit: usize) -> String {
     let one = skill_sanitize_one_line(value, limit);
     let mut text = one.trim_start().to_string();
@@ -1569,6 +1659,7 @@ fn skill_sanitize_body_step(value: &str, limit: usize) -> String {
     text.trim().to_string()
 }
 
+#[allow(dead_code)]
 fn skill_sanitize_tool_name(value: &str) -> String {
     value
         .chars()
@@ -1578,12 +1669,14 @@ fn skill_sanitize_tool_name(value: &str) -> String {
         .collect()
 }
 
+#[allow(dead_code)]
 fn skill_sanitize_error_item(value: &str, limit: usize) -> String {
     skill_sanitize_body_step(&skill_sanitize_one_line(value, limit), limit)
         .trim()
         .to_string()
 }
 
+#[allow(dead_code)]
 fn skill_metadata_list(values: Option<&Value>, limit: usize) -> Vec<String> {
     let Some(Value::Array(items)) = values else {
         return Vec::new();
@@ -1880,7 +1973,7 @@ fn skill_validate_markdown(content: &str) -> Vec<String> {
     }
     let mut fm_end: Option<usize> = None;
     if content.starts_with("---\n") || content.starts_with("---\r\n") {
-        let mut search_from = if content.starts_with("---\r\n") { 5 } else { 4 };
+        let search_from = if content.starts_with("---\r\n") { 5 } else { 4 };
         loop {
             match content[search_from..].find("\n---") {
                 Some(rel) => {
@@ -2375,5 +2468,69 @@ mod event_decode_tests {
             "redactionCount": 0,
         });
         assert!(selfdev_decode_event(wrong_workspace, ws).is_none());
+    }
+
+    #[test]
+    fn migrates_legacy_selfdev_config_matching_ts() {
+        use super::migrate_persisted_selfdev_config;
+
+        // Fresh missing config -> default-on baseline, persist once.
+        let (fresh, persist_fresh) = migrate_persisted_selfdev_config(None);
+        assert!(persist_fresh);
+        assert_eq!(fresh["enabled"], true);
+        assert_eq!(fresh["userOptOut"], false);
+        assert_eq!(fresh["configVersion"], 1);
+
+        // Legacy enabled:false without userOptOut -> migrated to enabled:true, persist once.
+        let legacy_off = json!({"enabled": false});
+        let (migrated, persist_legacy) = migrate_persisted_selfdev_config(Some(&legacy_off));
+        assert!(persist_legacy);
+        assert_eq!(migrated["enabled"], true);
+        assert_eq!(migrated["userOptOut"], false);
+        assert_eq!(migrated["configVersion"], 1);
+
+        // Explicit userOptOut:true stays disabled.
+        let opted_out = json!({"enabled": true, "userOptOut": true});
+        let (kept_off, persist_opt) = migrate_persisted_selfdev_config(Some(&opted_out));
+        assert!(persist_opt);
+        assert_eq!(kept_off["enabled"], false);
+        assert_eq!(kept_off["userOptOut"], true);
+        assert_eq!(kept_off["configVersion"], 1);
+
+        // Already at current configVersion -> no rewrite.
+        let (current, persist_cur) = migrate_persisted_selfdev_config(Some(&migrated));
+        assert!(!persist_cur);
+        assert_eq!(current, migrated);
+    }
+
+    #[test]
+    fn record_event_redacts_persists_and_reads_back() {
+        use super::{selfdev_decode_event, selfdev_record_event_conn};
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let ws = "D:/demo/ws";
+        let ev_id = selfdev_record_event_conn(
+            &conn,
+            ws,
+            "sess_ev_1",
+            "task_failed",
+            "failed with Bearer secret123",
+            &["file.rs:10".to_string()],
+            &["retry".to_string()],
+            Some(json!({"apiKey": "raw-key", "detail": "ok"})),
+        )
+        .expect("event recorded");
+        let raw: String = conn
+            .query_row(
+                "SELECT event_json FROM selfdev_events WHERE workspace = ?1 AND id = ?2",
+                rusqlite::params![ws, ev_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let loaded = selfdev_decode_event(serde_json::from_str(&raw).unwrap(), ws)
+            .expect("event decodes");
+        assert_eq!(loaded["summary"], "failed with [REDACTED]");
+        assert_eq!(loaded["payload"]["apiKey"], "[REDACTED]");
+        assert_eq!(loaded["payload"]["detail"], "ok");
+        assert!(loaded["redactionCount"].as_i64().unwrap_or(0) >= 2);
     }
 }

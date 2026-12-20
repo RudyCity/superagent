@@ -30,6 +30,7 @@ use crate::plugin_tools::{
 use crate::misc_tools::PLUGIN_SCHEMA_V2;
 
 #[derive(Clone)]
+#[allow(dead_code)]
 pub(crate) struct PluginToolEntry {
     pub(crate) plugin_id: String,
     pub(crate) dir_name: String,

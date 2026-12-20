@@ -239,8 +239,23 @@ fn js_regex_error_message(query: &str, case_sensitive: bool, error: &regex::Erro
         "Unterminated group".to_string()
     } else if lower.contains("repetition operator missing expression") {
         "Nothing to repeat".to_string()
+    } else if lower.contains("look-around")
+        || lower.contains("look-ahead")
+        || lower.contains("look-behind")
+    {
+        "Invalid group".to_string()
+    } else if lower.contains("backreferences are not supported")
+        || lower.contains("invalid escape sequence")
+    {
+        "Invalid escape".to_string()
+    } else if lower.contains("invalid character class range") {
+        "Range out of order in character class".to_string()
+    } else if lower.contains("unclosed counted repetition")
+        || lower.contains("repetition quantifier")
+    {
+        "Invalid quantifier".to_string()
     } else {
-        error.to_string()
+        "Invalid regular expression".to_string()
     };
     format!("Invalid regular expression: /{query}/{flags}: {detail}")
 }
@@ -330,6 +345,22 @@ pub(crate) fn perform_list_logs(
         .map(|e| e.path())
         .filter(|p| p.extension().map(|x| x == "log").unwrap_or(false))
         .collect();
+    for meta in metas {
+        let log_path = meta.log_path.trim();
+        if log_path.is_empty() {
+            continue;
+        }
+        let path = std::path::Path::new(log_path);
+        if !path.is_file() {
+            continue;
+        }
+        let normalized = log_path.replace('\\', "/").to_lowercase();
+        if !entries.iter().any(|entry| {
+            entry.to_string_lossy().replace('\\', "/").to_lowercase() == normalized
+        }) {
+            entries.push(path.to_path_buf());
+        }
+    }
     if entries.is_empty() {
         return format!("No background process log files found in {log_dir_disp}.");
     }
@@ -444,5 +475,16 @@ mod regex_error_tests {
             js_regex_error_message("(abc", true, &bad_group),
             "Invalid regular expression: /(abc/g: Unterminated group"
         );
+        let lookahead = regex::RegexBuilder::new("(?=a)").build().unwrap_err();
+        let msg = js_regex_error_message("(?=a)", true, &lookahead);
+        assert_eq!(msg, "Invalid regular expression: /(?=a)/g: Invalid group");
+        assert!(!msg.contains("regex parse error"), "{msg}");
+        let backref = regex::RegexBuilder::new(r"(a)\1").build().unwrap_err();
+        let msg = js_regex_error_message(r"(a)\1", true, &backref);
+        assert_eq!(
+            msg,
+            r"Invalid regular expression: /(a)\1/g: Invalid escape"
+        );
+        assert!(!msg.contains("regex parse error"), "{msg}");
     }
 }

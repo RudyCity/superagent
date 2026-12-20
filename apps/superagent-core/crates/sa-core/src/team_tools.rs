@@ -22,6 +22,7 @@ struct TeamGoal {
 }
 
 #[derive(Clone)]
+#[allow(dead_code)]
 struct TeamMember {
     agent_id: String,
     type_name: String,
@@ -33,6 +34,7 @@ struct TeamMember {
 }
 
 #[derive(Clone)]
+#[allow(dead_code)]
 struct TeamTask {
     id: String,
     team_id: String,
@@ -58,6 +60,7 @@ struct TeamTask {
 }
 
 #[derive(Clone)]
+#[allow(dead_code)]
 pub(crate) struct TeamState {
     id: String,
     workspace: Option<String>,
@@ -71,6 +74,7 @@ pub(crate) struct TeamState {
     tasks: Vec<TeamTask>,
 }
 
+#[allow(dead_code)]
 struct TeamSummary {
     id: String,
     objective: String,
@@ -83,6 +87,7 @@ struct TeamSummary {
 }
 
 #[derive(Clone)]
+#[allow(dead_code)]
 struct TeamEvent {
     seq: i64,
     team_id: String,
@@ -183,6 +188,12 @@ fn team_migrate_status_check(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+fn team_schema_ready_set() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    SET.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
 pub(crate) fn open_team_db() -> Result<Connection, String> {
     let path = Path::new(&current_config().config_dir).join("teams.db");
     if let Some(parent) = path.parent() {
@@ -193,6 +204,14 @@ pub(crate) fn open_team_db() -> Result<Connection, String> {
         "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
     )
     .map_err(|e| e.to_string())?;
+    let key = path.to_string_lossy().into_owned();
+    let cached = team_schema_ready_set()
+        .lock()
+        .unwrap()
+        .contains(&key);
+    if cached && conn.execute("SELECT 1 FROM teams LIMIT 0", []).is_ok() {
+        return Ok(conn);
+    }
     conn.execute_batch(TEAM_SCHEMA).map_err(|e| e.to_string())?;
     team_ensure_column(&conn, "teams", "workspace", "workspace TEXT");
     team_ensure_column(&conn, "teams", "last_lead_seen_at", "last_lead_seen_at INTEGER");
@@ -206,6 +225,7 @@ pub(crate) fn open_team_db() -> Result<Connection, String> {
     let _ = conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_teams_workspace ON teams(workspace COLLATE NOCASE);",
     );
+    team_schema_ready_set().lock().unwrap().insert(key);
     Ok(conn)
 }
 
@@ -1682,6 +1702,7 @@ fn team_max_members() -> i64 {
     }
 }
 
+#[allow(dead_code)]
 struct TeamActor {
     agent_id: String,
     type_name: String,
@@ -1704,7 +1725,7 @@ fn team_actor(req: &TurnRequest) -> TeamActor {
             sticky: sub.team_id.clone(),
         },
         None => TeamActor {
-            agent_id: req.session_id.clone(),
+            agent_id: crate::host::lead_agent_id_for_session(&req.session_id),
             type_name: "single".to_string(),
             role: "lead".to_string(),
             is_lead: true,
@@ -3196,6 +3217,168 @@ pub(crate) fn team_classify_report_outcome(report: &str) -> &'static str {
     }
 }
 
+fn team_trim_evidence_value(value: &str) -> String {
+    value
+        .trim_start_matches('*')
+        .trim_end_matches('*')
+        .trim()
+        .to_string()
+}
+
+fn team_has_usable_evidence_line(report: &str) -> bool {
+    report.lines().any(|line| {
+        let mut s = line.trim_start();
+        if let Some(rest) = s.strip_prefix("- ").or_else(|| s.strip_prefix("* ")) {
+            s = rest.trim_start();
+        }
+        if let Some(rest) = s.strip_prefix("**") {
+            s = rest;
+        }
+        let lower = s.to_ascii_lowercase();
+        let rest = ["verification", "evidence", "tests"]
+            .iter()
+            .find_map(|key| {
+                if !lower.starts_with(key) {
+                    return None;
+                }
+                let mut after = s[key.len()..].trim_start();
+                if let Some(r) = after.strip_prefix("**") {
+                    after = r.trim_start();
+                }
+                after.strip_prefix(':').or_else(|| after.strip_prefix('='))
+            });
+        let Some(raw) = rest else {
+            return false;
+        };
+        let value = team_trim_evidence_value(raw);
+        !value.is_empty()
+            && !matches!(value.to_ascii_lowercase().as_str(), "n/a" | "na" | "none")
+    })
+}
+
+fn team_has_explicit_build_or_test_result(report: &str) -> bool {
+    report.lines().any(|line| {
+        let mut s = line.trim_start();
+        if let Some(rest) = s.strip_prefix("- ").or_else(|| s.strip_prefix("* ")) {
+            s = rest.trim_start();
+        }
+        if let Some(rest) = s.strip_prefix("**") {
+            s = rest;
+        }
+        let lower = s.to_ascii_lowercase();
+        let rest = ["build", "tests"].iter().find_map(|key| {
+            if !lower.starts_with(key) {
+                return None;
+            }
+            let mut after = s[key.len()..].trim_start();
+            if let Some(r) = after.strip_prefix("**") {
+                after = r.trim_start();
+            }
+            after.strip_prefix(':').or_else(|| after.strip_prefix('='))
+        });
+        let Some(raw) = rest else {
+            return false;
+        };
+        let value = raw
+            .trim_start()
+            .trim_start_matches('*')
+            .to_ascii_lowercase();
+        ["passed", "failed", "pass", "fail", "passing", "failing"]
+            .iter()
+            .any(|word| {
+                value.starts_with(word)
+                    && value[word.len()..]
+                        .chars()
+                        .next()
+                        .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
+            })
+    })
+}
+
+fn team_has_path_line_reference(report: &str) -> bool {
+    let bytes = report.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b != b':' {
+            continue;
+        }
+        if idx + 1 >= bytes.len() || !bytes[idx + 1].is_ascii_digit() {
+            continue;
+        }
+        let mut start = idx;
+        while start > 0 {
+            let c = bytes[start - 1];
+            if c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'/' | b'\\' | b'-') {
+                start -= 1;
+            } else {
+                break;
+            }
+        }
+        let token = &report[start..idx];
+        if let Some(dot) = token.rfind('.') {
+            let before = &token[..dot];
+            let ext = &token[dot + 1..];
+            if !before.is_empty()
+                && !ext.is_empty()
+                && ext.bytes().all(|c| c.is_ascii_alphanumeric())
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn team_has_fenced_command_output(report: &str) -> bool {
+    let mut rest = report;
+    while let Some(open) = rest.find("```") {
+        let after_open = &rest[open + 3..];
+        let Some(nl) = after_open.find('\n') else {
+            return false;
+        };
+        let body_start = &after_open[nl + 1..];
+        let Some(close) = body_start.find("```") else {
+            return false;
+        };
+        if body_start[..close].lines().any(|l| !l.trim().is_empty()) {
+            return true;
+        }
+        rest = &body_start[close + 3..];
+    }
+    false
+}
+
+/// TS `verifyDelegationCompletion`: a "completed" report must carry
+/// re-checkable evidence (evidence line, path:line, build/test result, or
+/// non-empty fenced output).
+pub(crate) fn team_verify_delegation_completion(report: &str) -> &'static str {
+    if report.trim().is_empty() {
+        return "unverified";
+    }
+    if team_classify_report_outcome(report) != "completed" {
+        return "not_completed";
+    }
+    if team_has_usable_evidence_line(report)
+        || team_has_path_line_reference(report)
+        || team_has_explicit_build_or_test_result(report)
+        || team_has_fenced_command_output(report)
+    {
+        "verified"
+    } else {
+        "unverified"
+    }
+}
+
+/// Classify a delegation report and downgrade bare `"completed"` claims lacking
+/// re-checkable evidence to `"unverified"` (matching TS `finalizeSuccess`).
+pub(crate) fn team_verified_report_outcome(report: &str) -> &'static str {
+    let outcome = team_classify_report_outcome(report);
+    if outcome == "completed" && team_verify_delegation_completion(report) != "verified" {
+        "unverified"
+    } else {
+        outcome
+    }
+}
+
 /// TS `normalizeScopeEntries`: slashes, trailing separators, duplicates.
 pub(crate) fn team_normalize_scope_entries(entries: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -4055,6 +4238,47 @@ mod team_schema_migration_tests {
         assert_eq!(session_id.as_deref(), Some("sess_mid"));
         assert_eq!(last_lead_seen_at, Some(99));
         assert!(table_sql(&conn).contains("'paused'"));
+    }
+}
+
+#[cfg(test)]
+mod verify_delegation_completion_tests {
+    use super::{team_verified_report_outcome, team_verify_delegation_completion};
+
+    #[test]
+    fn downgrades_bare_completed_and_accepts_recheckable_evidence() {
+        assert_eq!(
+            team_verify_delegation_completion("Status: completed\nDone."),
+            "unverified"
+        );
+        assert_eq!(
+            team_verified_report_outcome("Status: completed\nVerification: n/a"),
+            "unverified"
+        );
+        assert_eq!(
+            team_verified_report_outcome("Status: completed\nEvidence: checked src/a.rs:12"),
+            "completed"
+        );
+        assert_eq!(
+            team_verified_report_outcome("Status: completed\nSee src/core/team.rs:42"),
+            "completed"
+        );
+        assert_eq!(
+            team_verified_report_outcome("Status: completed\nTests: passed (12/12)"),
+            "completed"
+        );
+        assert_eq!(
+            team_verified_report_outcome("Status: completed\n```\nok\n```"),
+            "completed"
+        );
+        assert_eq!(
+            team_verify_delegation_completion("Status: blocked\nNeed token"),
+            "not_completed"
+        );
+        assert_eq!(
+            team_verified_report_outcome("Status: failed\nTests: failed"),
+            "failed"
+        );
     }
 }
 

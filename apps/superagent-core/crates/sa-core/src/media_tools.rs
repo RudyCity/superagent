@@ -11,8 +11,7 @@ use crate::pdf_tools::{
     pdf_doc_load, pdf_fmt_num, pdf_root_dir, pdf_sha_bytes, pdf_within, strip_extended_prefix, PdfFail,
 };
 use crate::host::{
-    ask_permission, file_policy, path_last_segment, rand_hex, resolve_against_workspace,
-    scope_denied, session_granted, slash_norm_path, sub_scope_allows, team_arg_string, yolo_mode,
+    ask_permission, file_policy, path_last_segment, rand_hex, resolve_against_workspace, session_granted, slash_norm_path, team_arg_string, yolo_mode,
     Policy, ToolCallAccum, TurnRequest,
 };
 
@@ -1437,7 +1436,7 @@ fn media_compress_raster(
     }
     let mut best: Option<Cand> = None;
     let mut attempts: i64 = 0;
-    let mut encode = |q: i64,
+    let encode = |q: i64,
                       best: &mut Option<Cand>,
                       attempts: &mut i64|
      -> MediaResult<bool> {
