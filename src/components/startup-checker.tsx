@@ -23,6 +23,7 @@ import {
   isTunnelClientAvailable,
   ensureTunnelClientInstalled,
 } from "../core/androidSetup.js";
+import { isRememberInstalled, ensureRememberInstalled } from "../core/setup/rememberSetup.js";
 import { getSettings } from "../core/config/jsonConfig.js";
 import { registerProgressCallback } from "../core/tools/state.js";
 import { checkNativeDependencies } from "../core/runtime/nativeDependencies.js";
@@ -88,6 +89,7 @@ export function StartupChecker({ onComplete }: StartupCheckerProps) {
     initialTasks.python = { id: "python", name: "Python Environment", status: "pending" };
     initialTasks.paddleOcr = { id: "paddleOcr", name: "PaddleOCR Engine", status: "pending" };
     initialTasks.officeCli = { id: "officeCli", name: "Office CLI", status: "pending" };
+    initialTasks.remember = { id: "remember", name: "Remember Memory", status: "pending" };
     initialTasks.mcpServers = { id: "mcpServers", name: "MCP Servers", status: "pending" };
     initialTasks.tunnelClient = { id: "tunnelClient", name: "OpenAI Tunnel Client", status: "pending" };
 
@@ -311,6 +313,26 @@ export function StartupChecker({ onComplete }: StartupCheckerProps) {
         }
       };
 
+      // 9. Remember Memory binary (auto-stage local build or download GitHub Release)
+      const checkRemember = async () => {
+        updateTask("remember", { status: "checking" });
+        if (await isRememberInstalled()) {
+          updateTask("remember", { status: "ready" });
+          return;
+        }
+        updateTask("remember", { status: "downloading", progress: 0 });
+        await withTimeout(ensureRememberInstalled((downloaded, total, stage) => {
+          if (stage === "downloading") {
+            const progress = total > 0 ? (downloaded / total) * 100 : 0;
+            updateTask("remember", { status: "downloading", progress, downloadedBytes: downloaded, totalBytes: total });
+          } else if (stage === "done") {
+            updateTask("remember", { status: "ready" });
+          }
+        }), 25000, "remember").catch(() => {});
+        const installed = await isRememberInstalled();
+        updateTask("remember", { status: installed ? "ready" : "skipped" });
+      };
+
       // 10. MCP Servers
       const checkMcp = async () => {
         updateTask("mcpServers", { status: "checking" });
@@ -363,6 +385,7 @@ export function StartupChecker({ onComplete }: StartupCheckerProps) {
         checkPython(),
         checkPaddleOcr(),
         checkOfficeCli(),
+        checkRemember(),
         checkMcp(),
         checkTunnelClient(),
         checkClassifier(),

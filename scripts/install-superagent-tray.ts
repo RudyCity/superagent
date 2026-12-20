@@ -254,6 +254,39 @@ try {
   console.warn("[SuperAgent Tray] Native wizard staging notice: " + (err?.message || err));
 }
 
+// 2g. Stage the sibling `remember` memory service binary next to superagent-core
+// when present locally so auto-recall / auto-summarize work out of the box.
+try {
+  const rememberName = process.platform === "win32" ? "remember.exe" : "remember";
+  const rememberCandidates = [
+    path.resolve(root, "..", "remember", "target", "release", rememberName),
+    path.resolve(root, "..", "remember", "target", "debug", rememberName),
+  ];
+  const rememberSource = rememberCandidates.find((p) => fs.existsSync(p));
+  if (rememberSource) {
+    const rememberBinary = fs.readFileSync(rememberSource);
+    const isValidWin = process.platform !== "win32" || rememberBinary.subarray(0, 2).toString("ascii") === "MZ";
+    if (isValidWin && rememberBinary.length > 100_000) {
+      const rememberDestination = path.join(binDir, rememberName);
+      const rememberTemporary = rememberDestination + "." + process.pid + ".tmp";
+      try {
+        fs.writeFileSync(rememberTemporary, rememberBinary, { flag: "w" });
+        if (process.platform !== "win32") fs.chmodSync(rememberTemporary, 0o755);
+        fs.renameSync(rememberTemporary, rememberDestination);
+        if (process.platform !== "win32") fs.chmodSync(rememberDestination, 0o755);
+        console.log("[SuperAgent Tray] Installed remember memory binary to " + rememberDestination);
+      } catch {
+        try { fs.rmSync(rememberTemporary, { force: true }); } catch {}
+        console.warn("[SuperAgent Tray] Remember binary is locked by a running process: " + rememberDestination);
+      }
+    }
+  } else if (!isAuto) {
+    console.warn("[SuperAgent Tray] No local remember build found (../remember/target/release/" + rememberName + ").");
+  }
+} catch (err: any) {
+  console.warn("[SuperAgent Tray] Remember staging notice: " + (err?.message || err));
+}
+
 // 3. Stage into immutable slot and promote activeDigest in tray-release-state.json
 try {
   const { stageTrustedTrayRelease, promoteTrayRelease, readTrayReleaseState } =
