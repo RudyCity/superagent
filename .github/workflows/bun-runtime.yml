@@ -129,7 +129,19 @@ jobs:
             exit "$license_status"
           fi
           "$sdkmanager_bin" --install 'platforms;android-35' 'build-tools;35.0.0'
-          (cd apps/superagent-lan-android && bash ./gradlew --no-daemon :app:assembleDebug)
+          # Maven Central rate-limits parallel shard setups (HTTP 429);
+          # retry the Gradle build a few times with backoff instead of
+          # failing the whole shard on a transient dependency fetch.
+          attempt=0
+          until (cd apps/superagent-lan-android && bash ./gradlew --no-daemon :app:assembleDebug); do
+            attempt=$((attempt + 1))
+            if [[ "$attempt" -ge 3 ]]; then
+              echo "Gradle build failed after $attempt attempts" >&2
+              exit 1
+            fi
+            echo "Gradle build attempt $attempt failed; retrying after backoff..." >&2
+            sleep 45
+          done
           apk=apps/superagent-lan-android/app/build/outputs/apk/debug/app-debug.apk
           metadata=apps/superagent-lan-android/app/build/outputs/apk/debug/output-metadata.json
           test -s "$apk" && test -s "$metadata"
