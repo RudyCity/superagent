@@ -8,7 +8,7 @@ import {
   getSettings,
   clearModelConfigCache,
 } from "../src/core/config/jsonConfig";
-import { closeHistoryDb } from "../src/core/storage/historyDb";
+import { closeHistoryDb } from "../src/core/storage/historyCore.js";
 import * as textUtils from "../src/utils/text.js";
 import * as uiHelpers from "../src/utils/uiHelpers.js";
 import * as chatLine from "../src/components/chat-line.js";
