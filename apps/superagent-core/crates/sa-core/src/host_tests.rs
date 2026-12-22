@@ -3709,6 +3709,62 @@ fn ping_and_sessions_match_typescript_contract() {
     assert_eq!(bound_status["status"], 200);
     assert_eq!(body_of(&bound_status)["sessionId"], bound_sid.as_str());
 
+    // C1d: supervised-worker drain report (crash-recovery adoption gate).
+    // Identity comes from the supervisor-provided env; the endpoint fails
+    // closed without the inspect token.
+    let env_keys = [
+        "SUPERAGENT_CORE_INSPECT_TOKEN",
+        "SUPERAGENT_CORE_GENERATION_ID",
+        "SUPERAGENT_CORE_WORKER_PID",
+        "SUPERAGENT_CORE_TRANSPORT_ISOLATED",
+        "SUPERAGENT_CORE_VISION_OWNER",
+    ];
+    let saved_env: Vec<(String, Option<String>)> = env_keys
+        .iter()
+        .map(|k| (k.to_string(), std::env::var(k).ok()))
+        .collect();
+    let inspect_token = "d".repeat(64);
+    std::env::set_var("SUPERAGENT_CORE_INSPECT_TOKEN", &inspect_token);
+    std::env::set_var("SUPERAGENT_CORE_GENERATION_ID", "test-generation-1");
+    std::env::set_var("SUPERAGENT_CORE_WORKER_PID", "424242");
+    std::env::set_var("SUPERAGENT_CORE_TRANSPORT_ISOLATED", "1");
+    std::env::set_var("SUPERAGENT_CORE_VISION_OWNER", "0");
+
+    let mut drain = |headers: Value| {
+        dispatch(
+            &mut engine,
+            req("GET", "/_core/internal/drain", serde_json::json!({}), headers),
+        )
+    };
+    let no_token = drain(auth_headers(serde_json::json!({})));
+    assert_eq!(no_token["status"], 401);
+    let wrong_token = drain(auth_headers(
+        serde_json::json!({"x-superagent-internal-token": "wrong"}),
+    ));
+    assert_eq!(wrong_token["status"], 401);
+    let drain_ok = drain(auth_headers(
+        serde_json::json!({"x-superagent-internal-token": inspect_token.clone()}),
+    ));
+    assert_eq!(drain_ok["status"], 200, "drain: {drain_ok}");
+    let report = body_of(&drain_ok);
+    assert_eq!(report["pid"], 424242);
+    assert_eq!(report["workerGenerationId"], "test-generation-1");
+    assert_eq!(report["transportIsolated"], true);
+    assert_eq!(report["visionOwner"], false);
+    assert!(report["metrics"].is_object());
+    assert!(report["metrics"]["sessions"].as_u64().unwrap_or(0) >= 1);
+    assert_eq!(
+        report["safe"].as_bool(),
+        Some(report["blockers"].as_array().unwrap().is_empty())
+    );
+
+    for (key, old) in saved_env {
+        match old {
+            Some(value) => std::env::set_var(&key, value),
+            None => std::env::remove_var(&key),
+        }
+    }
+
     // Auth gate.
     let denied = dispatch(&mut engine, sessions_req(serde_json::json!({}), false));
     assert_eq!(denied["status"], 401);

@@ -113,7 +113,9 @@
     "@types/ssh2-sftp-client": "^9.0.6",
     "@types/ws": "^8.18.1",
     "ink-testing-library": "^4.0.0",
+    "jsondiffpatch": "0.7.6",
     "jszip": "3.10.1",
+    "sharp": "0.35.5",
     "tsx": "^4.19.4",
     "vitest": "^4.1.8"
   },

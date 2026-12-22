@@ -84,6 +84,9 @@ async function spawnNativeCoreServer(
     stdio: opts.silent ? "ignore" : "inherit",
     detached: opts.detached ?? false,
     windowsHide: true,
+    // The supervisor records THIS process as the worker pid; the native
+    // binary reports it back in its drain report for crash-recovery adoption.
+    env: { ...process.env, SUPERAGENT_CORE_WORKER_PID: String(process.pid) },
   });
 
   const killChild = () => {

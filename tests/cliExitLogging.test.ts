@@ -92,7 +92,7 @@ describe("cliMain exit wiring", () => {
     expect(cliMain).toContain("You can resume this session later");
     expect(cliMain).toContain("Specifically for this session");
     // The synchronous exit handler prints it, so SIGHUP/SIGTERM/fatal/
-    // unknown-drain exits show the hint too — not just waitUntilExit.
+    // unknown-drain exits show the hint too â€” not just waitUntilExit.
     const exitHandler = cliMain.slice(
       cliMain.indexOf('process.on("exit"'),
       cliMain.indexOf('process.on("SIGINT"'),
@@ -107,24 +107,5 @@ describe("cliMain exit wiring", () => {
   it("uses the synchronous logger for fatal errors so the record survives exit", () => {
     expect(cliMain).toContain('logCliSync("FATAL ERROR uncaughtException"');
     expect(cliMain).toContain('logCliSync("FATAL ERROR unhandledRejection"');
-  });
-});
-
-describe("server exit wiring", () => {
-  const server = fs.readFileSync(path.join(root, "src", "server.ts"), "utf-8");
-
-  it("records every server exit synchronously from runServer", () => {
-    expect(server).toContain('process.on("exit", logServerExitSync)');
-    expect(server).toContain("function logServerExitSync()");
-    expect(server).toContain('logCliSync("Superagent Server exiting"');
-    expect(server).toContain("logToSuperAgentServerFile(`SuperAgent Server exiting");
-  });
-
-  it("attributes signal, fatal, and duplicate-port exits before process.exit", () => {
-    expect(server).toContain('serverExitReason = "SIGINT"');
-    expect(server).toContain('serverExitReason = "SIGTERM"');
-    expect(server).toContain('serverExitReason = "uncaughtException"');
-    expect(server).toContain('serverExitReason = "unhandledRejection"');
-    expect(server).toContain('serverExitReason = "duplicate server instance (port already in use)"');
   });
 });

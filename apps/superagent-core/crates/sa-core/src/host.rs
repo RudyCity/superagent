@@ -584,11 +584,123 @@ pub(crate) fn eval_core_string(engine: &mut Engine, function: &str, a: &str) -> 
 
 /// Dispatch one HTTP request (as JSON text) through the Rune `handle_request`.
 pub fn handle_request(engine: &mut Engine, req_json: &str) -> Result<String, String> {
+    if let Some(report) = drain_report_for(req_json) {
+        return Ok(report);
+    }
     let output = engine
         .vm
         .call(["handle_request"], (req_json,))
         .map_err(|e| e.to_string())?;
     rune::from_value::<String>(output).map_err(|e| e.to_string())
+}
+
+fn envelope(status: u32, body: &str) -> String {
+    serde_json::json!({"status": status, "body": body}).to_string()
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for i in 0..a.len() {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
+}
+
+/// `GET /_core/internal/drain`: the supervised-worker's authenticated
+/// identity + drain report the core supervisor requires before adopting a
+/// worker after a supervisor crash (and before retiring one). Served here
+/// rather than in Rune because it must read live host state and the
+/// supervisor-provided worker env. Fails closed (401) unless the inspect
+/// token env is set and the caller presents it.
+fn drain_report_for(req_json: &str) -> Option<String> {
+    let req: Value = serde_json::from_str(req_json).ok()?;
+    if req.get("method").and_then(|v| v.as_str()) != Some("GET") {
+        return None;
+    }
+    if req.get("path").and_then(|v| v.as_str()) != Some("/_core/internal/drain") {
+        return None;
+    }
+    let expected = std::env::var("SUPERAGENT_CORE_INSPECT_TOKEN").unwrap_or_default();
+    let provided = req
+        .pointer("/headers/x-superagent-internal-token")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if expected.is_empty() || !constant_time_eq(expected.as_bytes(), provided.as_bytes()) {
+        return Some(envelope(401, "{\"error\":\"Unauthorized\"}"));
+    }
+
+    let (sessions, sse_clients, browser_clients, pending_prompts, background_tasks, agents) = {
+        let guard = state().lock().unwrap();
+        (
+            guard.sessions.len(),
+            guard.subscribers.len(),
+            guard.dialog_store.len(),
+            guard.permissions.len() + guard.questions.len() + guard.plans.len(),
+            guard.background.len(),
+            guard
+                .sub_records
+                .iter()
+                .filter(|r| {
+                    !matches!(
+                        r.status.as_str(),
+                        "completed" | "failed" | "cancelled" | "canceled" | "error" | "done"
+                    )
+                })
+                .count(),
+        )
+    };
+    let metrics = serde_json::json!({
+        "sessions": sessions,
+        "sseClients": sse_clients,
+        "browserClients": browser_clients,
+        "pendingPrompts": pending_prompts,
+        "backgroundTasks": background_tasks,
+        "agents": agents,
+        "cliBridgeSessions": 0,
+        "detachedCliBridgeSessions": 0,
+        "scheduledJobs": crate::daemon_exec::scheduler_active_jobs_count(),
+        "remoteTasks": 0,
+        "daemonRunning": if crate::daemon_exec::scheduler_is_running() { 1 } else { 0 },
+        "museWatcher": 0,
+    });
+
+    let transport_isolated =
+        std::env::var("SUPERAGENT_CORE_TRANSPORT_ISOLATED").as_deref() == Ok("1");
+    let vision_owner = std::env::var("SUPERAGENT_CORE_VISION_OWNER").as_deref() == Ok("1");
+    // Mirror evaluateCoreDrain (coreDrainInspection.ts) blocker semantics.
+    let mut blockers: Vec<String> = Vec::new();
+    if !transport_isolated {
+        blockers.push("transport isolation not verified".to_string());
+    }
+    if vision_owner {
+        blockers.push("owns fixed-port vision helper".to_string());
+    }
+    if let Value::Object(map) = &metrics {
+        for (name, count) in map {
+            let n = count.as_u64().unwrap_or(0);
+            if n > 0 {
+                blockers.push(format!("{name}: {n}"));
+            }
+        }
+    }
+    let pid = std::env::var("SUPERAGENT_CORE_WORKER_PID")
+        .ok()
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|p| *p > 0)
+        .unwrap_or_else(|| i64::from(std::process::id()));
+    let report = serde_json::json!({
+        "pid": pid,
+        "workerGenerationId": std::env::var("SUPERAGENT_CORE_GENERATION_ID").unwrap_or_default(),
+        "transportIsolated": transport_isolated,
+        "visionOwner": vision_owner,
+        "safe": blockers.is_empty(),
+        "blockers": blockers,
+        "metrics": metrics,
+    });
+    Some(envelope(200, &report.to_string()))
 }
 
 const LEDGER_SCHEMA: &str = "
