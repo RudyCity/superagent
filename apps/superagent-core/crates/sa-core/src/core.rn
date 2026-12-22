@@ -2445,6 +2445,58 @@ pub fn handle_request(req) {
         }
         return resp(200, sa_runtime_services_json());
     }
+    if method == "POST" && path == "/api/history/compaction/compact" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        let body_text = js(jget(req, "body"));
+        let parsed = jparse_any(body_text);
+        if js(jget(parsed, "ok")) != "true" {
+            return resp(400, "{\"success\":false,\"error\":\"Invalid chat request body\"}");
+        }
+        let body = js(jget(parsed, "json"));
+        let client_mode = resolve_client_mode(req, body);
+        let sid = {
+            let v = js(jget(body, "sessionId"));
+            if v == "" { v = js(jget(body, "id")); }
+            if v == "" { v = js(jget(jget(req, "query"), "sessionId")); }
+            v
+        };
+        let workspace = js(jget(body, "workspace"));
+        if sid == "" {
+            // No explicit session: compact the most recently active one
+            // (the TS server route compacted its sole active conversation).
+            let env = db_query("SELECT id, working_directory FROM sessions ORDER BY last_modified DESC LIMIT 1", "[]");
+            if jget(env, "ok") == "true" && jlen(jget(env, "rows")) > 0 {
+                let row = jat(jget(env, "rows"), 0);
+                sid = js(jget(row, "id"));
+                if workspace == "" {
+                    workspace = js(jget(row, "working_directory"));
+                }
+            }
+        }
+        if sid == "" {
+            return resp(409, "{\"success\":false,\"error\":\"MANUAL_COMPACTION_REQUIRES_SESSION\"}");
+        }
+        let existing = session_obj_from(sa_session_lookup(sid, client_mode, ""), sid);
+        let profile = if existing.found { existing.agent_profile } else { "" };
+        if existing.found && workspace == "" {
+            workspace = existing.workspace;
+        }
+        if workspace == "" {
+            let env = db_query("SELECT working_directory FROM sessions WHERE id = ?", "[" + jstr(sid) + "]");
+            if jget(env, "ok") == "true" && jlen(jget(env, "rows")) > 0 {
+                workspace = js(jget(jat(jget(env, "rows"), 0), "working_directory"));
+            }
+        }
+        if workspace == "" {
+            return resp(409, "{\"success\":false,\"error\":\"MANUAL_COMPACTION_REQUIRES_SESSION\"}");
+        }
+        let req_json = build_turn_request_json(resolved_target_workspace(workspace), sid, "{}", client_mode, profile);
+        let result = sa_manual_compact_json(req_json);
+        let ok = jget(result, "success") == "true";
+        return resp(if ok { 200 } else { 409 }, result);
+    }
     if method == "GET" && path == "/api/history/sessions" {
         if !authorized(req) {
             return resp(401, "{\"error\":\"Unauthorized\"}");

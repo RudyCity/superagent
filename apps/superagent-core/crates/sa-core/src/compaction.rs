@@ -942,6 +942,10 @@ pub(crate) fn maybe_compact(req: &TurnRequest, messages: &mut Vec<Value>, seqs: 
         reserve,
         is_anthropic,
     );
+    // Manual trigger sentinel: working_limit==1 is never a real configured
+    // limit (auto mode is 0), so treat it as "compact now" — just below the
+    // current total, keeping the usual recent-message floor below.
+    let threshold = if req.working_limit == 1 { total - 1 } else { threshold };
     if total <= threshold {
         return;
     }
@@ -1097,6 +1101,48 @@ pub(crate) fn maybe_compact(req: &TurnRequest, messages: &mut Vec<Value>, seqs: 
         *seqs = new_seqs;
     }
     *messages = result;
+}
+
+/// Manual compaction trigger (POST /api/history/compaction/compact):
+/// loads one session's durable history, forces the same summarization the
+/// in-loop path applies, and records it through the compaction-event
+/// watermark (DB rows are never rewritten). Returns the MCP tool shape.
+pub(crate) fn manual_compact_session(req_in: &TurnRequest) -> Result<Value, String> {
+    let mut req = req_in.clone();
+    req.working_limit = 1; // manual-force sentinel, see maybe_compact
+    let (mut messages, mut seqs) = load_history_messages(&req)?;
+    let before = messages.len();
+    let tokens_before: i64 = messages.iter().map(msg_est).sum();
+    if before <= 10 {
+        return Ok(serde_json::json!({
+            "success": true,
+            "strategy": "summarization",
+            "sessionId": req.session_id,
+            "tokensBefore": tokens_before,
+            "tokensAfter": tokens_before,
+            "messagesBefore": before,
+            "messagesAfter": before,
+            "changed": false,
+        }));
+    }
+    maybe_compact(&req, &mut messages, &mut seqs);
+    let tokens_after: i64 = messages.iter().map(msg_est).sum();
+    if messages.len() == before && tokens_after == tokens_before {
+        return Err(
+            "MANUAL_COMPACTION_NOT_APPLIED: summarization unavailable or nothing to compact"
+                .to_string(),
+        );
+    }
+    Ok(serde_json::json!({
+        "success": true,
+        "strategy": "summarization",
+        "sessionId": req.session_id,
+        "tokensBefore": tokens_before,
+        "tokensAfter": tokens_after,
+        "messagesBefore": before,
+        "messagesAfter": messages.len(),
+        "changed": true,
+    }))
 }
 
 pub(crate) fn load_history_messages(req: &TurnRequest) -> Result<(Vec<Value>, Vec<i64>), String> {

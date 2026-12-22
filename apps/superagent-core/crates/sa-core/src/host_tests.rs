@@ -3892,6 +3892,28 @@ fn ping_and_sessions_match_typescript_contract() {
     );
     assert_eq!(watchdog["status"], 409);
 
+    // C1g: manual compaction route — small fixture sessions need no
+    // summarization (changed:false), unknown sessions are rejected.
+    let mut compact = |body: Value| {
+        dispatch(
+            &mut engine,
+            serde_json::json!({
+                "method": "POST",
+                "path": "/api/history/compaction/compact",
+                "query": {},
+                "headers": auth_headers(serde_json::json!({})),
+                "body": body.to_string(),
+            }),
+        )
+    };
+    let compact_ok = compact(serde_json::json!({"sessionId": "sess_a"}));
+    assert_eq!(compact_ok["status"], 200, "compact: {compact_ok}");
+    let compact_body = body_of(&compact_ok);
+    assert_eq!(compact_body["success"], true);
+    assert_eq!(compact_body["strategy"], "summarization");
+    let compact_unknown = compact(serde_json::json!({"sessionId": "sess_nope_missing"}));
+    assert_eq!(compact_unknown["status"], 409);
+
     // Auth gate.
     let denied = dispatch(&mut engine, sessions_req(serde_json::json!({}), false));
     assert_eq!(denied["status"], 401);

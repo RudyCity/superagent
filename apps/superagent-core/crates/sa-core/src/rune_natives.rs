@@ -2456,6 +2456,18 @@ fn sa_delegate_status_json() -> String {
 }
 
 #[rune::function(keep)]
+fn sa_manual_compact_json(req_json: &str) -> String {
+    let fail = |e: String| serde_json::json!({"success": false, "error": e}).to_string();
+    match parse_turn_request(req_json) {
+        Ok(req) => match crate::compaction::manual_compact_session(&req) {
+            Ok(value) => value.to_string(),
+            Err(error) => fail(error),
+        },
+        Err(error) => fail(error),
+    }
+}
+
+#[rune::function(keep)]
 fn sa_chrome_runtime_json() -> String {
     let running = tcp_loopback_open(9222);
     let available = running || find_browser_available();
@@ -3107,6 +3119,7 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_server_auth_token__meta)?;
     m.function_meta(sa_config_dir__meta)?;
     m.function_meta(sa_daemon_running__meta)?;
+    m.function_meta(sa_manual_compact_json__meta)?;
     m.function_meta(sa_daemon_active_jobs__meta)?;
     m.function_meta(sa_daemon_start__meta)?;
     m.function_meta(sa_daemon_stop__meta)?;
