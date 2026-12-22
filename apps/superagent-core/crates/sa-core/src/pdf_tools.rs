@@ -2908,6 +2908,27 @@ fn pdf_run_tail_helper(
     Ok(parsed)
 }
 
+fn python_can_import_pikepdf(py: &str) -> bool {
+    hidden_command(py)
+        .args(["-c", "import pikepdf"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// First configured Python candidate that can actually import pikepdf.
+/// Existence alone is not enough: a stale venv trampoline (target
+/// interpreter gone) previously got selected and failed every vector op
+/// with an opaque backend-exit error.
+pub(crate) fn pdf_vector_python() -> Option<String> {
+    pdf_vector_py_candidates()
+        .into_iter()
+        .find(|p| Path::new(p).is_file() && python_can_import_pikepdf(p))
+}
+
 fn pdf_vector_py_candidates() -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     if let Ok(v) = std::env::var("SUPERAGENT_PDF_PYTHON_BIN") {
@@ -3150,9 +3171,7 @@ pub(crate) fn execute_pdf_edit_vector_exact(
                     .to_string(),
             ));
         };
-        let python = pdf_vector_py_candidates()
-            .into_iter()
-            .find(|p| Path::new(p).is_file());
+        let python = pdf_vector_python();
         let Some(python) = python else {
             return Err(pdf_fail(
                 "advanced_backend_unavailable",

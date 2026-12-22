@@ -2804,7 +2804,11 @@ pub(crate) fn execute_cli_bridge(req: &TurnRequest, args: &Value) -> (String, bo
             }
             "role.list" => Ok(cli_format_role_list()),
             "dag.create" => {
-                let Some(nodes) = args.get("nodes").and_then(|v| v.as_array()) else {
+                // TS parity (cliBridgeTool): options = args.dag ?? args.
+                let nodes_value = args
+                    .get("nodes")
+                    .or_else(|| args.get("dag").and_then(|d| d.get("nodes")));
+                let Some(nodes) = nodes_value.and_then(|v| v.as_array()) else {
                     return Err("Error: 'nodes' array is required for action=dag.create.".to_string());
                 };
                 if nodes.is_empty() {

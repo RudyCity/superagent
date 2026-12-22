@@ -773,7 +773,7 @@ fn fixture() -> (PathBuf, String, Arc<Mutex<Vec<String>>>, u16) {
                         sse_text("cli-badprompt-ok")
                     } else if last_content.contains("Unknown action \"bogus\"") {
                         sse_text("cli-unknown-ok")
-                    } else if last_content.contains("not available in the slice host (orchestration not ported)") {
+                    } else if last_content.contains("DAG validated") || last_content.contains("not available in the slice host (orchestration not ported)") {
                         sse_text("cli-dag-ok")
                     } else if last_content.contains("\"platform\": \"win32\"") && last_content.contains("\"screenshot\": true") {
                         sse_text("desk-probe-ok")
@@ -1870,7 +1870,7 @@ fn fixture() -> (PathBuf, String, Arc<Mutex<Vec<String>>>, u16) {
                     sse_tool(
                         "call_396",
                         "cli_bridge",
-                        &serde_json::json!({"action": "dag.create", "dag": {"name": "x", "nodes": []}}),
+                        &serde_json::json!({"action": "dag.create", "dag": {"name": "x", "nodes": [{"id": "n1"}]}}),
                     )
                 } else if last_content.contains("desk probe please") {
                     sse_tool(
@@ -8897,7 +8897,7 @@ fn tool_evidence_flow() {
         formatted.contains(&format!("/compact tool {id} [offset] to inspect original")),
         "marker missing: {formatted}"
     );
-    assert!(formatted.contains("[truncated â€” structured tool result:"));
+    assert!(formatted.contains("[truncated \u{2014} structured tool result:"));
     assert!(formatted.chars().count() < big_chars);
     let schema_text = "{\"name\":\"x\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}".repeat(30);
     assert_eq!(
@@ -8934,15 +8934,15 @@ fn tool_evidence_flow() {
     };
     assert_eq!(content_of(&msgs, 8), big_d, "newest cycle must stay intact");
     assert!(
-        content_of(&msgs, 6).contains("[truncated â€” structured tool result:"),
+        content_of(&msgs, 6).contains("[truncated \u{2014} structured tool result:"),
         "routine cycle 2 back must compact"
     );
     assert!(
-        content_of(&msgs, 4).contains("[truncated â€” structured tool result:"),
+        content_of(&msgs, 4).contains("[truncated \u{2014} structured tool result:"),
         "non-routine cycle 3 back must compact"
     );
     assert!(
-        content_of(&msgs, 2).contains("[truncated â€” structured tool result:"),
+        content_of(&msgs, 2).contains("[truncated \u{2014} structured tool result:"),
         "oldest cycle must compact"
     );
     let c2_text = content_of(&msgs, 4);
@@ -9826,6 +9826,12 @@ fn pdf_sign_flow() {
 #[test]
 fn pdf_vector_searchable_flow() {
     let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // Requires a Python env with pikepdf (CI installs it for the Bun
+    // regression job); skip cleanly where the backend is unavailable.
+    if crate::pdf_tools::pdf_vector_python().is_none() {
+        eprintln!("skipping pdf_vector_searchable_flow: no Python with pikepdf available");
+        return;
+    }
     let (dir, config_dir, _captured, _stub_port) = fixture();
     std::fs::write(
         format!("{config_dir}/yolo-mode.json"),
@@ -10407,8 +10413,8 @@ fn workspace_chain_topology_notice_matches_ts_format() {
     assert!(notice.contains("  - n1: Primary (primary) [ACTIVE] [PRIMARY]"), "{notice}");
     assert!(notice.contains("    Description: Main workspace"), "{notice}");
     assert!(notice.contains("  - n2: Remote (worker) "), "{notice}");
-    assert!(notice.contains("    Type: ssh | Location: dev@example.test:2222/srv/app â†’ depends: [n1]"), "{notice}");
-    assert!(notice.contains("- ACTIVE NODE: Primary (n1) â€” type=local, role=primary"), "{notice}");
+    assert!(notice.contains("    Type: ssh | Location: dev@example.test:2222/srv/app \u{2192} depends: [n1]"), "{notice}");
+    assert!(notice.contains("- ACTIVE NODE: Primary (n1) \u{2014} type=local, role=primary"), "{notice}");
     assert!(notice.contains("- **Execution**: If targeting the ACTIVE node"), "{notice}");
     assert!(crate::rune_natives::sa_workspace_chain_notice("/no/such/workspace").is_empty());
     let _ = std::fs::remove_dir_all(&dir);
@@ -15649,7 +15655,7 @@ fn contextbuilder_notices_flow() {
     let after1 = captured.lock().unwrap().len();
     let joined1 = joined_since(0);
     assert!(
-        joined1.contains("ðŸ“„ PROJECT SPECIFICATIONS (agents.md):"),
+        joined1.contains("\u{1F4C4} PROJECT SPECIFICATIONS (agents.md):"),
         "TS overview label missing"
     );
     assert!(
@@ -16008,7 +16014,7 @@ fn builtin_subagent_roles_flow() {
         .lock()
         .unwrap()
         .iter()
-        .filter(|req| req.contains("Coder Subagent â€” Autonomous Code Executor"))
+        .filter(|req| req.contains("Coder Subagent \u{2014} Autonomous Code Executor"))
         .cloned()
         .collect();
     assert_eq!(nested2.len(), 1, "expected one nested coder request");
@@ -16919,7 +16925,7 @@ fn subagent_runtime_flow() {
 
     let coder = requests
         .iter()
-        .find(|req| req.contains("Coder Subagent â€” Autonomous Code Executor"))
+        .find(|req| req.contains("Coder Subagent \u{2014} Autonomous Code Executor"))
         .cloned()
         .unwrap_or_default();
     assert!(!coder.is_empty(), "coder nested request missing");
