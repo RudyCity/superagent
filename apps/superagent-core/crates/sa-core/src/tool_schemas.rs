@@ -1706,7 +1706,7 @@ fn build_tool_schemas() -> Value {
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "action": {"type": "string", "enum": ["discover", "list", "pair", "open", "exec", "terminal_start", "terminal_read", "terminal_input", "terminal_stop", "terminal_fleet_open", "terminal_fleet_close", "terminal_fleet_start", "terminal_fleet_read", "terminal_fleet_input", "terminal_fleet_key", "terminal_fleet_resize", "terminal_fleet_stop", "android_shell", "close", "revoke"]},
+                        "action": {"type": "string", "enum": ["discover", "list", "pair", "open", "exec", "input", "schema", "element", "screen", "terminal_start", "terminal_read", "terminal_input", "terminal_stop", "terminal_fleet_open", "terminal_fleet_close", "terminal_fleet_start", "terminal_fleet_read", "terminal_fleet_input", "terminal_fleet_key", "terminal_fleet_resize", "terminal_fleet_stop", "android_shell", "close", "revoke"]},
                         "segment": {"type": "string"},
                         "host": {"type": "string"},
                         "port": {"type": "integer"},
@@ -1718,6 +1718,15 @@ fn build_tool_schemas() -> Value {
                         "jobId": {"type": "string"},
                         "cursor": {"type": "integer"},
                         "text": {"type": "string"},
+                        "kind": {"type": "string", "enum": ["tap", "swipe", "text", "back", "home", "recents"]},
+                        "x": {"type": "number", "minimum": 0, "maximum": 1},
+                        "y": {"type": "number", "minimum": 0, "maximum": 1},
+                        "endX": {"type": "number", "minimum": 0, "maximum": 1},
+                        "endY": {"type": "number", "minimum": 0, "maximum": 1},
+                        "durationMs": {"type": "integer", "minimum": 100, "maximum": 1500},
+                        "knownRevision": {"type": "integer", "minimum": 0, "maximum": 1000000000},
+                        "revision": {"type": "integer", "minimum": 1, "maximum": 1000000000},
+                        "elementId": {"type": "string"},
                         "appendNewline": {"type": "boolean"},
                         "targets": {"type": "array", "items": {"type": "object"}}
                     },

@@ -23,6 +23,7 @@ pub mod history_tools;
 pub mod http_schedule;
 pub mod host;
 pub mod lan_tools;
+pub mod lan_android;
 pub mod lifecycle_tools;
 pub mod media_tools;
 pub mod mcp_anchor;
