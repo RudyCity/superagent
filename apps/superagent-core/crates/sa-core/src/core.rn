@@ -2387,15 +2387,17 @@ pub fn handle_request(req) {
     }
     if method == "POST" && path == "/api/desktop/lifecycle" {
         if !authorized(req) { return resp(401, "{\"error\":\"Unauthorized\"}"); }
-        let body_text = js(jget(req, "body"));
-        let action = js(jget(body_text, "action"));
-        if action == "" || action == "inventory" || action == "status" || action == "dashboard" || action == "health" {
-            return resp(200, sa_desktop_lifecycle_inventory_json());
+        if js(jget(jget(req, "headers"), "x-forwarded-for")) != "" {
+            return resp(403, "{\"success\":false,\"error\":\"Remote ingress rejected\"}");
         }
-        if action == "doctor" || action == "watchdog" || action == "profile" || action == "logs" {
-            return resp(200, sa_desktop_lifecycle_action_json(action));
+        // Full lifecycle console contract lives in desktop_api.rs
+        // (read-only profile/dashboard/health/logs; mutations fail closed).
+        let d_res = sa_desktop_api_dispatch(method, path, jget(req, "query"), js(jget(req, "body")));
+        if jget(d_res, "matched") == "true" {
+            let status_code = parse_leading_int(jget(d_res, "status"));
+            return resp(if status_code > 0 { status_code } else { 200 }, js(jget(d_res, "body")));
         }
-        return not_supported("Lifecycle action " + action);
+        return not_supported("Lifecycle action " + js(jget(js(jget(req, "body")), "action")));
     }
     if method == "POST" && path == "/api/desktop/create-connection" {
         if !authorized(req) { return resp(401, "{\"error\":\"Unauthorized\"}"); }
@@ -2532,6 +2534,7 @@ pub fn handle_request(req) {
         if !authorized(req) {
             return resp(401, "{\"error\":\"Unauthorized\"}");
         }
+
         let d_res = sa_desktop_api_dispatch(method, path, jget(req, "query"), js(jget(req, "body")));
         if jget(d_res, "matched") == "true" {
             let status_code = parse_leading_int(jget(d_res, "status"));

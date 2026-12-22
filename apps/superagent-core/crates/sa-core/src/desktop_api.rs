@@ -858,6 +858,354 @@ fn collect_connection_logs(dir: &Path, limit: usize) -> Vec<Value> {
 }
 
 // ---------------------------------------------------------------------------
+// Desktop lifecycle console (POST /api/desktop/lifecycle)
+// Read-only actions are served from live native probes; mutations fail
+// closed with 409 because service start/stop/restart is owned by the
+// supervisor/agent host, not by this worker. Profiles mirror the TS
+// lifecycleProfiles defaults and honor the persisted profile file.
+// ---------------------------------------------------------------------------
+
+const LIFECYCLE_SERVICES: &[&str] = &[
+    "core", "mcp", "transport", "channel_host", "muse", "telegram",
+    "vision", "guardian", "daemon", "tray", "rest_tunnel",
+    "muse_tunnel", "process_supervisor",
+];
+const LIFECYCLE_ALLOWLIST: &[&str] = &[
+    "core", "mcp", "transport", "channel_host", "muse", "telegram",
+    "vision", "guardian", "daemon", "tray", "process_supervisor",
+];
+
+fn lifecycle_defaults() -> Vec<Value> {
+    let deps: Vec<(&str, Vec<&str>)> = vec![
+        ("core", vec![]), ("mcp", vec![]), ("transport", vec!["core"]),
+        ("channel_host", vec![]), ("muse", vec!["channel_host"]),
+        ("telegram", vec!["channel_host"]), ("vision", vec![]),
+        ("guardian", vec!["core"]), ("daemon", vec!["core"]), ("tray", vec![]),
+        ("rest_tunnel", vec!["core"]), ("muse_tunnel", vec!["muse"]),
+        ("process_supervisor", vec![]),
+    ];
+    let actions: Vec<(&str, Vec<&str>)> = vec![
+        ("core", vec!["status", "start", "restart", "rollback", "drain", "recycle"]),
+        ("mcp", vec!["status", "reload", "restart"]),
+        ("transport", vec!["status", "start", "stop", "restart"]),
+        ("channel_host", vec!["status", "start", "stop", "restart"]),
+        ("muse", vec!["status", "start", "stop", "restart"]),
+        ("telegram", vec!["status", "start", "stop", "restart"]),
+        ("vision", vec!["status", "start", "stop", "restart"]),
+        ("guardian", vec!["status", "start", "stop", "restart"]),
+        ("daemon", vec!["status", "start", "stop", "restart"]),
+        ("tray", vec!["status", "start", "stop", "restart", "upgrade", "rollback", "recycle"]),
+        ("rest_tunnel", vec!["status", "stop", "start"]),
+        ("muse_tunnel", vec!["status", "stop", "start"]),
+        ("process_supervisor", vec!["status", "doctor"]),
+    ];
+    LIFECYCLE_SERVICES
+        .iter()
+        .map(|name| {
+            let depends_on = deps.iter().find(|(n, _)| n == name).map(|(_, d)| d.clone()).unwrap_or_default();
+            let allowed = actions.iter().find(|(n, _)| n == name).map(|(_, a)| a.clone()).unwrap_or_default();
+            json!({
+                "service": name,
+                "startOnBoot": false,
+                "autoRecover": false,
+                "maxRestartsPerHour": 2,
+                "failureThreshold": 3,
+                "intervalSeconds": 30,
+                "dependsOn": depends_on,
+                "allowedActions": allowed,
+            })
+        })
+        .collect()
+}
+
+fn lifecycle_profiles(dir: &std::path::Path) -> (String, i64, Vec<Value>) {
+    let file = dir.join("lifecycle-service-profiles.json");
+    if let Ok(raw) = std::fs::read_to_string(&file) {
+        if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
+            if parsed.get("version").and_then(Value::as_i64) == Some(1) {
+                if let Some(profiles) = parsed.get("profiles").and_then(Value::as_array) {
+                    if profiles.len() == LIFECYCLE_SERVICES.len() {
+                        let revision = parsed.get("revision").and_then(Value::as_str).unwrap_or("default").to_string();
+                        let updated_at = parsed.get("updatedAt").and_then(Value::as_i64).unwrap_or(0);
+                        return (revision, updated_at, profiles.clone());
+                    }
+                }
+            }
+        }
+    }
+    ("default".to_string(), 0, lifecycle_defaults())
+}
+
+fn lifecycle_dependency_order(profiles: &[Value]) -> Vec<String> {
+    fn visit(
+        service: &str,
+        by_name: &std::collections::HashMap<String, Vec<String>>,
+        states: &mut std::collections::HashMap<String, u8>,
+        order: &mut Vec<String>,
+    ) {
+        match states.get(service).copied().unwrap_or(0) {
+            1 => return, // cycle: stop descending (TS threw; native degrades)
+            2 => return,
+            _ => {}
+        }
+        states.insert(service.to_string(), 1);
+        if let Some(deps) = by_name.get(service) {
+            for dep in deps.clone() {
+                visit(&dep, by_name, states, order);
+            }
+        }
+        states.insert(service.to_string(), 2);
+        order.push(service.to_string());
+    }
+    let by_name: std::collections::HashMap<String, Vec<String>> = profiles
+        .iter()
+        .filter_map(|p| {
+            let name = p.get("service")?.as_str()?.to_string();
+            let deps = p.get("dependsOn").and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            Some((name, deps))
+        })
+        .collect();
+    let mut states = std::collections::HashMap::new();
+    let mut order = Vec::new();
+    for p in profiles {
+        if let Some(name) = p.get("service").and_then(Value::as_str) {
+            visit(name, &by_name, &mut states, &mut order);
+        }
+    }
+    order
+}
+
+fn lifecycle_service_state(name: &str, profiles: &[Value]) -> Value {
+    let worker_pid = std::env::var("SUPERAGENT_CORE_WORKER_PID")
+        .ok()
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|p| *p > 0)
+        .unwrap_or_else(|| i64::from(std::process::id()));
+    let current_port = crate::host::current_config().port as u16;
+    let (state, owner_pid, verified, port): (&str, Option<i64>, bool, Option<u16>) = match name {
+        "core" => ("active", Some(worker_pid), true, Some(current_port)),
+        "daemon" => (
+            if crate::daemon_exec::scheduler_is_running() { "embedded" } else { "inactive" },
+            Some(worker_pid), true, Some(current_port),
+        ),
+        "process_supervisor" => ("embedded", Some(worker_pid), true, None),
+        "guardian" => ("active", None, false, Some(current_port)),
+        "tray" | "rest_tunnel" => ("unknown", None, false, None),
+        "mcp" => if tcp_loopback_open(8857) { ("active", None, false, Some(8857)) } else { ("inactive", None, false, Some(8857)) },
+        "transport" => if tcp_loopback_open(7891) { ("active", None, false, Some(7891)) } else { ("inactive", None, false, Some(7891)) },
+        "channel_host" | "muse" | "telegram" => if tcp_loopback_open(7892) { ("active", None, false, Some(7892)) } else { ("inactive", None, false, Some(7892)) },
+        "vision" => if tcp_loopback_open(8095) { ("active", None, false, Some(8095)) } else { ("inactive", None, false, Some(8095)) },
+        "muse_tunnel" => if tcp_loopback_open(9225) { ("active", None, false, Some(9225)) } else { ("inactive", None, false, Some(9225)) },
+        _ => ("unknown", None, false, None),
+    };
+    let actions = profiles
+        .iter()
+        .find(|p| p.get("service").and_then(Value::as_str) == Some(name))
+        .and_then(|p| p.get("allowedActions").cloned())
+        .unwrap_or_else(|| json!([]));
+    let mut state_obj = json!({
+        "service": name,
+        "state": state,
+        "port": port,
+        "ownerPid": owner_pid,
+        "ownershipVerified": verified,
+        "actions": actions,
+        "reason": "",
+    });
+    if name == "transport" {
+        state_obj["details"] = json!({"backendReady": tcp_loopback_open(current_port)});
+    }
+    if name == "vision" {
+        state_obj["details"] = json!({"modelLoaded": false});
+    }
+    state_obj
+}
+
+fn handle_desktop_lifecycle(dir: &std::path::Path, body: &Value) -> (u16, String) {
+    let started = Instant::now();
+    let finish = |status: u16, mut payload: Value| -> (u16, String) {
+        let duration_ms = started.elapsed().as_millis() as i64;
+        let telemetry = json!({
+            "durationMs": duration_ms,
+            "budgetMs": 6000,
+            "exceeded": duration_ms > 6000,
+            "overByMs": (duration_ms - 6000).max(0),
+        });
+        if let Some(data) = payload.get_mut("data").and_then(Value::as_object_mut) {
+            data.insert("telemetryBudget".to_string(), telemetry);
+        }
+        (status, payload.to_string())
+    };
+    let action = body.get("action").and_then(Value::as_str).unwrap_or("");
+    let service = body.get("service").and_then(Value::as_str).unwrap_or("all");
+    const READ_ACTIONS: &[&str] = &["status", "inventory", "health", "doctor", "dashboard", "logs", "profile", "watchdog"];
+    const MUTATION_ACTIONS: &[&str] = &["configure", "reconcile", "start", "stop", "restart", "upgrade", "rollback", "drain", "reload", "recycle"];
+    if action == "watchdog" && body.get("confirm") == Some(&Value::Bool(true)) {
+        return (409, json!({"success": false, "error": "Native Tray can inspect watchdog but cannot run recovery"}).to_string());
+    }
+    if service != "all" && !LIFECYCLE_ALLOWLIST.contains(&service) {
+        return (409, json!({"success": false, "error": "DESKTOP_LIFECYCLE_SERVICE_NOT_ALLOWLISTED"}).to_string());
+    }
+    if MUTATION_ACTIONS.contains(&action) || action == "plan" {
+        return (409, json!({"success": false, "error": "DESKTOP_LIFECYCLE_MUTATION_UNSUPPORTED_IN_NATIVE_CORE", "message": "Lifecycle mutations are executed by the supervisor/agent host, not the native Core worker."}).to_string());
+    }
+    if !READ_ACTIONS.contains(&action) {
+        return (400, json!({"success": false, "error": "DESKTOP_LIFECYCLE_ACTION_DENIED"}).to_string());
+    }
+
+    let (revision, updated_at, profiles) = lifecycle_profiles(dir);
+    let names: Vec<&str> = if service == "all" {
+        LIFECYCLE_SERVICES.to_vec()
+    } else {
+        vec![service]
+    };
+
+    let data: Value = match action {
+        "profile" => {
+            let filtered: Vec<Value> = profiles
+                .iter()
+                .filter(|p| service == "all" || p.get("service").and_then(Value::as_str) == Some(service))
+                .cloned()
+                .collect();
+            json!({
+                "action": action,
+                "readOnly": true,
+                "revision": revision,
+                "updatedAt": updated_at,
+                "order": lifecycle_dependency_order(&profiles),
+                "profiles": filtered,
+            })
+        }
+        "logs" => json!({
+            "action": action,
+            "readOnly": true,
+            "events": [],
+            "lines": collect_connection_logs_public(100).iter().map(|v| Value::String(v.to_string())).collect::<Vec<Value>>(),
+            "note": "Bounded metadata only: no tokens, user messages, prompts or raw operation IDs.",
+        }),
+        "status" | "inventory" => {
+            let services: Vec<Value> = names.iter().map(|n| lifecycle_service_state(n, &profiles)).collect();
+            json!({
+                "action": action,
+                "readOnly": true,
+                "services": services,
+                "note": "Owner-scoped status; no process/tunnel mutation.",
+            })
+        }
+        _ => {
+            // health | doctor | dashboard | watchdog
+            let all_states: Vec<Value> = LIFECYCLE_SERVICES.iter().map(|n| lifecycle_service_state(n, &profiles)).collect();
+            let by_name: std::collections::HashMap<String, Value> = all_states
+                .iter()
+                .filter_map(|s| s.get("service").and_then(Value::as_str).map(|n| (n.to_string(), s.clone())))
+                .collect();
+            let states: Vec<Value> = names.iter().filter_map(|n| by_name.get(*n).cloned()).collect();
+            let checks: Vec<Value> = states
+                .iter()
+                .map(|item| {
+                    let svc = item.get("service").and_then(Value::as_str).unwrap_or("");
+                    let policy = profiles.iter().find(|p| p.get("service").and_then(Value::as_str) == Some(svc));
+                    let deps: Vec<Value> = policy
+                        .and_then(|p| p.get("dependsOn"))
+                        .and_then(Value::as_array)
+                        .map(|a| a.iter().filter_map(|d| d.as_str()).map(|dep| {
+                            let dep_state = by_name.get(dep);
+                            json!({
+                                "service": dep,
+                                "state": dep_state.and_then(|s| s.get("state")).cloned().unwrap_or(json!("unknown")),
+                                "verified": dep_state.and_then(|s| s.get("ownershipVerified")).cloned().unwrap_or(json!(false)),
+                            })
+                        }).collect())
+                        .unwrap_or_default();
+                    let blocked = deps.iter().any(|d| {
+                        let st = d.get("state").and_then(Value::as_str).unwrap_or("unknown");
+                        st != "active" && st != "embedded"
+                    });
+                    let state_str = item.get("state").and_then(Value::as_str).unwrap_or("unknown");
+                    let verified = item.get("ownershipVerified").and_then(Value::as_bool).unwrap_or(false);
+                    let available = matches!(state_str, "active" | "embedded" | "degraded");
+                    let vision_ready = svc != "vision" || item.pointer("/details/modelLoaded") == Some(&Value::Bool(true));
+                    let transport_ready = svc != "transport" || item.pointer("/details/backendReady") == Some(&Value::Bool(true));
+                    let ready = matches!(state_str, "active" | "embedded") && !blocked
+                        && (verified || svc == "process_supervisor") && vision_ready && transport_ready;
+                    let category = if ready {
+                        "ready"
+                    } else if state_str == "unverified" {
+                        "unverified"
+                    } else if state_str == "unknown" {
+                        "failed"
+                    } else if blocked {
+                        "blocked"
+                    } else if state_str == "degraded" || available {
+                        "degraded"
+                    } else if state_str == "inactive" && policy.and_then(|p| p.get("startOnBoot")).and_then(Value::as_bool) == Some(false) && policy.and_then(|p| p.get("autoRecover")).and_then(Value::as_bool) == Some(false) {
+                        "not_configured"
+                    } else if state_str == "inactive" {
+                        "inactive"
+                    } else {
+                        "failed"
+                    };
+                    let owner_managed = if svc == "core" && verified {
+                        json!({"enabled": true, "strategy": "verified_supervisor_rollback_monitor"})
+                    } else {
+                        json!({"enabled": false, "strategy": null})
+                    };
+                    json!({
+                        "service": svc,
+                        "state": state_str,
+                        "category": category,
+                        "ownerVerified": verified,
+                        "alive": available,
+                        "ready": ready,
+                        "dependsOn": deps,
+                        "dependencyBlocked": blocked,
+                        "reason": item.get("reason").cloned().unwrap_or(json!("")),
+                        "recoveryPolicy": {
+                            "enabled": policy.and_then(|p| p.get("autoRecover")).cloned().unwrap_or(json!(false)),
+                            "configuredWatchdog": policy.and_then(|p| p.get("autoRecover")).cloned().unwrap_or(json!(false)),
+                            "ownerManaged": owner_managed,
+                            "threshold": policy.and_then(|p| p.get("failureThreshold")).cloned().unwrap_or(json!(3)),
+                            "maxPerHour": policy.and_then(|p| p.get("maxRestartsPerHour")).cloned().unwrap_or(json!(2)),
+                        },
+                    })
+                })
+                .collect();
+            let count_cat = |cat: &str| checks.iter().filter(|c| c.get("category").and_then(Value::as_str) == Some(cat)).count();
+            let mut answer = json!({
+                "action": action,
+                "readOnly": true,
+                "observedAt": now_ms_i64(),
+                "services": states,
+                "checks": checks,
+                "summary": {
+                    "total": checks.len(),
+                    "ready": count_cat("ready"),
+                    "degraded": count_cat("degraded"),
+                    "unverified": count_cat("unverified"),
+                    "notConfigured": count_cat("not_configured"),
+                    "inactive": count_cat("inactive"),
+                    "blocked": count_cat("blocked"),
+                    "failed": count_cat("failed"),
+                    "unavailable": count_cat("failed") + count_cat("unverified"),
+                },
+                "note": "Monitoring is read-only; configuration does not grant permission to restart a process.",
+            });
+            if action == "dashboard" {
+                if let Value::Object(map) = &mut answer {
+                    map.insert("timeline".to_string(), json!([]));
+                    map.insert("dependencyOrder".to_string(), json!(lifecycle_dependency_order(&profiles)));
+                    map.insert("profileRevision".to_string(), json!(revision));
+                }
+            }
+            answer
+        }
+    };
+    finish(200, json!({"success": true, "data": data}))
+}
+
+// ---------------------------------------------------------------------------
 // Main Dispatcher
 // ---------------------------------------------------------------------------
 
@@ -905,6 +1253,9 @@ pub fn dispatch(method: &str, path: &str, query_raw: &str, body_text: &str) -> O
                 "logs": logs,
                 "count": logs.len(),
             })))
+        }
+        ("POST", "/api/desktop/lifecycle") => {
+            Some(handle_desktop_lifecycle(&dir, &body))
         }
         ("POST", "/api/lifecycle/action") => {
             let action = body.get("action").and_then(Value::as_str).unwrap_or("");

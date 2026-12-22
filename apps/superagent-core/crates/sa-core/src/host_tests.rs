@@ -3845,6 +3845,53 @@ fn ping_and_sessions_match_typescript_contract() {
     assert_eq!(delegate_body["openSockets"], 0);
     assert_eq!(delegate_body["activeProfiles"], serde_json::json!([]));
 
+    // C1f: desktop lifecycle console (Tray bridge contract): read-only
+    // profile/dashboard, remote-ingress and mutation rejection.
+    let mut lifecycle = |body: Value, headers: Value| {
+        dispatch(
+            &mut engine,
+            serde_json::json!({
+                "method": "POST",
+                "path": "/api/desktop/lifecycle",
+                "query": {},
+                "headers": headers,
+                "body": body.to_string(),
+            }),
+        )
+    };
+    let profile = lifecycle(
+        serde_json::json!({"action": "profile", "service": "tray"}),
+        auth_headers(serde_json::json!({})),
+    );
+    assert_eq!(profile["status"], 200, "profile: {profile}");
+    let profile_body = body_of(&profile);
+    assert_eq!(profile_body["success"], true);
+    assert_eq!(profile_body["data"]["profiles"][0]["service"], "tray", "profile_body={profile_body}");
+    let dashboard = lifecycle(
+        serde_json::json!({"action": "dashboard", "service": "tray", "limit": 5}),
+        auth_headers(serde_json::json!({})),
+    );
+    assert_eq!(dashboard["status"], 200, "dashboard: {dashboard}");
+    let dashboard_body = body_of(&dashboard);
+    assert_eq!(dashboard_body["data"]["summary"]["total"], 1);
+    assert_eq!(dashboard_body["data"]["telemetryBudget"]["budgetMs"], 6000);
+    assert!(dashboard_body["data"]["telemetryBudget"]["durationMs"].is_number());
+    let remote = lifecycle(
+        serde_json::json!({"action": "profile"}),
+        auth_headers(serde_json::json!({"x-forwarded-for": "203.0.113.1"})),
+    );
+    assert_eq!(remote["status"], 403);
+    let stop_rest = lifecycle(
+        serde_json::json!({"action": "stop", "service": "rest_tunnel", "confirm": true, "operationId": "native-stage-invalid"}),
+        auth_headers(serde_json::json!({})),
+    );
+    assert_eq!(stop_rest["status"], 409);
+    let watchdog = lifecycle(
+        serde_json::json!({"action": "watchdog", "confirm": true}),
+        auth_headers(serde_json::json!({})),
+    );
+    assert_eq!(watchdog["status"], 409);
+
     // Auth gate.
     let denied = dispatch(&mut engine, sessions_req(serde_json::json!({}), false));
     assert_eq!(denied["status"], 401);
