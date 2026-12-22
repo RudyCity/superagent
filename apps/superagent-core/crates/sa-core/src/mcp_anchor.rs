@@ -1296,7 +1296,7 @@ pub(crate) fn is_permitted_ingress(method: &str, raw_path: &str) -> bool {
     }
     let pathname = path_only;
     if pathname == "/mcp" {
-        return ["GET", "POST", "DELETE"].contains(&method);
+        return ["GET", "HEAD", "POST", "DELETE"].contains(&method);
     }
     if let Some(rest) = pathname.strip_prefix("/oauth/") {
         let full = format!("/oauth/{rest}");
@@ -2028,6 +2028,9 @@ impl AnchorServer {
                     }
                     match listener.accept() {
                         Ok((stream, _)) => {
+                            // On Windows, sockets accepted from a non-blocking listener
+                            // inherit non-blocking mode and fail with WSAEWOULDBLOCK.
+                            let _ = stream.set_nonblocking(false);
                             let shared = shared.clone();
                             let stop_flag = stop_flag.clone();
                             std::thread::spawn(move || {

@@ -115,8 +115,7 @@ export class HistoryCompactor {
     byteBudget?: number
   ): Promise<void> {
     const contextManager = agent.conversation.getContextManager()!;
-    // Always inject the current LLM model so summarization uses AI instead of
-    // the heuristic fallback.
+    // Always inject the current LLM model because compaction is LLM-only.
     const messages = agent.conversation.getMessages();
     const decision = contextManager.shouldCompact(messages);
     // Hot path: do not resolve models or reset strategy state when there is

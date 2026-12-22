@@ -211,7 +211,8 @@ describe("Superagent Complete 3-Pillar MCP Server Suite (tool registry, resource
     expect(uris).toContain("superagent://config/current");
     expect(uris).toContain("superagent://workspace/info");
     expect(uris).toContain("superagent://history/sessions");
-    expect(uris).toContain("superagent://memory/pinned");
+    expect(uris).toContain("superagent://history/sessions");
+    expect(uris).not.toContain("superagent://memory/pinned");
     expect(uris).toContain("superagent://instructions/agentic-mcp");
 
     // Read live status

@@ -50,7 +50,24 @@ pub async fn verified_owner(dir: &Path, port: u16) -> Result<u32, String> {
     let born = info.started_at.filter(|born| *born > 0).ok_or("Core process identity is missing")?;
     #[cfg(windows)]
     verify_listener(port, pid).await?;
-    let owner = runtime_control::verified_core_status(dir, port, pid, born).await?;
+    let supervisor_path = dir.join(format!("core-supervisor-{}.json", port));
+    let has_supervisor = match std::fs::symlink_metadata(&supervisor_path) {
+        Ok(_) => true,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => return Err("Core supervisor registration metadata cannot be verified".into()),
+    };
+    let active_pid = if has_supervisor {
+        let owner = runtime_control::verified_core_status(dir, port, pid, born).await?;
+        owner["active"]["pid"].as_u64()
+    } else {
+        // Direct native Core mode (no legacy TS supervisor file): still require
+        // matching OS process birth identity, kernel listener ownership above,
+        // and authenticated /api/status confirming both PID and port below.
+        if !runtime_control::owned_pid(pid, born) {
+            return Err("Core registration no longer matches its running process".into());
+        }
+        None
+    };
     let client = Client::builder()
         .timeout(Duration::from_millis(1500))
         .no_proxy()
@@ -59,6 +76,24 @@ pub async fn verified_owner(dir: &Path, port: u16) -> Result<u32, String> {
     let mut response = client.get(format!("http://127.0.0.1:{}/api/status", port))
         .bearer_auth(&info.auth_token).send().await
         .map_err(|_| "Core public readiness did not respond")?;
+    if response.status() == StatusCode::SERVICE_UNAVAILABLE {
+        let mut err_bytes = Vec::new();
+        while let Ok(Some(chunk)) = response.chunk().await {
+            if err_bytes.len() + chunk.len() > 4 * 1024 {
+                break;
+            }
+            err_bytes.extend_from_slice(&chunk);
+        }
+        let code = serde_json::from_slice::<Value>(&err_bytes)
+            .ok()
+            .and_then(|v| v["code"].as_str().map(str::to_owned))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "SERVICE_UNAVAILABLE".into());
+        return Err(format!(
+            "SESSION_WORKER_UNAVAILABLE: Core supervisor on port {} responded HTTP 503 ({}). Stop the stale supervisor or explicitly resume the session; no process was stopped and no recovery files were removed.",
+            port, code
+        ));
+    }
     if response.status() != StatusCode::OK {
         return Err("Core public readiness did not authenticate".into());
     }
@@ -70,10 +105,30 @@ pub async fn verified_owner(dir: &Path, port: u16) -> Result<u32, String> {
         bytes.extend_from_slice(&chunk);
     }
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| "Invalid Core readiness JSON")?;
-    if value["status"] != "online" || value["version"].as_str().is_none_or(str::is_empty) ||
-        value["pid"].as_u64().is_some_and(|observed|
-            observed != u64::from(pid) && Some(observed) != owner["active"]["pid"].as_u64()) {
+    if value["status"] != "online" || value["version"].as_str().is_none_or(str::is_empty) {
         return Err("Core public readiness identity does not match its supervisor".into());
+    }
+    if has_supervisor {
+        if let Some(observed) = value["pid"].as_u64() {
+            let matches_direct = observed == u64::from(pid) || Some(observed) == active_pid;
+            let matches_child = if !matches_direct {
+                match (u32::try_from(observed).ok(), active_pid.and_then(|p| u32::try_from(p).ok())) {
+                    (Some(obs), Some(act)) => launched_owner(obs, act).await.unwrap_or(false),
+                    _ => false,
+                }
+            } else {
+                true
+            };
+            if !matches_child {
+                return Err("Core public readiness identity does not match its supervisor".into());
+            }
+        }
+    } else {
+        let pid_ok = value["pid"].as_u64() == Some(u64::from(pid));
+        let port_ok = value["port"].as_u64().is_none_or(|p| p == u64::from(port));
+        if !pid_ok || !port_ok {
+            return Err("Core public readiness identity does not match its registered owner".into());
+        }
     }
     Ok(pid)
 }
@@ -81,7 +136,11 @@ pub async fn verified_owner(dir: &Path, port: u16) -> Result<u32, String> {
 /// An occupied port is evidence to refuse a launch, never permission to adopt it.
 pub async fn preflight(dir: &Path, port: u16) -> Result<bool, String> {
     if port == 0 { return Err("Invalid Core port".into()); }
-    if verified_owner(dir, port).await.is_ok() { return Ok(true); }
+    match verified_owner(dir, port).await {
+        Ok(_) => return Ok(true),
+        Err(err) if err.starts_with("SESSION_WORKER_UNAVAILABLE:") => return Err(err),
+        Err(_) => {}
+    }
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     match TcpListener::bind(address) {
         Ok(reservation) => { drop(reservation); Ok(false) }

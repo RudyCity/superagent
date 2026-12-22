@@ -40,6 +40,9 @@ fn main() {
             workspace = next.cloned();
         } else if let Some(v) = arg.strip_prefix("--workspace=") {
             workspace = Some(v.to_string());
+        } else if arg == "--version" || arg == "-V" {
+            println!("superagent-mcp {}", env!("CARGO_PKG_VERSION"));
+            std::process::exit(0);
         } else if arg == "--help" || arg == "-h" {
             println!("superagent-mcp (native MCP stdio server)");
             println!("  --config-dir <p>  Config dir (default ~/.superagent-r or $SUPERAGENT_CONFIG_DIR)");

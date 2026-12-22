@@ -1258,10 +1258,6 @@ export function getToolDescription(
       return `Running git worktree action: ${s(args.action)}`;
     case "search_history":
       return `Searching history for: ${s(args.query)}`;
-    case "load_pinned_session":
-      return `Loading pinned session: ${s(args.sessionId)}`;
-    case "search_pinned_knowledge":
-      return `Searching pinned knowledge: ${s(args.query)}`;
     case "team_create":
       return `Creating team with goal: ${s(args.objective)}`;
     case "team_goal":
@@ -1383,8 +1379,6 @@ const READ_ONLY_MODE_TOOLS = new Set([
   "find_process",
   "inspect_session",
   "search_history",
-  "search_pinned_knowledge",
-  "load_pinned_session",
   "git_status",
   "git_diff",
   "git_log",

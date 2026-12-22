@@ -19,6 +19,10 @@ fn default_config_dir() -> PathBuf {
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv.iter().any(|a| a == "--version" || a == "-V") {
+        println!("superagent-wizard {}", env!("CARGO_PKG_VERSION"));
+        std::process::exit(0);
+    }
     let config_dir = default_config_dir();
     configure(
         CoreConfig {

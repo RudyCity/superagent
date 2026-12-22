@@ -662,12 +662,13 @@ function assertOk(status: number, body: any, fallback: string): void {
 function copyToClipboard(text: string): boolean {
   try {
     if (process.platform === "win32") {
-      const clip = spawnSync("clip", [], { input: text, encoding: "utf8", timeout: 5000 });
+      const clip = spawnSync("clip", [], { input: text, encoding: "utf8", timeout: 5000, windowsHide: true });
       if (clip.status === 0) return true;
       const ps = spawnSync("powershell", ["-NoProfile", "-Command", "$input | Set-Clipboard"], {
         input: text,
         encoding: "utf8",
         timeout: 5000,
+        windowsHide: true,
       });
       return ps.status === 0;
     }

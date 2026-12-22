@@ -776,4 +776,46 @@ describe("Model Presets", () => {
     saveModelPreset("copied-from-extractive", "Copied from extractive preset");
     expect(getModelPresets().find(p => p.name === "copied-from-extractive")?.rememberLLMConsolidation).toBe(false);
   });
+
+  it("persists, preserves, inherits, and clears rememberLLMConsolidationModel", async () => {
+    const { getActivePreset } = await import("../src/core/config/jsonConfig.js");
+
+    saveModelPreset(
+      "dedicated-consol",
+      "Dedicated consolidation model preset",
+      { MODEL_SINGLE_SUPERAGENT: "openai@gpt-4o" },
+      "single",
+      true,
+      "mini@gpt-4o-mini",
+    );
+    applyModelPreset("dedicated-consol", "single", true);
+
+    expect(getModelPresets().find(p => p.name === "dedicated-consol")?.rememberLLMConsolidationModel).toBe("mini@gpt-4o-mini");
+    const active = getActivePreset<any>("single");
+    expect(active.rememberLLMConsolidationModel).toEqual({
+      providerProfileId: "mini",
+      model: "gpt-4o-mini",
+    });
+
+    // Re-saving without specifying the override keeps it.
+    saveModelPreset("dedicated-consol", "Updated desc", { MODEL_SINGLE_SUPERAGENT: "openai@gpt-4o" });
+    expect(getModelPresets().find(p => p.name === "dedicated-consol")?.rememberLLMConsolidationModel).toBe("mini@gpt-4o-mini");
+
+    // Copying from the active preset inherits the override.
+    saveModelPreset("copied-dedicated", "Copied");
+    expect(getModelPresets().find(p => p.name === "copied-dedicated")?.rememberLLMConsolidationModel).toBe("mini@gpt-4o-mini");
+
+    // Passing empty string clears it back to active Superagent model.
+    saveModelPreset(
+      "dedicated-consol",
+      "Cleared override",
+      { MODEL_SINGLE_SUPERAGENT: "openai@gpt-4o" },
+      "single",
+      true,
+      "",
+    );
+    applyModelPreset("dedicated-consol", "single", true);
+    expect(getModelPresets().find(p => p.name === "dedicated-consol")?.rememberLLMConsolidationModel).toBeUndefined();
+    expect(getActivePreset<any>("single").rememberLLMConsolidationModel).toBeUndefined();
+  });
 });

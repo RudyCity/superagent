@@ -240,7 +240,7 @@ function museFileScheduleRefresh(seconds) {
   if (museFileState.refreshTimer) clearInterval(museFileState.refreshTimer);
   const interval = [1, 2, 5, 10].includes(Number(seconds)) ? Number(seconds) : 2;
   museFileState.refreshTimer = setInterval(() => {
-    if (museFileById("page-muse-files")?.hidden === false) void museFileRefresh();
+    if (!document.hidden && museFileById("page-muse-files")?.hidden === false) void museFileRefresh();
   }, interval * 1000);
 }
 

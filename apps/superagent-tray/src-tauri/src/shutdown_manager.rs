@@ -187,8 +187,8 @@ fn manual_process_allowed(kind:&str,pid:u32,name:&str)->bool {
     let base=executable.strip_suffix(".exe").unwrap_or(&executable);
     if matches!(base,"superagent-tray"|"system"|"registry"|"smss"|"csrss"|
         "wininit"|"winlogon"|"lsass"|"services"|"svchost"|"dwm"|
-        "explorer"|"systemd"|"launchd"|"kernel_task"|"windowserver"|
-        "loginwindow"|"finder") {
+        "wudfhost"|"fontdrvhost"|"smartscreen"|"explorer"|"systemd"|"launchd"|
+        "kernel_task"|"windowserver"|"loginwindow"|"finder") {
         return false;
     }
     if kind=="cloudflare" {return base=="cloudflared";}
@@ -1283,7 +1283,7 @@ async fn run_close_selected(app:AppHandle, chosen:Vec<Item>, mut progress:Progre
 
 pub fn open(app:&AppHandle) {
     show_main(app,false);
-    let _=app.emit("desktop-open-shutdown-manager",());
+    crate::emit_ui_action(app,"desktop-open-shutdown-manager",serde_json::Value::Null);
 }
 
 #[tauri::command]
@@ -1362,7 +1362,7 @@ pub async fn shutdown_manager_action(
             let approved=tauri::async_runtime::spawn_blocking(move||{
                 use tauri_plugin_dialog::{DialogExt,MessageDialogButtons};
                 dialog.dialog().message(summary)
-                    .title("SuperAgent · Shutdown Manager")
+                    .title("SuperAgent · Daemon Manager")
                     .parent(&dialog_parent)
                     .buttons(
                     MessageDialogButtons::OkCancelCustom(
@@ -1431,7 +1431,7 @@ pub async fn shutdown_manager_action(
             let approved=tauri::async_runtime::spawn_blocking(move||{
                 use tauri_plugin_dialog::{DialogExt,MessageDialogButtons};
                 dialog.dialog().message(summary)
-                    .title("SuperAgent · Shutdown Manager")
+                    .title("SuperAgent · Daemon Manager")
                     .parent(&dialog_parent)
                     .buttons(
                     MessageDialogButtons::OkCancelCustom(
@@ -1470,9 +1470,6 @@ pub async fn shutdown_manager_action(
             Ok(json!({"accepted":true,"runId":run_id}))
         }
         "close_selected" => {
-            if !window.is_focused().unwrap_or(false) {
-                return Err("SHUTDOWN_FOCUSED_NATIVE_WINDOW_REQUIRED".into());
-            }
             if exit_after.is_some() || force_confirmation.is_some() {
                 return Err("SHUTDOWN_UNEXPECTED_ARGUMENT".into());
             }
@@ -1500,7 +1497,7 @@ pub async fn shutdown_manager_action(
             let approved=tauri::async_runtime::spawn_blocking(move||{
                 use tauri_plugin_dialog::{DialogExt,MessageDialogButtons};
                 dialog.dialog().message(summary)
-                    .title("SuperAgent · Shutdown Manager")
+                    .title("SuperAgent · Daemon Manager")
                     .parent(&dialog_parent)
                     .buttons(
                     MessageDialogButtons::OkCancelCustom(
@@ -1564,7 +1561,7 @@ pub async fn shutdown_manager_action(
             let approved=tauri::async_runtime::spawn_blocking(move||{
                 use tauri_plugin_dialog::{DialogExt,MessageDialogButtons};
                 dialog.dialog().message(summary)
-                    .title("SuperAgent · Shutdown Manager")
+                    .title("SuperAgent · Daemon Manager")
                     .parent(&dialog_parent)
                     .buttons(
                     MessageDialogButtons::OkCancelCustom(
@@ -1606,8 +1603,184 @@ pub async fn shutdown_manager_action(
             tauri::async_runtime::spawn(run_shutdown(app,chosen,exit,progress));
             Ok(json!({"accepted":true,"runId":run_id}))
         }
+        "clean_stale" => {
+            if preview_id.is_some()||exit_after.is_some()||
+                force_confirmation.is_some() {
+                return Err("SHUTDOWN_UNEXPECTED_ARGUMENT".into());
+            }
+            let port_filter = match selected {
+                None => None,
+                Some(raw_ports) => {
+                    if raw_ports.is_empty() || raw_ports.len() > 256 {
+                        return Err("SHUTDOWN_INVALID_SELECTION".into());
+                    }
+                    let mut set = std::collections::HashSet::new();
+                    for raw in raw_ports {
+                        let parsed = raw
+                            .trim()
+                            .parse::<u16>()
+                            .ok()
+                            .filter(|p| *p >= 1024)
+                            .ok_or("SHUTDOWN_INVALID_SELECTION")?;
+                        set.insert(parsed);
+                    }
+                    Some(set)
+                }
+            };
+            if locked()?.busy { return Err("SHUTDOWN_ALREADY_RUNNING".into()); }
+            let dir = config_dir()?;
+            tokio::task::spawn_blocking(move || clean_stale_registrations_filtered(&dir, port_filter.as_ref()))
+                .await
+                .map_err(|_| "SHUTDOWN_CLEAN_STALE_FAILED".to_string())?
+        }
         _ => Err("SHUTDOWN_UNSUPPORTED_ACTION".into()),
     }
+}
+
+fn is_stale_daemon_filename(name: &str) -> Option<Option<u16>> {
+    if name == "server-info.json" {
+        return None;
+    }
+    if let Some(port) = name
+        .strip_prefix("server-info-")
+        .and_then(|s| s.strip_suffix(".json"))
+        .and_then(|s| s.parse::<u16>().ok())
+        .filter(|p| *p >= 1024)
+    {
+        return Some(Some(port));
+    }
+    for prefix in [
+        "core-checkpoint-",
+        "core-supervisor-",
+        "core-guardian-",
+        "channel-host-",
+        "tline-host-",
+    ] {
+        if let Some(port) = name
+            .strip_prefix(prefix)
+            .and_then(|s| s.strip_suffix(".json"))
+            .and_then(|s| s.parse::<u16>().ok())
+            .filter(|p| *p >= 1024)
+        {
+            return Some(Some(port));
+        }
+    }
+    if (name.starts_with("muse-watch-") || name.starts_with("muse-owner-") || name.starts_with("tray-muse-"))
+        && name.ends_with(".json")
+    {
+        return Some(None);
+    }
+    None
+}
+
+fn port_free_loopback(port: u16) -> bool {
+    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+#[cfg(test)]
+fn clean_stale_registrations(dir: &std::path::Path) -> Result<Value, String> {
+    clean_stale_registrations_filtered(dir, None)
+}
+
+fn clean_stale_registrations_filtered(
+    dir: &std::path::Path,
+    port_filter: Option<&std::collections::HashSet<u16>>,
+) -> Result<Value, String> {
+    let entries = fs::read_dir(dir).map_err(|_| "SHUTDOWN_CLEAN_STALE_UNREADABLE".to_string())?;
+    let mut system = System::new();
+    system.refresh_processes();
+    let mut candidates = Vec::new();
+    let mut skipped_live: usize = 0;
+
+    for entry in entries.flatten().take(2048) {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(name_port) = is_stale_daemon_filename(&name) else { continue };
+        if let Some(filter) = port_filter {
+            if !name_port.is_some_and(|p| filter.contains(&p)) {
+                continue;
+            }
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+        if !meta.file_type().is_file() || meta.len() > 512 * 1024 {
+            continue;
+        }
+        let parsed = fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+
+        let (pid, born_ms, json_port) = match parsed.as_ref() {
+            Some(val) => {
+                let pid = pid_of(&val["pid"])
+                    .or_else(|| pid_of(&val["supervisorPid"]))
+                    .or_else(|| pid_of(&val["activePid"]));
+                let born = val["startedAt"]
+                    .as_u64()
+                    .or_else(|| val["processStartedAt"].as_u64())
+                    .or_else(|| val["savedAt"].as_u64())
+                    .unwrap_or(0);
+                let port = port_of(&val["port"])
+                    .or_else(|| port_of(&val["publicPort"]))
+                    .or_else(|| port_of(&val["controlPort"]));
+                (pid, born, port)
+            }
+            None => (None, 0, None),
+        };
+
+        let effective_port = name_port.or(json_port);
+        if let Some(p) = effective_port {
+            if !port_free_loopback(p) {
+                skipped_live += 1;
+                continue;
+            }
+        }
+        if let Some(live_pid) = pid {
+            let alive = if born_ms > 0 {
+                runtime_control::owned_pid(live_pid, born_ms)
+            } else {
+                system.process(Pid::from_u32(live_pid)).is_some()
+            };
+            if alive {
+                skipped_live += 1;
+                continue;
+            }
+        }
+        candidates.push((path, name));
+    }
+
+    if candidates.is_empty() {
+        return Ok(json!({
+            "success": true,
+            "archivedCount": 0,
+            "archivedFiles": [],
+            "archiveDir": Value::Null,
+            "skippedLive": skipped_live,
+        }));
+    }
+
+    let archive_dir = dir
+        .join("recovery-archive")
+        .join(format!("stale-daemons-{}", timestamp()));
+    fs::create_dir_all(&archive_dir)
+        .map_err(|_| "SHUTDOWN_CLEAN_STALE_ARCHIVE_FAILED".to_string())?;
+
+    let mut archived_files = Vec::new();
+    for (src, name) in candidates {
+        let dst = archive_dir.join(&name);
+        if fs::rename(&src, &dst).is_ok() {
+            archived_files.push(name);
+        } else if fs::copy(&src, &dst).is_ok() && fs::remove_file(&src).is_ok() {
+            archived_files.push(name);
+        }
+    }
+
+    Ok(json!({
+        "success": true,
+        "archivedCount": archived_files.len(),
+        "archivedFiles": archived_files,
+        "archiveDir": archive_dir.to_string_lossy(),
+        "skippedLive": skipped_live,
+    }))
 }
 
 #[cfg(test)]
@@ -1630,6 +1803,67 @@ mod tests {
         assert!(validate_selection(&p,&["managed:vision".into()],true).is_err());
         assert_eq!(validate_selection(&p,&["managed:vision".into()],false).unwrap().len(),1);
     }
+    #[test]
+    fn clean_stale_archives_dead_files_and_skips_live_or_canonical() {
+        let dir = std::env::temp_dir().join(format!("sa-clean-stale-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let now_ms = timestamp();
+        fs::write(dir.join("server-info.json"), r#"{"port":7888,"authToken":"keep"}"#).unwrap();
+        fs::write(
+            dir.join("server-info-19881.json"),
+            format!(r#"{{"port":19881,"pid":{},"startedAt":{},"authToken":"live"}}"#, std::process::id(), now_ms),
+        ).unwrap();
+        fs::write(
+            dir.join("server-info-19882.json"),
+            format!(r#"{{"port":19882,"pid":{},"startedAt":1000,"authToken":"dead"}}"#, u32::MAX),
+        ).unwrap();
+        fs::write(
+            dir.join("muse-watch-999999-abcdef.json"),
+            r#"{"version":1,"pid":999999,"processStartedAt":1000,"controlPort":19883}"#,
+        ).unwrap();
+
+        let result = clean_stale_registrations(&dir).unwrap();
+        assert_eq!(result["archivedCount"], 2);
+        assert_eq!(result["skippedLive"], 1);
+        assert!(dir.join("server-info.json").exists());
+        assert!(dir.join("server-info-19881.json").exists());
+        assert!(!dir.join("server-info-19882.json").exists());
+        assert!(!dir.join("muse-watch-999999-abcdef.json").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clean_stale_filtered_archives_only_selected_ports_and_blocks_smartscreen() {
+        assert!(!manual_process_allowed("external", 12300, "smartscreen.exe"));
+        assert!(!manual_process_allowed("external", 12300, "SMARTSCREEN"));
+        let dir = std::env::temp_dir().join(format!("sa-clean-stale-filter-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("server-info-19884.json"),
+            format!(r#"{{"port":19884,"pid":{},"startedAt":1000,"authToken":"dead"}}"#, u32::MAX),
+        ).unwrap();
+        fs::write(
+            dir.join("channel-host-19885.json"),
+            format!(r#"{{"port":19885,"pid":{},"startedAt":1000}}"#, u32::MAX),
+        ).unwrap();
+        fs::write(
+            dir.join("server-info-19886.json"),
+            format!(r#"{{"port":19886,"pid":{},"startedAt":1000,"authToken":"dead"}}"#, u32::MAX),
+        ).unwrap();
+
+        let mut filter = std::collections::HashSet::new();
+        filter.insert(19884);
+        filter.insert(19885);
+        let result = clean_stale_registrations_filtered(&dir, Some(&filter)).unwrap();
+        assert_eq!(result["archivedCount"], 2);
+        assert!(!dir.join("server-info-19884.json").exists());
+        assert!(!dir.join("channel-host-19885.json").exists());
+        assert!(dir.join("server-info-19886.json").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn permits_exit_when_every_service_is_already_stopped() {
         let p=preview(vec![Item::new("core-absent".into(),"Core","core","inactive",

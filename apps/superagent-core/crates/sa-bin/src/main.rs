@@ -116,6 +116,9 @@ fn parse_cli(args: &[String]) -> Cli {
             mcp_workspace = next.cloned();
         } else if let Some(v) = arg.strip_prefix("--workspace=") {
             mcp_workspace = Some(v.to_string());
+        } else if arg == "--version" || arg == "-V" {
+            println!("superagent-core {}", env!("CARGO_PKG_VERSION"));
+            std::process::exit(0);
         } else if arg == "--help" || arg == "-h" {
             println!("superagent-core (Rune slice 1: read-only history API)");
             println!("  --server [port]   Listen port (default {DEFAULT_PORT})");
@@ -152,12 +155,169 @@ fn read_token_file(path: &std::path::Path) -> String {
 }
 
 /// Mirror the TS Core bootstrap: reuse the per-port (or matching shared)
-/// token if present, else generate one and write `server-info-<port>.json`.
-fn ensure_token(config_dir: &std::path::Path, port: u16) -> String {
+/// token if present, else generate one with the OS CSPRNG and write
+/// `server-info-<port>.json` with owner identity (`pid`, `startedAt`).
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn write_json_atomic(path: &std::path::Path, payload: &str) -> Result<(), String> {
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("server-info.json");
+    let tmp = path
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join(format!(".{file_name}.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, payload)
+        .map_err(|e| format!("Failed to write temporary {}: {e}", path.display()))?;
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Failed to persist {}: {err}", path.display()));
+    }
+    Ok(())
+}
+
+fn write_server_info_with_shared(
+    config_dir: &std::path::Path,
+    port: u16,
+    token: &str,
+    update_shared: bool,
+) -> Result<(), String> {
+    std::fs::create_dir_all(config_dir)
+        .map_err(|e| format!("Failed to create config dir: {e}"))?;
+    let payload = serde_json::json!({
+        "port": port,
+        "pid": std::process::id(),
+        "startedAt": now_millis(),
+        "authToken": token,
+    })
+    .to_string();
+    let per_port = config_dir.join(format!("server-info-{port}.json"));
+    write_json_atomic(&per_port, &payload)?;
+    if update_shared {
+        let shared = config_dir.join("server-info.json");
+        write_json_atomic(&shared, &payload)?;
+    }
+    Ok(())
+}
+
+fn write_server_info(config_dir: &std::path::Path, port: u16, token: &str) -> Result<(), String> {
+    let is_worker = std::env::var("SUPERAGENT_CORE_WORKER")
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    write_server_info_with_shared(config_dir, port, token, !is_worker)
+}
+
+fn http_get_loopback(port: u16, path: &str, bearer: Option<&str>) -> Option<(u16, String)> {
+    use std::io::Read as _;
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream =
+        std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(350)).ok()?;
+    let timeout = Some(std::time::Duration::from_millis(600));
+    let _ = stream.set_read_timeout(timeout);
+    let _ = stream.set_write_timeout(timeout);
+    let auth_header = match bearer {
+        Some(tok) if !tok.is_empty() => format!("Authorization: Bearer {tok}\r\n"),
+        _ => String::new(),
+    };
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n{auth_header}\r\n"
+    );
+    stream.write_all(req.as_bytes()).ok()?;
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 2048];
+    while buf.len() < 16_384 {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(_) => break,
+        }
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let status = head
+        .lines()
+        .next()?
+        .split_whitespace()
+        .nth(1)?
+        .parse::<u16>()
+        .ok()?;
+    Some((status, body.to_string()))
+}
+
+fn find_authenticated_other_core(config_dir: &std::path::Path, target_port: u16) -> Option<u16> {
+    let mut candidates: Vec<(u16, String)> = Vec::new();
+    let push_file = |path: &std::path::Path, expected_port: Option<u16>, list: &mut Vec<(u16, String)>| {
+        let Ok(text) = std::fs::read_to_string(path) else { return };
+        let Ok(value) = serde_json::from_str::<Value>(&text) else { return };
+        let Some(port) = value
+            .get("port")
+            .and_then(|v| v.as_u64())
+            .and_then(|p| u16::try_from(p).ok())
+            .filter(|p| *p > 0 && *p != target_port)
+        else {
+            return;
+        };
+        if expected_port.is_some_and(|exp| exp != port) {
+            return;
+        }
+        let Some(token) = value
+            .get("authToken")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        if !list.iter().any(|(p, _)| *p == port) {
+            list.push((port, token.to_string()));
+        }
+    };
+
+    push_file(&config_dir.join("server-info.json"), None, &mut candidates);
+    if let Ok(entries) = std::fs::read_dir(config_dir) {
+        for entry in entries.flatten().take(2048) {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Some(port_text) = name
+                .strip_prefix("server-info-")
+                .and_then(|s| s.strip_suffix(".json"))
+            else {
+                continue;
+            };
+            let Ok(port) = port_text.parse::<u16>() else {
+                continue;
+            };
+            if port > 0 && port != target_port {
+                push_file(&entry.path(), Some(port), &mut candidates);
+            }
+        }
+    }
+
+    for (port, token) in candidates {
+        let Some((ping_status, ping_body)) = http_get_loopback(port, "/api/ping", None) else {
+            continue;
+        };
+        if ping_status != 200 || !ping_body.contains("\"ok\"") {
+            continue;
+        }
+        if let Some((auth_status, _)) = http_get_loopback(port, "/api/status", Some(&token)) {
+            if auth_status == 200 {
+                return Some(port);
+            }
+        }
+    }
+    None
+}
+
+fn resolve_token(config_dir: &std::path::Path, port: u16) -> (String, bool) {
     let per_port = config_dir.join(format!("server-info-{port}.json"));
     let token = read_token_file(&per_port);
     if !token.is_empty() {
-        return token;
+        return (token, false);
     }
     let shared_path = config_dir.join("server-info.json");
     if let Ok(text) = std::fs::read_to_string(&shared_path) {
@@ -168,36 +328,65 @@ fn ensure_token(config_dir: &std::path::Path, port: u16) -> String {
             };
             if port_ok {
                 if let Some(t) = value.get("authToken").and_then(|t| t.as_str()).filter(|s| !s.is_empty()) {
-                    return t.to_string();
+                    return (t.to_string(), false);
                 }
             }
         }
     }
-    let generated = generate_token();
-    let _ = std::fs::create_dir_all(config_dir);
-    let _ = std::fs::write(
-        &per_port,
-        serde_json::json!({"port": port, "authToken": generated}).to_string(),
-    );
-    generated
+    (generate_token(), true)
+}
+
+#[cfg(test)]
+fn ensure_token(config_dir: &std::path::Path, port: u16) -> String {
+    let (token, generated) = resolve_token(config_dir, port);
+    if generated {
+        let _ = write_server_info(config_dir, port, &token);
+    }
+    token
+}
+
+#[cfg(windows)]
+fn fill_csprng(buf: &mut [u8]) -> Result<(), String> {
+    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+    #[link(name = "bcrypt")]
+    extern "system" {
+        fn BCryptGenRandom(
+            h_algorithm: *mut std::ffi::c_void,
+            pb_buffer: *mut u8,
+            cb_buffer: u32,
+            dw_flags: u32,
+        ) -> i32;
+    }
+    let len = u32::try_from(buf.len()).map_err(|_| "Token buffer exceeds u32".to_string())?;
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            buf.as_mut_ptr(),
+            len,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status != 0 {
+        return Err(format!("BCryptGenRandom failed with NTSTATUS 0x{status:08x}"));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn fill_csprng(buf: &mut [u8]) -> Result<(), String> {
+    let mut file = std::fs::File::open("/dev/urandom")
+        .map_err(|e| format!("Failed to open /dev/urandom: {e}"))?;
+    file.read_exact(buf)
+        .map_err(|e| format!("Failed to read /dev/urandom: {e}"))
 }
 
 fn generate_token() -> String {
-    // Slice-1 bootstrap entropy: time + pid through xorshift64*. The TS Core
-    // owns production token generation; this only covers a fresh profile.
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0x9e3779b97f4a7c15);
-    let mut state = nanos ^ ((std::process::id() as u64) << 32) ^ 0xa0761d6478bd642f;
+    let mut bytes = [0u8; 32];
+    fill_csprng(&mut bytes).expect("OS CSPRNG unavailable for Core auth token");
     let mut out = String::with_capacity(64);
-    while out.len() < 64 {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        out.push_str(&format!("{:016x}", state.wrapping_mul(0x2545f4914f6cdd1d)));
+    for b in bytes {
+        out.push_str(&format!("{b:02x}"));
     }
-    out.truncate(64);
     out
 }
 
@@ -481,7 +670,7 @@ fn run() -> i32 {
         return run_mcp_owner(&cli, &config_dir, &argv);
     }
 
-    let _token = ensure_token(&config_dir, cli.port);
+    let (token, _generated) = resolve_token(&config_dir, cli.port);
     configure(
         CoreConfig {
             config_dir: config_dir.to_string_lossy().replace('\\', "/"),
@@ -509,6 +698,19 @@ fn run() -> i32 {
         }
     };
 
+    let is_worker = std::env::var("SUPERAGENT_CORE_WORKER")
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    if !is_worker {
+        if let Some(active_port) = find_authenticated_other_core(&config_dir, cli.port) {
+            eprintln!(
+                "superagent-core: an authenticated Core for this profile is already running on port {active_port}; refusing to start a second Core on port {}",
+                cli.port
+            );
+            return 1;
+        }
+    }
+
     let listener = match TcpListener::bind(("127.0.0.1", cli.port)) {
         Ok(listener) => listener,
         Err(error) => {
@@ -516,6 +718,10 @@ fn run() -> i32 {
             return 1;
         }
     };
+    if let Err(error) = write_server_info(&config_dir, cli.port, &token) {
+        eprintln!("superagent-core: {error}");
+        return 1;
+    }
     println!("SuperAgent Core (Rune slice 1) listening on http://127.0.0.1:{}", cli.port);
     let _ = io::stdout().flush();
 
@@ -635,7 +841,7 @@ fn main() {
 
 #[cfg(test)]
 mod bootstrap_tests {
-    use super::ensure_token;
+    use super::{ensure_token, generate_token, write_server_info};
     use serde_json::Value;
 
     fn test_dir(tag: &str) -> std::path::PathBuf {
@@ -653,14 +859,17 @@ mod bootstrap_tests {
         let dir = test_dir("per-port");
         let generated = ensure_token(&dir, 19331);
         assert_eq!(generated.len(), 64);
-        assert!(generated.chars().all(|c| c.is_ascii_hexdigit()));
+        assert!(generated.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
         let saved: Value = serde_json::from_str(
             &std::fs::read_to_string(dir.join("server-info-19331.json")).unwrap(),
         )
         .unwrap();
         assert_eq!(saved["port"], 19331);
+        assert_eq!(saved["pid"], std::process::id());
+        assert!(saved["startedAt"].as_u64().unwrap_or(0) > 0);
         assert_eq!(saved["authToken"], generated);
         assert_eq!(ensure_token(&dir, 19331), generated);
+        assert_ne!(generate_token(), generate_token());
         let _ = std::fs::remove_dir_all(&dir);
 
         let shared_dir = test_dir("shared");
@@ -672,5 +881,85 @@ mod bootstrap_tests {
         assert_eq!(ensure_token(&shared_dir, 19332), "shared-token");
         assert_ne!(ensure_token(&shared_dir, 19333), "shared-token");
         let _ = std::fs::remove_dir_all(&shared_dir);
+    }
+
+    #[test]
+    fn write_server_info_updates_owner_identity_and_preserves_existing_token() {
+        let dir = test_dir("rewrite");
+        let existing_token = "a".repeat(64);
+        std::fs::write(
+            dir.join("server-info-19334.json"),
+            serde_json::json!({"port": 19334, "authToken": existing_token}).to_string(),
+        )
+        .unwrap();
+        let (resolved, generated) = super::resolve_token(&dir, 19334);
+        assert!(!generated);
+        assert_eq!(resolved, existing_token);
+        write_server_info(&dir, 19334, &resolved).unwrap();
+        let saved: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("server-info-19334.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved["port"], 19334);
+        assert_eq!(saved["pid"], std::process::id());
+        assert!(saved["startedAt"].as_u64().unwrap_or(0) > 0);
+        assert_eq!(saved["authToken"], existing_token);
+        let shared_saved: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("server-info.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(shared_saved["port"], 19334);
+        assert_eq!(shared_saved["pid"], std::process::id());
+        assert_eq!(shared_saved["authToken"], existing_token);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn find_authenticated_other_core_detects_live_peer_and_ignores_stale() {
+        let dir = test_dir("single-instance");
+        let stale_port = 19339u16;
+        std::fs::write(
+            dir.join(format!("server-info-{stale_port}.json")),
+            serde_json::json!({"port": stale_port, "authToken": "dead-token"}).to_string(),
+        )
+        .unwrap();
+        let peer_token = "b".repeat(64);
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let peer_port = listener.local_addr().unwrap().port();
+        std::fs::write(
+            dir.join(format!("server-info-{peer_port}.json")),
+            serde_json::json!({"port": peer_port, "authToken": peer_token}).to_string(),
+        )
+        .unwrap();
+        let expected_auth = format!("Authorization: Bearer {peer_token}");
+        let handle = std::thread::spawn(move || {
+            use std::io::{Read as _, Write as _};
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 1024];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                if req.starts_with("GET /api/ping") {
+                    let body = r#"{"status":"ok","version":"1.0.0"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                } else if req.starts_with("GET /api/status") && req.contains(&expected_auth) {
+                    let body = r#"{"status":"online"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                } else {
+                    let _ = stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
+            }
+        });
+        assert_eq!(super::find_authenticated_other_core(&dir, 19340), Some(peer_port));
+        let _ = handle.join();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

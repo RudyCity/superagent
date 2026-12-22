@@ -777,7 +777,14 @@ async fn drain_all_services(app: tauri::AppHandle, window: tauri::WebviewWindow)
     // 2. Direct native shutdown of Core on 7888: terminates supervisor, workers, guardian, cleans up state files
     let core_stop = stop_core_server_inner(7888).await;
 
-    // 3. Terminate any lingering background daemons/scripts on Windows
+    // 3. Stop all remaining native SuperAgent binaries (any secondary/detached Core
+    //    plus every companion daemon registered in classify_companion_binary:
+    //    remember, tline-backend-rs, superagent-mcp, superagent-acp, superagent-daemon).
+    let companion_stops = tokio::task::spawn_blocking(runtime_detection::stop_all_drainable_binaries)
+        .await
+        .unwrap_or_default();
+
+    // 4. Terminate any lingering background daemons/scripts on Windows
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -799,13 +806,24 @@ async fn drain_all_services(app: tauri::AppHandle, window: tauri::WebviewWindow)
             .status();
     }
 
-    // 4. Emit desktop-server-stopped so Tray UI updates instantly
+    // 5. Emit desktop-server-stopped so Tray UI updates instantly
     let _ = app.emit("desktop-server-stopped", 7888);
 
+    let failed_companions = companion_stops
+        .iter()
+        .filter(|entry| entry.get("stopped").and_then(Value::as_bool) != Some(true))
+        .count();
+
     Ok(json!({
-        "success": true,
-        "message": "All background services, MCP servers, and Core have been completely stopped.",
-        "core": core_stop.ok()
+        "success": failed_companions == 0,
+        "message": if failed_companions == 0 {
+            "All background services, companion daemons, MCP servers, and Core have been completely stopped."
+        } else {
+            "Drain finished with some companion daemons still refusing to stop."
+        },
+        "core": core_stop.ok(),
+        "companions": companion_stops,
+        "failedCompanions": failed_companions,
     }))
 }
 
@@ -2897,44 +2915,42 @@ async fn stop_core_server_inner(target: u16) -> Result<Value, String> {
     }
 
     let mut pids_to_kill: Vec<u32> = Vec::new();
+    let has_supervisor = supervisor_file.exists();
 
-    // 1. Check Guardian process first (must be stopped before supervisor to prevent auto-revival)
-    if guardian_file.exists() {
-        if let Ok(content) = std::fs::read_to_string(&guardian_file) {
-            if let Ok(val) = serde_json::from_str::<Value>(&content) {
-                if let Some(p) = val["pid"].as_u64().map(|p| p as u32) {
-                    if p > 4 && p != std::process::id() && !pids_to_kill.contains(&p) {
-                        pids_to_kill.push(p);
+    // 1. Check Guardian & supervisor/workers only when a supervisor registration exists
+    //    so stale TS checkpoint files never cause Tray to kill a recycled OS PID.
+    if has_supervisor {
+        if guardian_file.exists() {
+            if let Ok(content) = std::fs::read_to_string(&guardian_file) {
+                if let Ok(val) = serde_json::from_str::<Value>(&content) {
+                    if let Some(p) = val["pid"].as_u64().map(|p| p as u32) {
+                        if p > 4 && p != std::process::id() && !pids_to_kill.contains(&p) {
+                            pids_to_kill.push(p);
+                        }
                     }
                 }
             }
         }
-    }
-
-    // 2. Check workers in checkpoint file
-    if checkpoint_file.exists() {
-        if let Ok(content) = std::fs::read_to_string(&checkpoint_file) {
-            if let Ok(val) = serde_json::from_str::<Value>(&content) {
-                if let Some(p) = val["activePid"].as_u64().map(|p| p as u32) {
-                    if p > 4 && p != std::process::id() && !pids_to_kill.contains(&p) {
-                        pids_to_kill.push(p);
+        if checkpoint_file.exists() {
+            if let Ok(content) = std::fs::read_to_string(&checkpoint_file) {
+                if let Ok(val) = serde_json::from_str::<Value>(&content) {
+                    if let Some(p) = val["activePid"].as_u64().map(|p| p as u32) {
+                        if p > 4 && p != std::process::id() && !pids_to_kill.contains(&p) {
+                            pids_to_kill.push(p);
+                        }
                     }
-                }
-                if let Some(workers) = val["workers"].as_array() {
-                    for w in workers {
-                        if let Some(p) = w["pid"].as_u64().map(|p| p as u32) {
-                            if p > 4 && p != std::process::id() && !pids_to_kill.contains(&p) {
-                                pids_to_kill.push(p);
+                    if let Some(workers) = val["workers"].as_array() {
+                        for w in workers {
+                            if let Some(p) = w["pid"].as_u64().map(|p| p as u32) {
+                                if p > 4 && p != std::process::id() && !pids_to_kill.contains(&p) {
+                                    pids_to_kill.push(p);
+                                }
                             }
                         }
                     }
                 }
             }
         }
-    }
-
-    // 3. Check supervisor process
-    if supervisor_file.exists() {
         if let Ok(content) = std::fs::read_to_string(&supervisor_file) {
             if let Ok(val) = serde_json::from_str::<Value>(&content) {
                 if let Some(p) = val["supervisorPid"].as_u64().map(|p| p as u32) {
@@ -2945,11 +2961,15 @@ async fn stop_core_server_inner(target: u16) -> Result<Value, String> {
             }
         }
     }
+
+    // 2. Check direct Core owner in server-info-<port>.json with birth-identity verification.
     if server_info_file.exists() {
         if let Ok(content) = std::fs::read_to_string(&server_info_file) {
             if let Ok(val) = serde_json::from_str::<Value>(&content) {
                 if let Some(p) = val["pid"].as_u64().map(|p| p as u32) {
-                    if p > 4 && p != std::process::id() && !pids_to_kill.contains(&p) {
+                    let started_at = val["startedAt"].as_u64().unwrap_or(0);
+                    let identity_ok = started_at == 0 || runtime_control::owned_pid(p, started_at);
+                    if identity_ok && p > 4 && p != std::process::id() && !pids_to_kill.contains(&p) {
                         pids_to_kill.push(p);
                     }
                 }
@@ -3043,6 +3063,125 @@ async fn start_core_server(app: tauri::AppHandle, port: Option<u16>) -> Result<V
             Err(e)
         }
     }
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CompanionStopTarget {
+    pid: u32,
+    started_at: u64,
+    process_name: String,
+    label: Option<String>,
+}
+
+#[tauri::command]
+async fn stop_companion_daemon(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    pid: u32,
+    started_at: u64,
+    process_name: String,
+    label: Option<String>,
+) -> Result<Value, String> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(true) {
+        return Err("COMPANION_STOP_NATIVE_WINDOW_REQUIRED".into());
+    }
+    let display = label.unwrap_or_else(|| process_name.clone());
+    let summary = format!("Stop {display}?\n\n• {process_name} (PID {pid})");
+    let dialog_app = app.clone();
+    let dialog_parent = window.clone();
+    let approved = tokio::task::spawn_blocking(move || {
+        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+        dialog_app
+            .dialog()
+            .message(summary)
+            .title("SuperAgent · Daemon Manager")
+            .parent(&dialog_parent)
+            .buttons(MessageDialogButtons::OkCancelCustom("Stop Daemon".into(), "Cancel".into()))
+            .blocking_show()
+    })
+    .await
+    .map_err(|_| "COMPANION_STOP_DIALOG_FAILED".to_string())?;
+    if !approved {
+        return Err("COMPANION_STOP_CANCELLED".into());
+    }
+    tokio::task::spawn_blocking(move || {
+        runtime_detection::stop_companion_daemon_verified(pid, started_at, &process_name)
+    })
+    .await
+    .map_err(|_| "COMPANION_STOP_TASK_FAILED".to_string())?
+}
+
+#[tauri::command]
+async fn stop_companion_daemons(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    targets: Vec<CompanionStopTarget>,
+) -> Result<Value, String> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(true) {
+        return Err("COMPANION_STOP_NATIVE_WINDOW_REQUIRED".into());
+    }
+    if targets.is_empty() || targets.len() > 64 {
+        return Err("COMPANION_STOP_INVALID_SELECTION".into());
+    }
+    let mut lines = Vec::with_capacity(targets.len());
+    for target in &targets {
+        let display = target.label.as_deref().unwrap_or(&target.process_name);
+        lines.push(format!("• {display} ({}, PID {})", target.process_name, target.pid));
+    }
+    let summary = format!("Stop {} companion daemon(s)?\n\n{}", targets.len(), lines.join("\n"));
+    let dialog_app = app.clone();
+    let dialog_parent = window.clone();
+    let approved = tokio::task::spawn_blocking(move || {
+        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+        dialog_app
+            .dialog()
+            .message(summary)
+            .title("SuperAgent · Daemon Manager")
+            .parent(&dialog_parent)
+            .buttons(MessageDialogButtons::OkCancelCustom("Stop Selected".into(), "Cancel".into()))
+            .blocking_show()
+    })
+    .await
+    .map_err(|_| "COMPANION_STOP_DIALOG_FAILED".to_string())?;
+    if !approved {
+        return Err("COMPANION_STOP_CANCELLED".into());
+    }
+    let results = tokio::task::spawn_blocking(move || {
+        let mut stopped_count = 0usize;
+        let mut failed_count = 0usize;
+        let mut details = Vec::with_capacity(targets.len());
+        for target in targets {
+            match runtime_detection::stop_companion_daemon_verified(
+                target.pid,
+                target.started_at,
+                &target.process_name,
+            ) {
+                Ok(val) => {
+                    stopped_count += 1;
+                    details.push(val);
+                }
+                Err(code) => {
+                    failed_count += 1;
+                    details.push(json!({
+                        "success": false,
+                        "pid": target.pid,
+                        "processName": target.process_name,
+                        "error": code,
+                    }));
+                }
+            }
+        }
+        json!({
+            "success": failed_count == 0,
+            "stoppedCount": stopped_count,
+            "failedCount": failed_count,
+            "results": details,
+        })
+    })
+    .await
+    .map_err(|_| "COMPANION_STOP_TASK_FAILED".to_string())?;
+    Ok(results)
 }
 
 #[tauri::command]
@@ -4590,14 +4729,141 @@ async fn poll_operational_health(
 }
 
 fn show_main(app: &tauri::AppHandle, new_reminder: bool) {
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = ensure_main_window(app) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
-        if new_reminder {
-            let _ = app.emit("desktop-create-reminder", ());
+    }
+    if new_reminder {
+        emit_ui_action(app, "desktop-create-reminder", Value::Null);
+    }
+}
+
+const ALLOWED_UI_ACTION_EVENTS: &[&str] = &[
+    "desktop-create-reminder",
+    "desktop-open-notifications",
+    "desktop-open-runtime",
+    "desktop-open-logs",
+    "desktop-open-delegate",
+    "desktop-open-security",
+    "desktop-open-terminal",
+    "desktop-open-muse-files",
+    "desktop-open-lan-devices",
+    "desktop-open-updates",
+    "desktop-open-settings",
+    "desktop-open-overview",
+    "desktop-open-shutdown-manager",
+    "access-manager://focus-request-center",
+];
+
+fn ready_ui_events() -> &'static std::sync::Mutex<HashSet<String>> {
+    static READY: std::sync::OnceLock<std::sync::Mutex<HashSet<String>>> = std::sync::OnceLock::new();
+    READY.get_or_init(|| std::sync::Mutex::new(HashSet::new()))
+}
+
+fn pending_ui_events() -> &'static std::sync::Mutex<Vec<(String, Value)>> {
+    static PENDING: std::sync::OnceLock<std::sync::Mutex<Vec<(String, Value)>>> = std::sync::OnceLock::new();
+    PENDING.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+fn clear_main_window_ui_state() {
+    if let Ok(mut ready) = ready_ui_events().lock() {
+        ready.clear();
+    }
+}
+
+pub(crate) fn ensure_main_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
+    if let Some(window) = app.get_webview_window("main") {
+        return Some(window);
+    }
+    let cfg = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|entry| entry.label == "main")?
+        .clone();
+    match tauri::WebviewWindowBuilder::from_config(app, &cfg).and_then(|builder| builder.build()) {
+        Ok(window) => {
+            // Windows native chrome must never appear above our custom
+            // HTML titlebar, even if the host preserves caption style bits
+            // for resize/snap compatibility.
+            let _ = window.set_decorations(false);
+            let _ = window.set_resizable(true);
+            Some(window)
+        }
+        Err(err) => {
+            if let Some(window) = app.get_webview_window("main") {
+                return Some(window);
+            }
+            eprintln!("[tray] Failed to create main window: {err}");
+            None
         }
     }
+}
+
+pub(crate) fn emit_ui_action(app: &tauri::AppHandle, event: &str, payload: Value) {
+    if !ALLOWED_UI_ACTION_EVENTS.contains(&event) {
+        return;
+    }
+    let window_ready = app.get_webview_window("main").is_some()
+        && ready_ui_events()
+            .lock()
+            .map(|ready| ready.contains(event))
+            .unwrap_or(false);
+    if window_ready {
+        let _ = app.emit(event, payload);
+        return;
+    }
+    if let Ok(mut pending) = pending_ui_events().lock() {
+        pending.retain(|(existing, _)| existing != event);
+        if pending.len() >= 16 {
+            pending.remove(0);
+        }
+        pending.push((event.to_string(), payload));
+    }
+}
+
+#[tauri::command]
+fn tray_mark_ui_events_ready(
+    window: tauri::WebviewWindow,
+    events: Vec<String>,
+) -> Result<usize, String> {
+    if window.label() != "main" {
+        return Err("Window operation is restricted to SuperAgent Tray".into());
+    }
+    let allowed: Vec<String> = events
+        .into_iter()
+        .filter(|event| ALLOWED_UI_ACTION_EVENTS.contains(&event.as_str()))
+        .collect();
+    if allowed.is_empty() {
+        return Ok(0);
+    }
+    if let Ok(mut ready) = ready_ui_events().lock() {
+        for event in &allowed {
+            ready.insert(event.clone());
+        }
+    }
+    let to_replay: Vec<(String, Value)> = if let Ok(mut pending) = pending_ui_events().lock() {
+        let mut replay = Vec::new();
+        let mut remaining = Vec::new();
+        for entry in pending.drain(..) {
+            if allowed.contains(&entry.0) {
+                replay.push(entry);
+            } else {
+                remaining.push(entry);
+            }
+        }
+        *pending = remaining;
+        replay
+    } else {
+        Vec::new()
+    };
+    let count = to_replay.len();
+    for (event, payload) in to_replay {
+        let _ = window.emit(&event, payload);
+    }
+    Ok(count)
 }
 
 fn is_background_launch() -> bool {
@@ -4705,30 +4971,17 @@ fn main() {
                 let Some(notification)=event.notification() else{return};
                 let Ok(dir)=config_dir() else{return};
                 if !tray_os_action::activate(&dir,notification.id()){return}
-                if let Some(window)=activation_app.get_webview_window("main"){
+                if let Some(window)=ensure_main_window(&activation_app){
                     let _=window.show();
                     let _=window.unminimize();
                     let _=window.set_focus();
                 }
                 let _=activation_app.emit("tray-notification-os-activate",());
             });
-            // Windows native chrome must never appear above our custom
-            // HTML titlebar, even if the host preserves caption style bits
-            // for resize/snap compatibility. Enforce decorations=false
-            // at runtime as well as in tauri.conf.json.
-            if let Some(window) = app.get_webview_window("main") {
-                window.set_decorations(false)?;
-                window.set_resizable(true)?;
-                // Auto-launch runs quietly in the notification area; manual
-                // starts still open the main window by default.
-                if is_background_launch() {
-                    window.hide()?;
-                } else {
-                    let _ = window.maximize();
-                    let _ = window.show();
-                    let _ = window.unminimize();
-                    let _ = window.set_focus();
-                }
+            // Lazy-create the WebView only for interactive launches. Background
+            // autostarts keep zero WebView2 subprocesses until the user opens the UI.
+            if !is_background_launch() {
+                show_main(app.handle(), false);
             }
             let status_item = MenuItem::with_id(app, "status_info", "⚡ SuperAgent Tray · Active", false, None::<&str>)?;
             let version_item = MenuItem::with_id(
@@ -4760,7 +5013,6 @@ fn main() {
             let updates = MenuItem::with_id(app, "updates", "⬇ Check for Updates", true, None::<&str>)?;
             let settings = MenuItem::with_id(app, "settings", "⚙️ Tray Settings", true, None::<&str>)?;
             let sep2 = PredefinedMenuItem::separator(app)?;
-            let exit_superagent = MenuItem::with_id(app, "exit_superagent", "⏻ Shutdown Manager · Exit App", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit Tray Only · Keep Services Running", true, None::<&str>)?;
             let restart_tray = MenuItem::with_id(app, "restart_tray", "🔄 Restart Tray", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[
@@ -4784,7 +5036,6 @@ fn main() {
                 &updates,
                 &settings,
                 &sep2,
-                &exit_superagent,
                 &restart_tray,
                 &quit,
             ])?;
@@ -4860,45 +5111,44 @@ fn main() {
                     "add" => show_main(app, true),
                     "notifications" => {
                         show_main(app, false);
-                        let _ = app.emit("desktop-open-notifications", ());
+                        emit_ui_action(app, "desktop-open-notifications", Value::Null);
                     }
                     "runtime" => {
                         show_main(app, false);
-                        let _ = app.emit("desktop-open-runtime", ());
+                        emit_ui_action(app, "desktop-open-runtime", Value::Null);
                     }
                     "connection_logs" => {
                         show_main(app, false);
-                        let _ = app.emit("desktop-open-logs", ());
+                        emit_ui_action(app, "desktop-open-logs", Value::Null);
                     }
                     "delegate" => {
                         show_main(app, false);
-                        let _ = app.emit("desktop-open-delegate", ());
+                        emit_ui_action(app, "desktop-open-delegate", Value::Null);
                     }
                     "security" => {
                         show_main(app, false);
-                        let _ = app.emit("desktop-open-security", ());
+                        emit_ui_action(app, "desktop-open-security", Value::Null);
                     }
                     "terminal" => {
                         show_main(app, false);
-                        let _ = app.emit("desktop-open-terminal", ());
+                        emit_ui_action(app, "desktop-open-terminal", Value::Null);
                     }
                     "muse_files" => {
                         show_main(app, false);
-                        let _ = app.emit("desktop-open-muse-files", ());
+                        emit_ui_action(app, "desktop-open-muse-files", Value::Null);
                     }
                     "lan_devices" => {
                         show_main(app, false);
-                        let _ = app.emit("desktop-open-lan-devices", ());
+                        emit_ui_action(app, "desktop-open-lan-devices", Value::Null);
                     }
                     "updates" => {
                         show_main(app, false);
-                        let _ = app.emit("desktop-open-updates", ());
+                        emit_ui_action(app, "desktop-open-updates", Value::Null);
                     }
                     "settings" => {
                         show_main(app, false);
-                        let _ = app.emit("desktop-open-settings", ());
+                        emit_ui_action(app, "desktop-open-settings", Value::Null);
                     }
-                    "exit_superagent" => shutdown_manager::open(app),
                     "restart_tray" => {
                         if let Err(err) = tray_lifecycle::request_tray_restart(app) {
                             eprintln!("[tray] Failed to restart Tray: {err}");
@@ -4925,6 +5175,35 @@ fn main() {
                     }
                 })
                 .build(app)?;
+
+            let core_boot_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                // Auto-detect primary Core on Tray launch: reuse a verified running
+                // owner (Ok(0)), start headless when port 7888 is free, and fail
+                // closed without adopting or stopping foreign/unverified listeners.
+                match launch_server_process(7888, false).await {
+                    Ok(0) => {}
+                    Ok(_pid) => {
+                        record_core_notification(
+                            &core_boot_handle,
+                            "info",
+                            "Core started",
+                            "Core was started automatically in headless mode.",
+                        );
+                        let _ = core_boot_handle.emit("desktop-server-started", 7888);
+                    }
+                    Err(err) => {
+                        eprintln!("[tray] Auto-start Core skipped/failed: {err}");
+                        record_core_notification(
+                            &core_boot_handle,
+                            "warning",
+                            "Core auto-start skipped",
+                            "Core on port 7888 could not be verified or started. Open Runtime Detection.",
+                        );
+                        let _ = core_boot_handle.emit("desktop-server-start-failed", err);
+                    }
+                }
+            });
 
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -5004,27 +5283,36 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                if shutdown_manager::is_running() {
-                    // Closing the window cannot abort a partially completed
-                    // verified shutdown. Keep the owner and progress alive.
-                    api.prevent_close();
-                    let _ = window.hide();
-                    return;
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    if shutdown_manager::is_running() {
+                        // Closing the window cannot abort a partially completed
+                        // verified shutdown. Keep the owner and progress alive.
+                        api.prevent_close();
+                        let _ = window.hide();
+                        return;
+                    }
+                    let close_to_tray = config_dir()
+                        .ok()
+                        .map(|dir| tray_settings::load_or_default(&dir).close_to_tray)
+                        .unwrap_or(true);
+                    if close_to_tray {
+                        // Allow Tauri to destroy the WebView window and release all
+                        // WebView2 subprocesses. ExitRequested keeps the Tray alive.
+                    } else {
+                        api.prevent_close();
+                        // Explicit setting: closing window quits this utility.
+                        // It never stops Core, tunnels or user agents.
+                        tray_lifecycle::cleanup();
+                        std::process::exit(0);
+                    }
                 }
-                let close_to_tray = config_dir()
-                    .ok()
-                    .map(|dir| tray_settings::load_or_default(&dir).close_to_tray)
-                    .unwrap_or(true);
-                api.prevent_close();
-                if close_to_tray {
-                    let _ = window.hide();
-                } else {
-                    // Explicit setting: closing window quits this utility.
-                    // It never stops Core, tunnels or user agents.
-                    tray_lifecycle::cleanup();
-                    std::process::exit(0);
+                WindowEvent::Destroyed => {
+                    if window.label() == "main" {
+                        clear_main_window_ui_state();
+                    }
                 }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -5097,11 +5385,14 @@ fn main() {
             regenerate_muse_ws_token,
             apply_muse_settings,
             tray_window_action,
+            tray_mark_ui_events_ready,
             open_external_url,
             start_core_server,
             list_core_boot_blockers,
             resolve_core_boot_turn,
             stop_core_server,
+            stop_companion_daemon,
+            stop_companion_daemons,
             restart_core_server,
             get_core_version,
             get_connection_logs,

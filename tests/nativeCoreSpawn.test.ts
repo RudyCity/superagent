@@ -140,4 +140,18 @@ describe("native Core startup guard", () => {
     record(foreign);
     await expect(findAuthenticatedProfileCores(profile, active)).resolves.toEqual([active]);
   });
+
+  it("ignores stale non-desired unverified records when the preferred port is free", async () => {
+    const preferred = await freePort();
+    const foreign = await listen(0, "other-process");
+    record(foreign);
+    spawn.mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, unref: vi.fn(), kill: vi.fn() });
+      record(preferred);
+      void listen(preferred, token).catch((error) => child.emit("error", error));
+      return child;
+    });
+    await expect(ensureNativeCoreForProfile(preferred)).resolves.toBe(preferred);
+    expect(spawn).toHaveBeenCalledTimes(1);
+  });
 });

@@ -27,7 +27,6 @@ import {
   getActivePresetId,
 } from "../config.js";
 import { listSessionsFromDb } from "../storage/historySessions.js";
-import { getAllPinnedKnowledgeFromDb } from "../storage/historyPinnedKnowledge.js";
 
 /** The OAuth read grant covers generic MCP inspection, but not personal
  * history, memory, live task prompts or runtime configuration.
@@ -38,7 +37,6 @@ export const SENSITIVE_MCP_RESOURCE_URIS: ReadonlySet<string> = new Set([
   "superagent://status/live",
   "superagent://config/current",
   "superagent://history/sessions",
-  "superagent://memory/pinned",
 ]);
 
 /**
@@ -118,12 +116,6 @@ export function registerResourcesAndPrompts(
           uri: "superagent://history/sessions",
           name: "Recent Superagent Sessions",
           description: "List of recent conversation sessions and message counts from SQLite database.",
-          mimeType: "application/json",
-        },
-        {
-          uri: "superagent://memory/pinned",
-          name: "Pinned Knowledge & Memories",
-          description: "List of pinned facts, architectural decisions, and knowledge snippets.",
           mimeType: "application/json",
         },
         {
@@ -236,19 +228,6 @@ export function registerResourcesAndPrompts(
               uri,
               mimeType: "application/json",
               text: JSON.stringify(sessions, null, 2),
-            },
-          ],
-        };
-      }
-
-      case "superagent://memory/pinned": {
-        const pinned = getAllPinnedKnowledgeFromDb();
-        return {
-          contents: [
-            {
-              uri,
-              mimeType: "application/json",
-              text: JSON.stringify(pinned, null, 2),
             },
           ],
         };

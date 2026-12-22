@@ -48,11 +48,10 @@ export interface CompactionRecord {
   tokensAfter: number;
   summary?: string;
   summaryTokens?: number;
-  pinnedMessages?: string;
   reason: string;
 }
 
-export function saveSessionToDb(session: SessionRecord, messages: MessageRecord[] = [], pinnedMessagesJson?: string): void {
+export function saveSessionToDb(session: SessionRecord, messages: MessageRecord[] = []): void {
   const db = getHistoryDb();
 
   db.exec("BEGIN TRANSACTION;");
@@ -154,16 +153,6 @@ export function saveSessionToDb(session: SessionRecord, messages: MessageRecord[
       );
     }
 
-    if (pinnedMessagesJson) {
-      const deletePinnedStmt = db.prepare("DELETE FROM pinned_messages WHERE session_id = ?");
-      deletePinnedStmt.run(session.id);
-
-      const insertPinnedStmt = db.prepare(`
-        INSERT INTO pinned_messages (session_id, message_data, created_at) VALUES (?, ?, ?)
-      `);
-      insertPinnedStmt.run(session.id, pinnedMessagesJson, now);
-    }
-
     db.exec("COMMIT;");
   } catch (err) {
     try {
@@ -183,7 +172,6 @@ export function saveSessionToDb(session: SessionRecord, messages: MessageRecord[
 export function loadSessionFromDb(sessionId: string): {
   session: SessionRecord | null;
   messages: MessageRecord[];
-  pinnedMessagesJson?: string;
 } {
   const db = getHistoryDb();
 
@@ -216,9 +204,6 @@ export function loadSessionFromDb(sessionId: string): {
   `);
   const messages = (getMessagesStmt.all(sessionId) || []) as MessageRecord[];
 
-  const getPinnedStmt = db.prepare("SELECT message_data as messageData FROM pinned_messages WHERE session_id = ? ORDER BY id DESC LIMIT 1");
-  const pinnedRow = getPinnedStmt.get(sessionId) as { messageData: string } | undefined;
-
   logE2E("SQL", `loadSessionFromDb: ${sessionId}`, {
     found: !!sessionRow,
     messageCount: messages.length,
@@ -228,7 +213,6 @@ export function loadSessionFromDb(sessionId: string): {
   return {
     session: sessionRow,
     messages,
-    pinnedMessagesJson: pinnedRow?.messageData,
   };
 }
 
@@ -272,7 +256,6 @@ export function deleteSessionFromDb(sessionId: string): void {
   db.exec("BEGIN TRANSACTION;");
   try {
     db.prepare("DELETE FROM messages WHERE session_id = ?").run(sessionId);
-    db.prepare("DELETE FROM pinned_messages WHERE session_id = ?").run(sessionId);
     db.prepare("DELETE FROM checkpoints WHERE session_id = ?").run(sessionId);
     db.prepare("DELETE FROM sessions WHERE id = ?").run(sessionId);
     db.exec("COMMIT;");
@@ -320,12 +303,10 @@ export function purgeEmptySessionsFromDb(maxAgeMs: number = 24 * 3600 * 1000): {
   try {
     const deleteSessionStmt = db.prepare("DELETE FROM sessions WHERE id = ?");
     const deleteMessagesStmt = db.prepare("DELETE FROM messages WHERE session_id = ?");
-    const deletePinnedStmt = db.prepare("DELETE FROM pinned_messages WHERE session_id = ?");
     const deleteCheckpointsStmt = db.prepare("DELETE FROM checkpoints WHERE session_id = ?");
 
     for (const c of candidates) {
       deleteMessagesStmt.run(c.id);
-      deletePinnedStmt.run(c.id);
       deleteCheckpointsStmt.run(c.id);
       deleteSessionStmt.run(c.id);
       if (c.filePath) {
@@ -349,8 +330,8 @@ export function recordCompactionToDb(record: CompactionRecord): void {
   const stmt = db.prepare(`
     INSERT INTO compaction_events (
       id, session_id, timestamp, strategy, messages_before, messages_after,
-      tokens_before, tokens_after, summary, summary_tokens, pinned_messages, reason
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      tokens_before, tokens_after, summary, summary_tokens, reason
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       messages_before = excluded.messages_before,
       messages_after = excluded.messages_after,
@@ -358,7 +339,6 @@ export function recordCompactionToDb(record: CompactionRecord): void {
       tokens_after = excluded.tokens_after,
       summary = excluded.summary,
       summary_tokens = excluded.summary_tokens,
-      pinned_messages = excluded.pinned_messages,
       reason = excluded.reason
   `);
   stmt.run(
@@ -372,7 +352,6 @@ export function recordCompactionToDb(record: CompactionRecord): void {
     record.tokensAfter,
     record.summary || null,
     record.summaryTokens || null,
-    record.pinnedMessages || null,
     record.reason
   );
 }
@@ -382,7 +361,7 @@ export function getCompactionHistoryFromDb(limit: number = 50): CompactionRecord
   const stmt = db.prepare(`
     SELECT id, session_id as sessionId, timestamp, strategy, messages_before as messagesBefore,
            messages_after as messagesAfter, tokens_before as tokensBefore, tokens_after as tokensAfter,
-           summary, summary_tokens as summaryTokens, pinned_messages as pinnedMessages, reason
+           summary, summary_tokens as summaryTokens, reason
     FROM compaction_events ORDER BY timestamp DESC LIMIT ?
   `);
   return (stmt.all(limit) || []) as CompactionRecord[];
@@ -452,11 +431,6 @@ export function exportSessionToJson(sessionId: string): string | null {
     try { extraDataObj = JSON.parse(loaded.session.extraData); } catch {}
   }
 
-  let pinnedMessagesObj: any[] = [];
-  if (loaded.pinnedMessagesJson) {
-    try { pinnedMessagesObj = JSON.parse(loaded.pinnedMessagesJson); } catch {}
-  }
-
   let activePresetObj: any = undefined;
   if (loaded.session.activePreset) {
     try { activePresetObj = JSON.parse(loaded.session.activePreset); } catch {}
@@ -475,7 +449,6 @@ export function exportSessionToJson(sessionId: string): string | null {
       reasoning: m.reasoning,
       timestamp: m.timestamp,
     })),
-    pinnedMessages: pinnedMessagesObj,
     ...extraDataObj,
   };
 

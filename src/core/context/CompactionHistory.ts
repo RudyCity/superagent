@@ -10,7 +10,6 @@ export interface CompactionEvent {
   tokensAfter: number;
   summary?: string;
   summaryTokens?: number;
-  pinnedMessages?: string[];
   reason: "threshold" | "emergency" | "manual";
 }
 
@@ -40,7 +39,6 @@ export class CompactionHistory {
         tokensAfter: event.tokensAfter,
         summary: event.summary,
         summaryTokens: event.summaryTokens,
-        pinnedMessages: event.pinnedMessages ? JSON.stringify(event.pinnedMessages) : undefined,
         reason: event.reason,
       });
     } catch {}
@@ -91,7 +89,6 @@ export class CompactionHistory {
           tokensAfter: r.tokensAfter,
           summary: r.summary,
           summaryTokens: r.summaryTokens,
-          pinnedMessages: r.pinnedMessages ? JSON.parse(r.pinnedMessages) : undefined,
           reason: r.reason as any,
         }));
       }

@@ -57,6 +57,9 @@ fn main() {
             if let Some(v) = take(i, arg.strip_prefix("--http-host=")) {
                 http_host = v;
             }
+        } else if arg == "--version" || arg == "-V" {
+            println!("superagent-acp {}", env!("CARGO_PKG_VERSION"));
+            std::process::exit(0);
         } else if arg == "--help" || arg == "-h" {
             println!("superagent-acp (native ACP server)");
             println!("  --config-dir <p>   Config dir (default ~/.superagent-r or $SUPERAGENT_CONFIG_DIR)");

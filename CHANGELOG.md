@@ -1,3 +1,18 @@
+## [1.30.13] - 2026-12-21
+### Feat & Fix: unified Daemon Manager controls, native Core scheduler & lifecycle inventory, auditable versions
+- **Tray Daemon Manager (`daemon-manager.js`, `daemon-manager.css`, `index.html`, `runtime_detection.rs`, `shutdown_manager.rs`, `main.rs`)**:
+  - Added per-row controls (`Stop` for birth-pinned companion daemons with native OS confirmation, `Restart` for active Core, `Start`/`Stop` for Scheduler).
+  - Added bulk `Stop Selected` across both preview and companion daemons (`stop_companion_daemons`, single native OS confirmation dialog) and bulk `Delete Selected` safe archival (`clean_stale_registrations_filtered`, extended to `channel-host-<port>.json` and `tline-host-<port>.json`).
+  - Added `smartscreen` to `manual_process_allowed()` denylist and deduped duplicate Core entries by port.
+  - Added `Version` column displaying authenticated Core version plus cached streaming SHA-256 short digest and build date (`binary_audit_meta`) for every companion daemon, searchable via the filter input.
+  - Updated `drain_all_services` ("Close Complete All Daemon") to stop `superagent-core` and all registered companion binaries (`stop_all_drainable_binaries`).
+- **Native Core (`daemon_exec.rs`, `rune_natives.rs`, `core.rn`)**:
+  - Wired real in-process Cron & Reminder Scheduler (`scheduler_is_running`, `scheduler_start`, `scheduler_stop`, `scheduler_run_job`, atomic `ACTIVE_JOBS` counter) into `/api/daemon/{status,start,stop,jobs/run}`.
+  - Implemented `POST /api/desktop/lifecycle` read-only actions (`inventory`, `status`, `dashboard`, `health`, `doctor`, `watchdog`, `profile`, `logs`), keeping `core.ownershipVerified: false` for direct native Core.
+  - Replaced placeholder payloads for `/api/desktop/runtime-services`, `/api/gateway/status`, `/api/desktop/delegate/status`, `/api/desktop/chrome-runtime`, `/api/desktop/access/tools`, and `/api/instances` with real local config/TCP probes (secrets redacted).
+  - Implemented `POST /api/desktop/configure-mcp` (persists validated `mcp-tool-exposure.json`) and `POST /api/desktop/create-connection` for `kind: "mcp-client"`.
+- **Versioning**: bumped `package.json`, Tray (`Cargo.toml`, `tauri.conf.json`), `sa-core`, and `sa-bin` to `1.30.13` so human audits see aligned versions across Core and Tray.
+
 ## [1.30.12] - 2026-12-18
 ### Fix: orphaned `accepted` chat turns can be reclaimed instead of blocking Core forever
 - **`coreTurnReview.ts`**: `reclaim-orphan-turn` now accepts every pre-terminal state (`accepted`, `queued`, `running`) instead of only `running`. An `accepted` turn previously had no operator path at all: `resolve-turn` requires `interrupted`/`recoverable`, auto-cure requires `recoverable`, and the crash sweep (`recoverInterruptedChatTurns`) that maps `accepted` to `interrupted` has no production caller. A single orphan from a T-Line submit whose Core never picked it up therefore refused every boot with `UNRESOLVED_CHAT_TURNS`, and the review dialog's suggested command failed with `CORE_TURN_RECLAIM_STATE_NOT_RECLAIMABLE: accepted`. The owner-dead proof, `--confirm`, backup and audit are unchanged; the row still lands in `interrupted`, never a terminal state.

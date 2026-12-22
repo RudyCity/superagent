@@ -479,6 +479,7 @@ fn start_runtime() -> Result<RememberRuntime, String> {
         "remember binary not found. Build the remember project with `cargo build --release --features mcp-http`, then set REMEMBER_BIN or place remember(.exe) next to superagent-core.".to_string()
     })?;
     let mut command = Command::new(&binary);
+    crate::exec_helpers::hide_console(&mut command);
     command
         .args([
             "serve",
@@ -1061,7 +1062,7 @@ pub(crate) fn remember_tool_schemas() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "remember_consolidate",
-                "description": "Distil clusters of related episodic or working memories into semantic facts, then supersede the originals. When the active model preset enables rememberLLMConsolidation (default true), the Core clusters/distils with the active Superagent LLM and falls back to extractive remember consolidation on failure.",
+                "description": "Distil clusters of related episodic or working memories into semantic facts, then supersede the originals. When the active model preset enables rememberLLMConsolidation (default true), the Core clusters/distils with rememberLLMConsolidationModel when configured (or the active Superagent LLM) and falls back to extractive remember consolidation on failure.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1077,7 +1078,7 @@ pub(crate) fn remember_tool_schemas() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "remember_reflect",
-                "description": "Maintenance pass: consolidate related memories, then hard-delete superseded entries older than the prune window. When the active model preset enables rememberLLMConsolidation (default true) and dry_run is false, the Core distils clusters with the active Superagent LLM first and runs remember only for pruning; dry_run keeps remember's extractive preview.",
+                "description": "Maintenance pass: consolidate related memories, then hard-delete superseded entries older than the prune window. When the active model preset enables rememberLLMConsolidation (default true) and dry_run is false, the Core distils clusters with rememberLLMConsolidationModel when configured (or the active Superagent LLM) first and runs remember only for pruning; dry_run keeps remember's extractive preview.",
                 "parameters": {
                     "type": "object",
                     "properties": {

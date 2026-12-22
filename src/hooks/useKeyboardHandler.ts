@@ -1070,11 +1070,11 @@ export function useKeyboardHandler(ctx: KeyboardHandlerContext) {
         }
       } else if (
         activeWizard.type === "model" && 
-        (activeWizard.step === 2 || activeWizard.step === 22 || activeWizard.step === 23 || activeWizard.step === 32 || activeWizard.step === 33 || activeWizard.step === 41) && 
+        (activeWizard.step === 2 || activeWizard.step === 22 || activeWizard.step === 23 || activeWizard.step === 26 || activeWizard.step === 32 || activeWizard.step === 33 || activeWizard.step === 36 || activeWizard.step === 41) && 
         wizardOptions.length > 0
       ) {
         // Steps 2 / 23 / 33 pick a provider template and are type-to-filter;
-        // steps 22 / 32 / 41 are short menus and stay arrow-only.
+        // steps 22 / 26 / 32 / 36 / 41 are short menus and stay arrow-only.
         const isModelProviderPicker =
           activeWizard.step === 2 || activeWizard.step === 23 || activeWizard.step === 33;
         const modelPickerView = isModelProviderPicker

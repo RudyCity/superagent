@@ -692,28 +692,6 @@ describe("New API Endpoints", () => {
     expect(body.checkpoint.name).toBe("Test Checkpoint");
   });
 
-  it("GET /api/knowledge", async () => {
-    const { status, body } = await getJSON(port, "/api/knowledge");
-    expect(status).toBe(200);
-    expect(body.success).toBe(true);
-    expect(Array.isArray(body.entries)).toBe(true);
-  });
-
-  it("POST /api/knowledge with invalid content returns 400", async () => {
-    const { status } = await postJSON(port, "/api/knowledge", {}, {
-      "x-workspace-path": server2TestWorkspace,
-    });
-    expect(status).toBe(400);
-  });
-
-  it("POST /api/knowledge adds entry", async () => {
-    const { status, body } = await postJSON(port, "/api/knowledge", { content: "Test Content", role: "user" }, {
-      "x-workspace-path": server2TestWorkspace,
-    });
-    expect(status).toBe(200);
-    expect(body.success).toBe(true);
-  });
-
   it("GET /api/history/compaction", async () => {
     const { status, body } = await getJSON(port, "/api/history/compaction");
     expect(status).toBe(200);

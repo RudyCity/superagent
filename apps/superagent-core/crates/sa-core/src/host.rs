@@ -626,7 +626,6 @@ CREATE TABLE IF NOT EXISTS compaction_events (
   tokens_after INTEGER NOT NULL,
   summary TEXT,
   summary_tokens INTEGER,
-  pinned_messages TEXT,
   reason TEXT NOT NULL
 );
 ";
@@ -832,6 +831,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 ";
 
 #[allow(dead_code)]
+#[derive(Clone)]
 pub struct TurnRequest {
     pub(crate) session_id: String,
     pub(crate) workspace: String,

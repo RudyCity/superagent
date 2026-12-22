@@ -48,7 +48,10 @@ export async function handleProviderStep(
     modeLabel: string;
     now: number;
     syncContextManagerModel: (modelName: string, limit: number) => void;
-    getPresetOptionsList: (models: Record<string, string>) => string[];
+    getPresetOptionsList: (
+      models: Record<string, string>,
+      consolidation?: { enabled?: boolean; model?: string },
+    ) => string[];
     getStep1Options: () => string[];
     getProfilePickerOptions: (providerType: string) => string[];
     cleanFetchUrl: (url: string | undefined) => string;
@@ -87,6 +90,7 @@ export async function handleProviderStep(
     modeLabel,
     now,
     syncContextManagerModel,
+    getPresetOptionsList,
     getStep1Options,
     getProfilePickerOptions,
     cleanFetchUrl,
@@ -844,6 +848,27 @@ export async function handleProviderStep(
       const tier = data.tier || "";
       const finalModelName = `${profileName.toLowerCase()}@${selectedModel}`;
       const presetModels: Record<string, string> = data.presetModels ? JSON.parse(data.presetModels) : {};
+      if (tier === "consolidation") {
+        const nextData = {
+          ...data,
+          presetRememberLLMConsolidation: "true",
+          presetRememberLLMConsolidationModel: finalModelName,
+        };
+        setActiveWizard({
+          type: "model",
+          step: prevStep === 24 ? 22 : 32,
+          data: nextData,
+        });
+        setWizardOptions(
+          getPresetOptionsList(presetModels, {
+            enabled: true,
+            model: finalModelName,
+          }),
+        );
+        setWizardSelectedIndex(0);
+        setInput("");
+        return true;
+      }
       const currentOptions = data.modelOptions ? JSON.parse(data.modelOptions) : [];
 
       // Transition to vision choice step for preset (step 61 for create, step 62 for edit)

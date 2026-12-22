@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 use tauri_plugin_notification::NotificationExt;
 
 const DEFAULT_WINDOWS_AUMID: &str = "click.superagent.app";
@@ -216,12 +216,13 @@ pub fn notify_access_request(
 
 #[tauri::command]
 pub fn open_request_center(app: AppHandle, category: Option<RequestCategory>) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window("main") {
+    if let Some(win) = crate::ensure_main_window(&app) {
         let _ = win.show();
         let _ = win.unminimize();
         let _ = win.set_focus();
     }
-    let _ = app.emit("access-manager://focus-request-center", category);
+    let payload = serde_json::to_value(category).unwrap_or(serde_json::Value::Null);
+    crate::emit_ui_action(&app, "access-manager://focus-request-center", payload);
     Ok(())
 }
 

@@ -7,7 +7,9 @@ let trayJobsRefreshTimer = null;
 function trayConfigureJobsRefresh(seconds) {
   const interval = [15, 30, 60, 120].includes(seconds) ? seconds : 30;
   if (trayJobsRefreshTimer !== null) clearInterval(trayJobsRefreshTimer);
-  trayJobsRefreshTimer = setInterval(refresh, interval * 1000);
+  trayJobsRefreshTimer = setInterval(() => {
+    if (!document.hidden) void refresh();
+  }, interval * 1000);
 }
 
 const api = (action, payload) => {
@@ -262,31 +264,57 @@ async function refresh() {
   $("refresh-btn").disabled = true;
 
   try {
-    const [status, jobs, runs, coreStatus] = await Promise.all([
+    const [coreRes, statusRes, jobsRes, runsRes] = await Promise.allSettled([
+      api("core_status"),
       api("status"),
       api("list"),
       api("runs"),
-      api("core_status").catch(() => null),
     ]);
+
+    if (coreRes.status !== "fulfilled" || !coreRes.value) {
+      throw coreRes.status === "rejected"
+        ? coreRes.reason
+        : new Error("Core status unavailable");
+    }
+
+    const coreStatus = coreRes.value;
     const coreVer = coreStatus?.version || null;
     if (coreVer) state.coreVersion = coreVer;
     connection(true, null, coreVer);
-    state.jobs = jobs.jobs || [];
-    state.runs = runs.runs || [];
-    drawJobs();
-    drawRuns();
 
-    if (!status.running) {
-      setBanner("Scheduler is currently stopped. Scheduled reminders will not fire until started.", "Start Scheduler", async () => {
-        try {
-          await api("start");
-          toast("Daemon scheduler has been started.");
-          await refresh();
-        } catch (e) {
-          errors(e);
-        }
-      });
+    const daemonOk =
+      statusRes.status === "fulfilled" &&
+      jobsRes.status === "fulfilled" &&
+      runsRes.status === "fulfilled";
+
+    if (daemonOk) {
+      const status = statusRes.value;
+      const jobs = jobsRes.value;
+      const runs = runsRes.value;
+      state.jobs = jobs.jobs || [];
+      state.runs = runs.runs || [];
+      drawJobs();
+      drawRuns();
+
+      if (!status.running) {
+        setBanner("Scheduler is currently stopped. Scheduled reminders will not fire until started.", "Start Scheduler", async () => {
+          try {
+            await api("start");
+            toast("Daemon scheduler has been started.");
+            await refresh();
+          } catch (e) {
+            errors(e);
+          }
+        });
+      } else {
+        setBanner("");
+      }
     } else {
+      state.jobs = [];
+      state.runs = [];
+      $("job-table").innerHTML = '<tr><td colspan="5" class="empty-state">Scheduler telemetry is unavailable on the active Core.</td></tr>';
+      $("stat-total").textContent = $("stat-active").textContent = $("stat-next").textContent = "-";
+      drawRuns();
       setBanner("");
     }
   } catch (error) {
@@ -493,7 +521,7 @@ async function onRowClick(event) {
 }
 
 function navigateToPage(pageId) {
-  const validPages = ["overview", "notifications", "jobs", "runtime", "history", "logs", "delegate", "desktop-live", "recordings", "security", "terminal", "muse-files", "lan-devices", "updates", "settings"];
+  const validPages = ["overview", "notifications", "jobs", "runtime", "daemons", "history", "logs", "delegate", "desktop-live", "recordings", "security", "terminal", "muse-files", "lan-devices", "updates", "settings"];
   // Preserve only known pages and sub-tabs. Notification content and opaque
   // incident IDs are never interpreted as arbitrary navigation destinations.
   const allowedSubtabs = {
@@ -534,6 +562,7 @@ function navigateToPage(pageId) {
   const actionsOverview = $("actions-overview");
   const actionsJobs = $("actions-jobs");
   const actionsRuntime = $("actions-runtime");
+  const actionsDaemons = $("actions-daemons");
   const actionsHistory = $("actions-history");
   const actionsLogs = $("actions-logs");
   const actionsDelegate = $("actions-delegate");
@@ -546,6 +575,7 @@ function navigateToPage(pageId) {
   if (actionsOverview) actionsOverview.hidden = true;
   if (actionsJobs) actionsJobs.hidden = true;
   if (actionsRuntime) actionsRuntime.hidden = true;
+  if (actionsDaemons) actionsDaemons.hidden = true;
   if (actionsHistory) actionsHistory.hidden = true;
   if (actionsLogs) actionsLogs.hidden = true;
   if (actionsDelegate) actionsDelegate.hidden = true;
@@ -581,6 +611,12 @@ function navigateToPage(pageId) {
     }
     window.__superagentLifecycleRefresh?.();
     window.__superagentManagedChromeRefresh?.();
+  } else if (target === "daemons") {
+    if (topEyebrow) topEyebrow.textContent = "PROCESS INVENTORY";
+    if (topTitle) topTitle.textContent = "Daemon Manager";
+    if (topDesc) topDesc.textContent = "View every SuperAgent daemon, Core, MCP server, tunnel, host, and scheduler in one place.";
+    if (actionsDaemons) actionsDaemons.hidden = false;
+    window.__superagentDaemonManagerRefresh?.();
   } else if (target === "history") {
     if (topEyebrow) topEyebrow.textContent = "AUDIT LEDGER";
     if (topTitle) topTitle.textContent = "Execution History";
@@ -830,51 +866,73 @@ function install() {
     if (hash) navigateToPage(hash);
   });
 
-  window.__TAURI__?.event?.listen?.("desktop-open-notifications", () => {
+  const readyUiActionEvents = [];
+  const uiActionListeners = [];
+  const listenUiAction = (eventName, handler) => {
+    const maybePromise = window.__TAURI__?.event?.listen?.(eventName, handler);
+    if (maybePromise && typeof maybePromise.then === "function") {
+      uiActionListeners.push(
+        Promise.resolve(maybePromise).then(() => {
+          readyUiActionEvents.push(eventName);
+        }, () => {})
+      );
+    }
+  };
+
+  listenUiAction("desktop-open-notifications", () => {
     navigateToPage("notifications");
   });
 
-  window.__TAURI__?.event?.listen?.("desktop-open-runtime", () => {
+  listenUiAction("desktop-open-runtime", () => {
     navigateToPage("runtime");
   });
 
-  window.__TAURI__?.event?.listen?.("desktop-open-logs", () => {
+  listenUiAction("desktop-open-logs", () => {
     navigateToPage("logs");
   });
 
-  window.__TAURI__?.event?.listen?.("desktop-open-delegate", () => {
+  listenUiAction("desktop-open-delegate", () => {
     navigateToPage("delegate");
   });
 
-  window.__TAURI__?.event?.listen?.("desktop-open-security", () => {
+  listenUiAction("desktop-open-security", () => {
     navigateToPage("security");
   });
 
-  window.__TAURI__?.event?.listen?.("desktop-open-terminal", () => {
+  listenUiAction("desktop-open-terminal", () => {
     navigateToPage("terminal");
   });
 
-  window.__TAURI__?.event?.listen?.("desktop-open-muse-files", () => {
+  listenUiAction("desktop-open-muse-files", () => {
     navigateToPage("muse-files");
   });
-  window.__TAURI__?.event?.listen?.("desktop-open-lan-devices", () => {
+  listenUiAction("desktop-open-lan-devices", () => {
     navigateToPage("lan-devices");
   });
-  window.__TAURI__?.event?.listen?.("desktop-open-updates", () => {
+  listenUiAction("desktop-open-updates", () => {
     navigateToPage("updates");
   });
-  window.__TAURI__?.event?.listen?.("desktop-open-settings", () => {
+  listenUiAction("desktop-open-settings", () => {
     navigateToPage("settings");
   });
 
-  window.__TAURI__?.event?.listen?.("desktop-open-overview", () => {
+  listenUiAction("desktop-open-overview", () => {
     navigateToPage("overview");
   });
 
-  window.__TAURI__?.event?.listen?.("desktop-create-reminder", () => {
+  listenUiAction("desktop-create-reminder", () => {
     navigateToPage("jobs");
     openEditor(null, "reminder");
   });
+
+  if (window.__TAURI__?.core?.invoke) {
+    Promise.allSettled(uiActionListeners).then(() => {
+      if (readyUiActionEvents.length === 0) return;
+      window.__TAURI__.core
+        .invoke("tray_mark_ui_events_ready", { events: readyUiActionEvents })
+        .catch(() => {});
+    });
+  }
 
   // Community Support / Ko-fi modal dialog handler
   const supportLink = $("tray-support-link");

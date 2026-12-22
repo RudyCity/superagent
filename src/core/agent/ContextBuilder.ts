@@ -47,7 +47,7 @@ export class ContextBuilder {
     const queryStr = getCurrentSkillQuery(allMessages);
 
     // Per-turn cache for disk-backed prompt blocks (guidelines, brain
-    // notices, pinned knowledge, shared-memory file, work ledger). These
+    // notices, shared-memory file, work ledger). These
     // were re-read from disk on every loop iteration although they cannot
     // change mid-turn except through the agent's own memory tools; their
     // refreshed values apply from the next turn. The key (session + last
@@ -206,20 +206,6 @@ export class ContextBuilder {
     const processNotice = runningProcesses
       ? `\n\n# RUNNING PROCESSES\n${runningProcesses}`
       : "";
-
-    let pinnedKnowledgeNotice = "";
-    if (turnCache.pinnedKnowledgeNotice !== undefined) {
-      pinnedKnowledgeNotice = turnCache.pinnedKnowledgeNotice;
-    } else {
-      try {
-        const { getAllKnowledge, formatKnowledgeForPrompt } = await import("../pinnedKnowledge.js");
-        const knowledgeEntries = getAllKnowledge({ limit: 10 });
-        if (knowledgeEntries.length > 0) {
-          pinnedKnowledgeNotice = "\n\n" + formatKnowledgeForPrompt(knowledgeEntries, 8, 1500);
-        }
-      } catch {}
-      turnCache.pinnedKnowledgeNotice = pinnedKnowledgeNotice;
-    }
 
     let activeSystemPrompt = baseSystemPrompt;
     if (agent.workspaceCache) {
@@ -453,7 +439,6 @@ export class ContextBuilder {
       remainingMemoryChars = Math.max(0, remainingMemoryChars - bounded.length);
       return bounded;
     };
-    pinnedKnowledgeNotice = capMemoryTier(pinnedKnowledgeNotice, 900);
     sharedMemoryNotice = capMemoryTier(sharedMemoryNotice, 800);
     selfdevLessonsText = capMemoryTier(selfdevLessonsText, remainingMemoryChars);
 
@@ -485,13 +470,11 @@ export class ContextBuilder {
 
     // Section caps sum to the default system budget (8000 * 0.65 = 5200) so
     // no section is silently starved by arithmetic on the default config.
-    // Pinned/shared char caps (900/800 chars ≈ 225/200 tok) bind before
-    // these token caps in practice; their old 700/500 values were illusory.
+    // Shared char cap (800 chars ≈ 200 tok) binds before this token cap in practice.
     const budgetedSystemContext = buildBudgetedPromptContext([
       { id: "guidelines", content: guidelinesText, maxTokens: 2_800 },
       { id: "work-ledger", content: workLedgerBlock, maxTokens: 800 },
       { id: "workspace-chain", content: workspaceChainNotice, maxTokens: 700 },
-      { id: "pinned-knowledge", content: pinnedKnowledgeNotice, maxTokens: 250 },
       { id: "shared-memory", content: sharedMemoryNotice, maxTokens: 250 },
       { id: "developer-hook", content: devHookNotice, maxTokens: 150 },
       { id: "selfdev-lessons", content: selfdevLessonsText, maxTokens: 250 },

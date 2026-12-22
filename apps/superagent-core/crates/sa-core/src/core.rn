@@ -11,6 +11,10 @@ fn resp(code, body) {
 }
 
 fn expected_token() {
+    let env_token = sa_server_auth_token();
+    if env_token != "" {
+        return env_token;
+    }
     let dir = sa_config_dir();
     let per_port = sa_read_file(dir + format!("/server-info-{}.json", sa_port()));
     let token = js(jget(per_port, "authToken"));
@@ -221,8 +225,8 @@ fn sessions_route(req) {
     let offset_text = js(jget(query, "offset"));
     let offset = if offset_text != "" { parse_leading_int(offset_text) } else { 0 };
 
-    // Same scan as listSessionsFromDb(1000) in the TypeScript Core.
-    let sql = "SELECT s.id, s.file_path as filePath, s.display_name as displayName, s.message_count as messageCount, s.last_modified as lastModified, s.preview, s.working_directory as workingDirectory, s.active_preset as activePreset, s.workspace_id as workspaceId, COALESCE(NULLIF(NULLIF(s.first_chat, ''), 'New Chat'), (SELECT m.content FROM messages m WHERE m.session_id = s.id AND m.role = 'user' AND m.content != '' ORDER BY m.sequence_order ASC LIMIT 1)) as firstChat, COALESCE(NULLIF(NULLIF(s.last_chat, ''), 'New Chat'), (SELECT m.content FROM messages m WHERE m.session_id = s.id AND m.role = 'user' AND m.content != '' ORDER BY m.sequence_order DESC LIMIT 1)) as lastChat FROM sessions s ORDER BY s.last_modified DESC LIMIT 1000";
+    // Avoid scanning unbounded message blobs: cap firstChat/lastChat at 240 chars.
+    let sql = "SELECT s.id, s.file_path as filePath, s.display_name as displayName, s.message_count as messageCount, s.last_modified as lastModified, SUBSTR(COALESCE(s.preview, ''), 1, 240) as preview, s.working_directory as workingDirectory, s.active_preset as activePreset, s.workspace_id as workspaceId, SUBSTR(COALESCE(NULLIF(NULLIF(s.first_chat, ''), 'New Chat'), (SELECT m.content FROM messages m WHERE m.session_id = s.id AND m.role = 'user' AND m.content != '' ORDER BY m.sequence_order ASC LIMIT 1), ''), 1, 240) as firstChat, SUBSTR(COALESCE(NULLIF(NULLIF(s.last_chat, ''), 'New Chat'), (SELECT m.content FROM messages m WHERE m.session_id = s.id AND m.role = 'user' AND m.content != '' ORDER BY m.sequence_order DESC LIMIT 1), ''), 1, 240) as lastChat FROM sessions s ORDER BY s.last_modified DESC LIMIT 1000";
     let env = db_query(sql, "[]");
     let rows = "[]";
     if jget(env, "ok") == "true" {
@@ -1476,7 +1480,6 @@ fn build_system_prompt(workspace, session_id, msg_json, client_mode, agent_profi
     let simple_turn = simple_turn_early;
     let ctx_sections = sa_prompt_context_sections(workspace, session_id, simple_turn);
     let ledger_notice = js(jget(ctx_sections, "workLedger"));
-    let pinned_notice = js(jget(ctx_sections, "pinned"));
     let memory_notice = s_trim(sa_shared_memory_notice(workspace, session_id, simple_turn));
     let selfdev_notice = js(jget(ctx_sections, "selfdev"));
     let active_hook = sa_active_dev_hook();
@@ -1498,7 +1501,6 @@ fn build_system_prompt(workspace, session_id, msg_json, client_mode, agent_profi
     let budget_payload = "["
         + "{\"id\":\"work-ledger\",\"content\":" + jstr(ledger_notice) + ",\"maxTokens\":800},"
         + "{\"id\":\"workspace-chain\",\"content\":" + jstr(chain_budget_notice) + ",\"maxTokens\":700},"
-        + "{\"id\":\"pinned-knowledge\",\"content\":" + jstr(pinned_notice) + ",\"maxTokens\":250},"
         + "{\"id\":\"shared-memory\",\"content\":" + jstr(memory_notice) + ",\"maxTokens\":250},"
         + "{\"id\":\"developer-hook\",\"content\":" + jstr(dev_hook_notice) + ",\"maxTokens\":150},"
         + "{\"id\":\"selfdev-lessons\",\"content\":" + jstr(selfdev_notice) + ",\"maxTokens\":250}"
@@ -2106,11 +2108,249 @@ fn mcp_route() {
     resp(200, "{\"success\":true,\"servers\":[" + s_join(servers, ",") + "]}")
 }
 
+fn daemon_jobs_json() {
+    let raw = sa_read_file(sa_config_dir() + "/daemon-jobs.json");
+    if raw == "" {
+        return "[]";
+    }
+    let parsed = jparse_any(raw);
+    if js(jget(parsed, "ok")) == "true" {
+        let value = jget(parsed, "json");
+        if jtype(value) == "array" {
+            return raw;
+        }
+    }
+    "[]"
+}
+
+fn daemon_runs_json() {
+    let env = db_query("SELECT run_id as runId, job_id as jobId, attempt_number as attemptNumber, workspace_path as workspacePath, project_id as projectId, mode, status, started_at as startedAt, completed_at as completedAt, duration_ms as durationMs, output_summary as outputSummary, error_message as errorMessage, created_at as createdAt FROM daemon_runs ORDER BY created_at DESC LIMIT 100", "[]");
+    if jget(env, "ok") == "true" {
+        let rows = jget(env, "rows");
+        if jtype(rows) == "array" {
+            return rows;
+        }
+    }
+    let raw = sa_read_file(sa_config_dir() + "/daemon-runs.json");
+    if raw == "" {
+        return "[]";
+    }
+    let parsed = jparse_any(raw);
+    if js(jget(parsed, "ok")) == "true" {
+        let value = jget(parsed, "json");
+        if jtype(value) == "array" {
+            return raw;
+        }
+    }
+    "[]"
+}
+
+fn workspaces_json() {
+    let env = db_query("SELECT id, path, name, is_trusted as isTrusted, created_at as createdAt, updated_at as updatedAt FROM workspaces ORDER BY updated_at DESC LIMIT 200", "[]");
+    if jget(env, "ok") == "true" {
+        let rows = jget(env, "rows");
+        if jtype(rows) == "array" {
+            return rows;
+        }
+    }
+    "[]"
+}
+
+fn read_json_array_key(filename, key) {
+    let raw = sa_read_file(sa_config_dir() + "/" + filename);
+    if raw == "" {
+        return "[]";
+    }
+    let arr = jget(raw, key);
+    if jtype(arr) == "array" {
+        return arr;
+    }
+    "[]"
+}
+
+fn mcp_exposure_mode() {
+    let raw = sa_read_file(sa_config_dir() + "/mcp-tool-exposure.json");
+    let mode = js(jget(raw, "mode"));
+    if mode == "" { "gateway" } else { mode }
+}
+
+fn not_supported(feature) {
+    resp(501, "{\"success\":false,\"error\":\"NOT_SUPPORTED_IN_NATIVE_CORE\",\"message\":" + jstr(feature + " is not yet implemented in the native Rust Core.") + "}")
+}
+
 pub fn handle_request(req) {
     let method = js(jget(req, "method"));
     let path = js(jget(req, "path"));
     if method == "GET" && path == "/api/ping" {
         return resp(200, "{\"status\":\"ok\",\"version\":" + jstr(sa_version()) + ",\"timestamp\":" + format!("{}", sa_now_ms()) + "}");
+    }
+    if method == "GET" && path == "/api/status" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        return resp(200, "{\"status\":\"online\",\"version\":" + jstr(sa_version()) + ",\"port\":" + format!("{}", sa_port()) + ",\"pid\":" + format!("{}", sa_pid()) + ",\"timestamp\":" + format!("{}", sa_now_ms()) + "}");
+    }
+    if method == "GET" && path == "/api/daemon/status" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        let jobs = daemon_jobs_json();
+        let total = jlen(jobs);
+        return resp(200, "{\"success\":true,\"running\":" + (if sa_daemon_running() { "true" } else { "false" }) + ",\"pid\":" + format!("{}", sa_pid()) + ",\"activeJobsCount\":" + format!("{}", sa_daemon_active_jobs()) + ",\"totalJobsCount\":" + format!("{}", total) + ",\"mode\":\"native-core\",\"timestamp\":" + format!("{}", sa_now_ms()) + "}");
+    }
+    if method == "GET" && path == "/api/daemon/jobs" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        return resp(200, "{\"success\":true,\"jobs\":" + daemon_jobs_json() + "}");
+    }
+    if method == "GET" && path == "/api/daemon/runs" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        return resp(200, "{\"success\":true,\"runs\":" + daemon_runs_json() + "}");
+    }
+    if method == "GET" && path == "/api/instances" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        return resp(200, sa_desktop_instances_json());
+    }
+    if method == "GET" && path == "/api/workspaces" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        return resp(200, "{\"success\":true,\"workspaces\":" + workspaces_json() + "}");
+    }
+    if method == "GET" && path == "/api/desktop/access/requests" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        return resp(200, "{\"success\":true,\"requests\":" + read_json_array_key("project-access-requests.json", "requests") + "}");
+    }
+    if method == "GET" && path == "/api/desktop/access/identities" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        let grants = read_json_array_key("project-access.json", "grants");
+        return resp(200, "{\"success\":true,\"grants\":" + grants + ",\"identities\":" + grants + "}");
+    }
+    if method == "GET" && path == "/api/desktop/access/connected-clients" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        let conns = read_json_array_key("mcp-connected-clients.json", "connections");
+        return resp(200, "{\"success\":true,\"connections\":" + conns + ",\"clients\":" + conns + "}");
+    }
+    if method == "GET" && path == "/api/desktop/access/projects" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        return resp(200, "{\"success\":true,\"projects\":" + read_json_array_key("projects.json", "projects") + "}");
+    }
+    if method == "GET" && path == "/api/desktop/access/projects/inventory" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        return resp(200, "{\"success\":true,\"projects\":" + read_json_array_key("projects.json", "projects") + ",\"grants\":" + read_json_array_key("project-access.json", "grants") + "}");
+    }
+    if method == "GET" && path == "/api/desktop/access/tools" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        return resp(200, sa_desktop_access_tools_json());
+    }
+    if method == "GET" && path == "/api/desktop/chrome-runtime" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        return resp(200, sa_chrome_runtime_json());
+    }
+    if method == "POST" && path == "/api/daemon/start" {
+        if !authorized(req) { return resp(401, "{\"error\":\"Unauthorized\"}"); }
+        let ok = sa_daemon_start();
+        let running = sa_daemon_running();
+        let jobs = daemon_jobs_json();
+        let total = jlen(jobs);
+        let code = if ok { 200 } else { 500 };
+        return resp(code, "{\"success\":" + (if ok { "true" } else { "false" }) + ",\"running\":" + (if running { "true" } else { "false" }) + ",\"pid\":" + format!("{}", sa_pid()) + ",\"activeJobsCount\":" + format!("{}", sa_daemon_active_jobs()) + ",\"totalJobsCount\":" + format!("{}", total) + ",\"mode\":\"native-core\",\"timestamp\":" + format!("{}", sa_now_ms()) + "}");
+    }
+    if method == "POST" && path == "/api/daemon/stop" {
+        if !authorized(req) { return resp(401, "{\"error\":\"Unauthorized\"}"); }
+        let _was_running = sa_daemon_stop();
+        let jobs = daemon_jobs_json();
+        let total = jlen(jobs);
+        return resp(200, "{\"success\":true,\"running\":false,\"pid\":" + format!("{}", sa_pid()) + ",\"activeJobsCount\":" + format!("{}", sa_daemon_active_jobs()) + ",\"totalJobsCount\":" + format!("{}", total) + ",\"mode\":\"native-core\",\"timestamp\":" + format!("{}", sa_now_ms()) + "}");
+    }
+    if method == "POST" && path == "/api/daemon/jobs/run" {
+        if !authorized(req) { return resp(401, "{\"error\":\"Unauthorized\"}"); }
+        let body_text = js(jget(req, "body"));
+        let job_id = js(jget(body_text, "jobId"));
+        let id = if job_id != "" { job_id } else { js(jget(body_text, "id")) };
+        if id == "" {
+            return resp(400, "{\"success\":false,\"error\":\"Missing jobId\"}");
+        }
+        let result = sa_daemon_run_job(id);
+        let ok = jget(result, "success") == "true";
+        return resp(if ok { 200 } else { 500 }, result);
+    }
+    if method == "POST" && path == "/api/desktop/lifecycle" {
+        if !authorized(req) { return resp(401, "{\"error\":\"Unauthorized\"}"); }
+        let body_text = js(jget(req, "body"));
+        let action = js(jget(body_text, "action"));
+        if action == "" || action == "inventory" || action == "status" || action == "dashboard" || action == "health" {
+            return resp(200, sa_desktop_lifecycle_inventory_json());
+        }
+        if action == "doctor" || action == "watchdog" || action == "profile" || action == "logs" {
+            return resp(200, sa_desktop_lifecycle_action_json(action));
+        }
+        return not_supported("Lifecycle action " + action);
+    }
+    if method == "POST" && path == "/api/desktop/create-connection" {
+        if !authorized(req) { return resp(401, "{\"error\":\"Unauthorized\"}"); }
+        let body_text = js(jget(req, "body"));
+        let kind = js(jget(body_text, "kind"));
+        if kind == "mcp-client" {
+            let result = sa_create_mcp_client_json(body_text);
+            let ok = jget(result, "success") == "true";
+            return resp(if ok { 200 } else { 400 }, result);
+        }
+        if kind == "mcp-tunnel" {
+            let result = sa_create_mcp_tunnel_json(body_text);
+            let ok = jget(result, "success") == "true";
+            let err = js(jget(result, "error"));
+            let code = if ok { 200 } else if err == "NOT_SUPPORTED_IN_NATIVE_CORE" { 501 } else { 400 };
+            return resp(code, result);
+        }
+        return not_supported("Tunnel provisioning (" + (if kind == "" { "unknown" } else { kind }) + ")");
+    }
+    if method == "POST" && path == "/api/desktop/configure-mcp" {
+        if !authorized(req) { return resp(401, "{\"error\":\"Unauthorized\"}"); }
+        let body_text = js(jget(req, "body"));
+        let result = sa_configure_mcp_json(body_text);
+        let ok = jget(result, "success") == "true";
+        return resp(if ok { 200 } else { 400 }, result);
+    }
+    if method == "POST" && path == "/api/desktop/regenerate-token" {
+        if !authorized(req) { return resp(401, "{\"error\":\"Unauthorized\"}"); }
+        let body_text = js(jget(req, "body"));
+        let result = sa_regenerate_mcp_token_json(body_text);
+        let ok = jget(result, "success") == "true";
+        let err = js(jget(result, "error"));
+        let code = if ok { 200 } else if err == "NOT_SUPPORTED_IN_NATIVE_CORE" { 501 } else { 400 };
+        return resp(code, result);
+    }
+    if method == "GET" && path == "/api/gateway/status" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        return resp(200, sa_gateway_status_json());
+    }
+    if method == "GET" && path == "/api/desktop/runtime-services" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        return resp(200, sa_runtime_services_json());
     }
     if method == "GET" && path == "/api/history/sessions" {
         if !authorized(req) {
@@ -2190,6 +2430,16 @@ pub fn handle_request(req) {
         }
         sa_shutdown();
         return resp(200, "{\"success\":true,\"message\":\"Server shutting down...\"}");
+    }
+    if s_starts_with(path, "/api/desktop/") || path == "/api/lifecycle/action" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        let d_res = sa_desktop_api_dispatch(method, path, jget(req, "query"), js(jget(req, "body")));
+        if jget(d_res, "matched") == "true" {
+            let status_code = parse_leading_int(jget(d_res, "status"));
+            return resp(if status_code > 0 { status_code } else { 200 }, js(jget(d_res, "body")));
+        }
     }
     // P6: plugin-contributed UI panels are data only, served to an authenticated
     // client so the renderer never executes plugin code.

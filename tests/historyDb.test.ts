@@ -5,13 +5,13 @@ import os from "os";
 
 describe("SQLite History Database (historyDb)", () => {
   let tempDir: string;
-  let historyDbModule: typeof import("../src/core/storage/historyCore.js") & typeof import("../src/core/storage/historySchema.js") & typeof import("../src/core/storage/historySessions.js") & typeof import("../src/core/storage/historyLegacy.js") & typeof import("../src/core/storage/historyCheckpoints.js") & typeof import("../src/core/storage/historyWorkspaces.js") & typeof import("../src/core/storage/historyCaches.js") & typeof import("../src/core/storage/historyPinnedKnowledge.js") & typeof import("../src/core/storage/historyLockEvents.js") & typeof import("../src/core/storage/daemonRunLedger.js");
+  let historyDbModule: typeof import("../src/core/storage/historyCore.js") & typeof import("../src/core/storage/historySchema.js") & typeof import("../src/core/storage/historySessions.js") & typeof import("../src/core/storage/historyLegacy.js") & typeof import("../src/core/storage/historyCheckpoints.js") & typeof import("../src/core/storage/historyWorkspaces.js") & typeof import("../src/core/storage/historyCaches.js") & typeof import("../src/core/storage/historyLockEvents.js") & typeof import("../src/core/storage/daemonRunLedger.js");
 
   beforeEach(async () => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "superagent-db-test-"));
     process.env.SUPERAGENT_CONFIG_DIR = tempDir;
 
-    historyDbModule = Object.assign({}, await import("../src/core/storage/historyCore.js"), await import("../src/core/storage/historySchema.js"), await import("../src/core/storage/historySessions.js"), await import("../src/core/storage/historyLegacy.js"), await import("../src/core/storage/historyCheckpoints.js"), await import("../src/core/storage/historyWorkspaces.js"), await import("../src/core/storage/historyCaches.js"), await import("../src/core/storage/historyPinnedKnowledge.js"), await import("../src/core/storage/historyLockEvents.js"), await import("../src/core/storage/daemonRunLedger.js"));
+    historyDbModule = Object.assign({}, await import("../src/core/storage/historyCore.js"), await import("../src/core/storage/historySchema.js"), await import("../src/core/storage/historySessions.js"), await import("../src/core/storage/historyLegacy.js"), await import("../src/core/storage/historyCheckpoints.js"), await import("../src/core/storage/historyWorkspaces.js"), await import("../src/core/storage/historyCaches.js"), await import("../src/core/storage/historyLockEvents.js"), await import("../src/core/storage/daemonRunLedger.js"));
     historyDbModule.closeHistoryDb();
   });
 
@@ -398,52 +398,6 @@ describe("SQLite History Database (historyDb)", () => {
     // Non-existent key
     const nonExistent = historyDbModule.getRateLimitStateFromDb("unknown-key");
     expect(nonExistent).toBeNull();
-  });
-
-  it("should perform CRUD on pinned knowledge in SQLite", () => {
-    const entry = {
-      id: "pk-1",
-      content: "pinned content",
-      role: "user",
-      agentTag: { tier: "master" },
-      tag: "test-tag",
-      sourceSessionPath: "/session/path.json",
-      workingDirectory: "/workspace/dir",
-      pinnedAt: 1000,
-      timestamp: 2000,
-      preview: "pinned",
-      toolCalls: [{ id: "c1", name: "t1", args: {} }],
-      toolResults: [{ toolCallId: "c1", name: "t1", result: "r1" }],
-    };
-
-    historyDbModule.savePinnedKnowledgeToDb(entry);
-
-    const all = historyDbModule.getAllPinnedKnowledgeFromDb();
-    expect(all).toHaveLength(1);
-    expect(all[0].id).toBe("pk-1");
-    expect(all[0].content).toBe("pinned content");
-    expect(all[0].agentTag).toEqual({ tier: "master" });
-    expect(all[0].tag).toBe("test-tag");
-
-    // update tag
-    historyDbModule.updatePinnedKnowledgeTagInDb("/session/path.json", "pinned", "new-tag");
-    const all2 = historyDbModule.getAllPinnedKnowledgeFromDb();
-    expect(all2[0].tag).toBe("new-tag");
-
-    // delete by pin
-    historyDbModule.deletePinnedKnowledgeByPinFromDb("/session/path.json", "pinned");
-    expect(historyDbModule.getAllPinnedKnowledgeFromDb()).toHaveLength(0);
-
-    // save again and delete by ID
-    historyDbModule.savePinnedKnowledgeToDb(entry);
-    historyDbModule.deletePinnedKnowledgeFromDb("pk-1");
-    expect(historyDbModule.getAllPinnedKnowledgeFromDb()).toHaveLength(0);
-
-    // save again and delete by session
-    historyDbModule.savePinnedKnowledgeToDb(entry);
-    const removedCount = historyDbModule.deleteSessionFromPinnedKnowledgeDb("/session/path.json");
-    expect(removedCount).toBe(1);
-    expect(historyDbModule.getAllPinnedKnowledgeFromDb()).toHaveLength(0);
   });
 
   it("should perform CRUD on workspace tasks in SQLite", () => {

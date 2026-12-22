@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::host::{
     bg_poll_all, content_text_of, current_config, ms_to_iso8601, normalized_project_path,
-    now_ms_i64, open_rw, path_last_segment, path_parent_segment, rand_hex, request_plan,
+    now_ms_i64, open_rw, path_last_segment, path_parent_segment, request_plan,
     resolve_against_workspace, resolve_path, session_team_binding, team_actor_session_team,
     BgSnapshot, TurnRequest, LOCK_SCHEMA, MEMORY_SCHEMA,
 };
@@ -468,173 +468,6 @@ fn sa_shared_memory_notice(workspace: &str, session_id: &str, simple_turn: bool)
     cap_memory_notice_tokens(shared_memory_notice_raw(workspace, session_id), 800, 250)
 }
 
-pub(crate) fn import_legacy_pinned(conn: &Connection) {
-    let path = Path::new(&current_config().config_dir).join("pinned-knowledge.json");
-    if !path.exists() {
-        return;
-    }
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return;
-    };
-    let Ok(parsed) = serde_json::from_str::<Value>(&text) else {
-        return;
-    };
-    let Some(Value::Array(entries)) = parsed.get("entries") else {
-        return;
-    };
-    let now = now_ms_i64();
-    for entry in entries {
-        let id = entry
-            .get("id")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| format!("pk-{}-{}", now, rand_hex(4)));
-        let seq: i64 = conn
-            .query_row(
-                "SELECT COALESCE(MAX(seq), 0) + 1 FROM memory_records WHERE kind = 'pinned'",
-                [],
-                |r| r.get::<_, i64>(0),
-            )
-            .unwrap_or(1);
-        let agent_tag_json = entry
-            .get("agentTag")
-            .map(|v| v.to_string())
-            .unwrap_or_else(|| "null".to_string());
-        let tool_calls_json = entry
-            .get("toolCalls")
-            .map(|v| v.to_string())
-            .unwrap_or_else(|| "null".to_string());
-        let tool_results_json = entry
-            .get("toolResults")
-            .map(|v| v.to_string())
-            .unwrap_or_else(|| "null".to_string());
-        let _ = conn.execute(
-            "INSERT INTO memory_records (id, kind, content, source_session_path, working_directory, role, agent_tag, tag, preview, tool_calls, tool_results, workspace_id, entry_timestamp, pinned_at, seq, created_at, updated_at) VALUES (?1, 'pinned', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11, ?12, ?13, ?14, ?14) ON CONFLICT(id) DO UPDATE SET content = excluded.content, role = excluded.role, agent_tag = excluded.agent_tag, tag = excluded.tag, source_session_path = excluded.source_session_path, working_directory = excluded.working_directory, pinned_at = excluded.pinned_at, entry_timestamp = excluded.entry_timestamp, updated_at = excluded.updated_at",
-            rusqlite::params![
-                id,
-                entry.get("content").and_then(|v| v.as_str()).unwrap_or(""),
-                entry
-                    .get("sourceSessionPath")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(""),
-                entry
-                    .get("workingDirectory")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(""),
-                entry.get("role").and_then(|v| v.as_str()).unwrap_or(""),
-                agent_tag_json,
-                entry.get("tag").and_then(|v| v.as_str()),
-                entry.get("preview").and_then(|v| v.as_str()).unwrap_or(""),
-                tool_calls_json,
-                tool_results_json,
-                entry.get("timestamp").and_then(|v| v.as_i64()).unwrap_or(0),
-                entry.get("pinnedAt").and_then(|v| v.as_i64()).unwrap_or(0),
-                seq,
-                now,
-            ],
-        );
-    }
-    let _ = std::fs::remove_file(&path);
-}
-
-fn pinned_knowledge_notice(conn: &Connection) -> String {
-    #[derive(Clone)]
-    struct PinnedRow {
-        content: String,
-        role: String,
-        agent_tag: Option<Value>,
-        tag: Option<String>,
-        source_session_path: String,
-        working_directory: Option<String>,
-    }
-    let mut rows: Vec<PinnedRow> = Vec::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT content, role, agent_tag, tag, source_session_path, working_directory FROM memory_records WHERE kind = 'pinned' ORDER BY pinned_at DESC LIMIT 10",
-    ) {
-        if let Ok(mut rs) = stmt.query([]) {
-            while let Ok(Some(r)) = rs.next() {
-                let agent_tag_raw: Option<String> =
-                    r.get::<_, Option<String>>(2).ok().flatten();
-                rows.push(PinnedRow {
-                    content: r.get::<_, String>(0).unwrap_or_default(),
-                    role: r.get::<_, String>(1).unwrap_or_default(),
-                    agent_tag: agent_tag_raw.and_then(|t| {
-                        if t == "null" {
-                            None
-                        } else {
-                            serde_json::from_str::<Value>(&t).ok()
-                        }
-                    }),
-                    tag: r.get::<_, Option<String>>(3).ok().flatten(),
-                    source_session_path: r.get::<_, String>(4).unwrap_or_default(),
-                    working_directory: r.get::<_, Option<String>>(5).ok().flatten(),
-                });
-            }
-        }
-    }
-    if rows.is_empty() {
-        return String::new();
-    }
-    let total = rows.len();
-    let mut lines: Vec<String> = vec![
-        "📌 PINNED KNOWLEDGE FROM PAST SESSIONS:".to_string(),
-        "Use search_pinned_knowledge, load_pinned_session, or search_history when past context is referenced."
-            .to_string(),
-        String::new(),
-    ];
-    for (i, e) in rows.iter().take(8).enumerate() {
-        let tag_str = match &e.tag {
-            Some(t) if !t.is_empty() => format!(" #{}", t),
-            _ => String::new(),
-        };
-        let agent_str = match &e.agent_tag {
-            Some(tag) => {
-                let tier = tag.get("tier").and_then(|v| v.as_str()).unwrap_or("");
-                let sub = tag
-                    .get("subagentType")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                if sub.is_empty() {
-                    format!(" [{}]", tier)
-                } else {
-                    format!(" [{}:{}]", tier, sub)
-                }
-            }
-            None => String::new(),
-        };
-        let project_str = match &e.working_directory {
-            Some(wd) if !wd.is_empty() => format!(" ({})", wd),
-            _ => String::new(),
-        };
-        lines.push(format!(
-            "--- [{}] {}{}{}{} ---",
-            i + 1,
-            e.role.to_uppercase(),
-            agent_str,
-            tag_str,
-            project_str
-        ));
-        let content = if utf16_len(&e.content) > 1500 {
-            format!(
-                "{}\n... [truncated — session: {}]",
-                take_utf16(&e.content, 1500),
-                e.source_session_path
-            )
-        } else {
-            e.content.clone()
-        };
-        lines.push(content);
-        lines.push(String::new());
-    }
-    if total > 8 {
-        lines.push(format!(
-            "... and {} more entries available via search_pinned_knowledge or search_history(cross_session=true).",
-            total - 8
-        ));
-    }
-    lines.join("\n")
-}
-
 fn work_ledger_block(session_id: &str) -> String {
     let Ok(conn) = open_rw() else {
         return String::new();
@@ -666,29 +499,20 @@ fn work_ledger_block(session_id: &str) -> String {
     )
 }
 
-/// Combined pinned/selfdev/ledger prompt sections with the TS shared
-/// 2500-char memory budget across pinned (900) + shared (800) + selfdev.
+/// Combined selfdev/ledger prompt sections with the TS shared
+/// 2500-char memory budget across shared (800) + selfdev.
 #[rune::function(keep)]
 fn sa_prompt_context_sections(workspace: &str, session_id: &str, simple_turn: bool) -> String {
-    let mut pinned = String::new();
     let mut selfdev = String::new();
     if let Ok(conn) = open_rw() {
         let _ = conn.execute_batch(MEMORY_SCHEMA);
-        import_legacy_pinned(&conn);
-        let pinned_raw = pinned_knowledge_notice(&conn);
-        if !pinned_raw.is_empty() {
-            pinned = cap_memory_notice_tokens(format!("\n\n{}", pinned_raw), 900, 250);
-        }
         let shared_notice = if simple_turn {
             String::new()
         } else {
             cap_memory_notice_tokens(shared_memory_notice_raw(workspace, session_id), 800, 250)
         };
         let shared_len = utf16_len(&shared_notice) as i64;
-        let remaining = (2500i64
-            - utf16_len(&pinned) as i64
-            - shared_len)
-            .max(0) as usize;
+        let remaining = (2500i64 - shared_len).max(0) as usize;
         let raw_block = selfdev_injection_block(workspace, session_id);
         if !raw_block.is_empty() {
             selfdev = cap_memory_notice_tokens(raw_block, remaining, 250);
@@ -696,7 +520,6 @@ fn sa_prompt_context_sections(workspace: &str, session_id: &str, simple_turn: bo
     }
     let ledger = work_ledger_block(session_id);
     serde_json::json!({
-        "pinned": pinned,
         "selfdev": selfdev,
         "workLedger": ledger,
     })
@@ -1576,9 +1399,11 @@ fn pid_alive(pid: i64) -> bool {
     }
     #[cfg(windows)]
     {
-        if let Ok(out) = std::process::Command::new("tasklist")
-            .args(["/FO", "CSV", "/FI", &format!("PID eq {pid}")])
-            .output()
+        if let Ok(out) = crate::exec_helpers::hide_console(
+            std::process::Command::new("tasklist")
+                .args(["/FO", "CSV", "/FI", &format!("PID eq {pid}")]),
+        )
+        .output()
         {
             let text = String::from_utf8_lossy(&out.stdout);
             return text.contains(&format!("\"{pid}\""));
@@ -2790,7 +2615,7 @@ mod utf16_cap_tests {
         let sections = serde_json::json!([
             {"id": "guidelines", "content": "a".repeat(2400), "maxTokens": 2800},
             {"id": "work-ledger", "content": "b".repeat(1600), "maxTokens": 800},
-            {"id": "pinned-knowledge", "content": "c".repeat(400), "maxTokens": 250},
+            {"id": "shared-memory", "content": "c".repeat(400), "maxTokens": 250},
             {"id": "developer-hook", "content": "d".repeat(200), "maxTokens": 150},
         ])
         .to_string();
@@ -2810,7 +2635,7 @@ mod utf16_cap_tests {
         assert!(text.contains("bbb"), "work-ledger should receive remainder");
         assert!(!text.contains("ccc"), "lower-priority sections must drop when budget exhausted");
         assert!(trunc.contains(&"work-ledger"), "trunc={trunc:?}");
-        assert!(trunc.contains(&"pinned-knowledge"), "trunc={trunc:?}");
+        assert!(trunc.contains(&"shared-memory"), "trunc={trunc:?}");
         assert!(trunc.contains(&"developer-hook"), "trunc={trunc:?}");
     }
 }

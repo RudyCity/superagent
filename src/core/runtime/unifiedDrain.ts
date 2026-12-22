@@ -260,7 +260,7 @@ export async function drainAllServices(options?: {
     for (const pid of plan.kill) {
       try {
         if (process.platform === "win32") {
-          await execa("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
+          await execa("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
         } else {
           process.kill(pid, "SIGKILL");
         }
@@ -324,13 +324,13 @@ export async function drainAllServices(options?: {
              $_.CommandLine -like '*--server*')
           } | ForEach-Object { $_.ProcessId }
         `;
-        const res = await execa("powershell", ["-NoProfile", "-Command", psScript]);
+        const res = await execa("powershell", ["-NoProfile", "-Command", psScript], { windowsHide: true });
         const lines = res.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
         for (const line of lines) {
           const pid = parseInt(line, 10);
           if (pid && pid !== process.pid && pid !== process.ppid) {
             try {
-              await execa("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
+              await execa("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
               stoppedDaemons.push(pid);
             } catch {}
           }
@@ -361,7 +361,7 @@ export async function drainAllServices(options?: {
     const { execa } = await import("execa");
     if (process.platform === "win32") {
       try {
-        await execa("taskkill", ["/F", "/IM", "cloudflared.exe"], { stdio: "ignore" });
+        await execa("taskkill", ["/F", "/IM", "cloudflared.exe"], { stdio: "ignore", windowsHide: true });
         steps.push({
           name: "Cloudflare Daemon Processes",
           ok: true,

@@ -502,7 +502,9 @@
       if (logsState.autoRefresh) {
         if (textEl) textEl.textContent = "Live Tail: ON";
         if (btn) btn.classList.add("active");
-        logsState.autoRefreshTimer = setInterval(fetchLogs, 5000);
+        logsState.autoRefreshTimer = setInterval(() => {
+          if (!document.hidden && !$("page-logs")?.hidden) void fetchLogs();
+        }, 5000);
       } else {
         if (textEl) textEl.textContent = "Live Tail: Off";
         if (btn) btn.classList.remove("active");

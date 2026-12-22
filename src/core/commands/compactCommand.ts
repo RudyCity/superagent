@@ -202,7 +202,6 @@ export const compactCommand: SlashCommand = {
       "  Mean compaction time: " + (metrics.count ? Math.round(metrics.totalDurationMs / metrics.count) : 0) + " ms",
       "  Last strategy: " + (last?.strategy || "none"),
       "  Last continuity quality: " + (last?.quality ?? "n/a"),
-      "  Last heuristic fallback: " + (last?.fallback ? "yes" : "no"),
       "  Undo snapshots: " + store.listSnapshots().length,
       "  Commands: /compact preview | memory | tool <id> | now | snapshots | undo | benchmark",
     ].join("\n"));

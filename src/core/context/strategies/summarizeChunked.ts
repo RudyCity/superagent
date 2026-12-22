@@ -182,8 +182,7 @@ async function requestSummary(
       });
       return result.text;
     } catch (err: unknown) {
-      // Caller aborts and per-attempt timeouts fail fast to the heuristic
-      // fallback instead of burning all retries on a hung endpoint.
+      // Caller aborts and per-attempt timeouts fail fast instead of burning all retries on a hung endpoint.
       if (err instanceof Error && (err.name === "AbortError" || err.name === "TimeoutError")) throw err;
       attempt++;
       if (attempt > maxRetries) throw err;

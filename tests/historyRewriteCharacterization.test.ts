@@ -13,12 +13,12 @@ import os from "os";
  */
 describe("historyDb characterization (rewrite lock)", () => {
   let tempDir: string;
-  let db: typeof import("../src/core/storage/historyCore.js") & typeof import("../src/core/storage/historySchema.js") & typeof import("../src/core/storage/historySessions.js") & typeof import("../src/core/storage/historyLegacy.js") & typeof import("../src/core/storage/historyCheckpoints.js") & typeof import("../src/core/storage/historyWorkspaces.js") & typeof import("../src/core/storage/historyCaches.js") & typeof import("../src/core/storage/historyPinnedKnowledge.js") & typeof import("../src/core/storage/historyLockEvents.js") & typeof import("../src/core/storage/daemonRunLedger.js");
+  let db: typeof import("../src/core/storage/historyCore.js") & typeof import("../src/core/storage/historySchema.js") & typeof import("../src/core/storage/historySessions.js") & typeof import("../src/core/storage/historyLegacy.js") & typeof import("../src/core/storage/historyCheckpoints.js") & typeof import("../src/core/storage/historyWorkspaces.js") & typeof import("../src/core/storage/historyCaches.js") & typeof import("../src/core/storage/historyLockEvents.js") & typeof import("../src/core/storage/daemonRunLedger.js");
 
   beforeEach(async () => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "superagent-rewrite-char-"));
     process.env.SUPERAGENT_CONFIG_DIR = tempDir;
-    db = Object.assign({}, await import("../src/core/storage/historyCore.js"), await import("../src/core/storage/historySchema.js"), await import("../src/core/storage/historySessions.js"), await import("../src/core/storage/historyLegacy.js"), await import("../src/core/storage/historyCheckpoints.js"), await import("../src/core/storage/historyWorkspaces.js"), await import("../src/core/storage/historyCaches.js"), await import("../src/core/storage/historyPinnedKnowledge.js"), await import("../src/core/storage/historyLockEvents.js"), await import("../src/core/storage/daemonRunLedger.js"));
+    db = Object.assign({}, await import("../src/core/storage/historyCore.js"), await import("../src/core/storage/historySchema.js"), await import("../src/core/storage/historySessions.js"), await import("../src/core/storage/historyLegacy.js"), await import("../src/core/storage/historyCheckpoints.js"), await import("../src/core/storage/historyWorkspaces.js"), await import("../src/core/storage/historyCaches.js"), await import("../src/core/storage/historyLockEvents.js"), await import("../src/core/storage/daemonRunLedger.js"));
     db.closeHistoryDb();
     // Touch the DB so schema exists before raw-SQL assertions.
     db.getHistoryDb();
@@ -39,7 +39,7 @@ describe("historyDb characterization (rewrite lock)", () => {
     workingDirectory: "/char/workspace",
   });
 
-  it("round-trips session, messages, tool fields, turnId and pinned json", () => {
+  it("round-trips session, messages, tool fields and turnId", () => {
     const messages = [
       { sessionId: "s1", role: "user", content: "hello char", timestamp: 1000, sequenceOrder: 0, turnId: "t-1" },
       {
@@ -49,7 +49,7 @@ describe("historyDb characterization (rewrite lock)", () => {
         reasoning: "think",
       },
     ];
-    db.saveSessionToDb(baseSession("s1", "Char Session"), messages as any, JSON.stringify([{ role: "user", content: "pin" }]));
+    db.saveSessionToDb(baseSession("s1", "Char Session"), messages as any);
 
     const loaded = db.loadSessionFromDb("s1");
     expect(loaded.session?.displayName).toBe("Char Session");
@@ -57,7 +57,6 @@ describe("historyDb characterization (rewrite lock)", () => {
     expect(loaded.messages[1].toolCalls).toContain('"name":"read"');
     expect(loaded.messages[1].reasoning).toBe("think");
     expect(loaded.messages[0].turnId).toBe("t-1");
-    expect(loaded.pinnedMessagesJson).toContain("pin");
     expect(db.getSessionWorkingDirectoryFromDb("s1")).toBe("/char/workspace");
     expect(db.loadSessionFromDb("missing-id").session).toBeNull();
   });

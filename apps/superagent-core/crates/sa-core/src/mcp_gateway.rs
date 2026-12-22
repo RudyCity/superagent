@@ -42,12 +42,36 @@ pub struct McpOwnerConfig {
     pub skip_quick_tunnel: bool,
 }
 
+const DEFAULT_SESSION_IDLE_TIMEOUT_MS: i64 = 10 * 60 * 1000;
+
+fn session_idle_timeout_ms() -> i64 {
+    std::env::var("SUPERAGENT_MCP_SESSION_IDLE_TIMEOUT_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|&ms| ms > 0)
+        .unwrap_or(DEFAULT_SESSION_IDLE_TIMEOUT_MS)
+}
+
 #[derive(Clone)]
 #[allow(dead_code)]
 struct SessionInfo {
     workspace: String,
     scopes: Vec<String>,
     client_id: String,
+    created_at: i64,
+    last_activity_at: i64,
+}
+
+fn prune_expired_sessions_with_ttl(shared: &mut OwnerShared, now_ms: i64, ttl_ms: i64) -> usize {
+    let before = shared.sessions.len();
+    shared
+        .sessions
+        .retain(|_, info| now_ms.saturating_sub(info.last_activity_at) < ttl_ms);
+    before.saturating_sub(shared.sessions.len())
+}
+
+fn prune_expired_sessions(shared: &mut OwnerShared, now_ms: i64) -> usize {
+    prune_expired_sessions_with_ttl(shared, now_ms, session_idle_timeout_ms())
 }
 
 struct OwnerShared {
@@ -150,7 +174,7 @@ fn write_bootstrap_file(port: u16, code: &str) {
 
 fn write_owner_state(shared: &OwnerShared) {
     let cfg = &shared.config;
-    let state = json!({
+    let mut state = json!({
         "port": cfg.port,
         "pid": std::process::id(),
         "publicUrl": format!("{}/mcp", shared.base_url),
@@ -164,7 +188,15 @@ fn write_owner_state(shared: &OwnerShared) {
         "backendPid": std::process::id(),
         "backendGeneration": shared.generation + 1,
         "lastReloadAt": shared.last_reload_at,
+        "oauthStatePersistent": shared
+            .oauth_service
+            .as_ref()
+            .map(|svc| svc.lock().unwrap().store.is_usable())
+            .unwrap_or(true),
     });
+    if shared.owned_tunnel || shared.config.external_base_url.is_some() {
+        state["tunnelProvider"] = Value::String("cloudflare".to_string());
+    }
     let dir = home_state_dir();
     let _ = std::fs::create_dir_all(&dir);
     let file = dir.join(format!("mcp-{}.json", cfg.port));
@@ -188,6 +220,17 @@ fn write_token_file(shared: &OwnerShared) {
 
 fn owner_status(shared: &OwnerShared) -> Value {
     let cfg = &shared.config;
+    let now = now_ms_i64();
+    let oldest_session_age_ms = shared
+        .sessions
+        .values()
+        .map(|s| now.saturating_sub(s.created_at).max(0))
+        .max();
+    let oldest_idle_ms = shared
+        .sessions
+        .values()
+        .map(|s| now.saturating_sub(s.last_activity_at).max(0))
+        .max();
     json!({
         "version": 1,
         "kind": "private_mcp_owner",
@@ -245,8 +288,8 @@ fn owner_status(shared: &OwnerShared) -> Value {
             "removals": null,
             "activePrincipals": null,
             "largestPrincipalSessionCount": null,
-            "oldestSessionAgeMs": null,
-            "oldestIdleMs": null,
+            "oldestSessionAgeMs": oldest_session_age_ms,
+            "oldestIdleMs": oldest_idle_ms,
             "rejectedTotal": null,
             "affinityDrift": 0,
             "staleAffinityReclaimed": 0,
@@ -293,6 +336,8 @@ fn do_reload(shared: &mut OwnerShared, config_override: Option<(bool, String)>) 
         shared.config.tool_exposure = exposure;
         crate::mcp_server::set_gateway_exposure(shared.config.tool_exposure == "gateway");
     }
+    let sessions_closed = shared.sessions.len();
+    shared.sessions.clear();
     shared.generation += 1;
     shared.last_reload_at = Some(now_ms_i64());
     write_owner_state(shared);
@@ -302,8 +347,115 @@ fn do_reload(shared: &mut OwnerShared, config_override: Option<(bool, String)>) 
         "previousPid": previous_pid,
         "url": format!("{}/mcp", shared.base_url),
         "releaseDigest": null,
-        "sessionsClosed": 0,
+        "sessionsClosed": sessions_closed,
     }))
+}
+
+fn format_http_response(
+    status: u16,
+    content_type: &str,
+    extra_headers: &[(String, String)],
+    body: &str,
+) -> String {
+    let reason = match status {
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        302 => "Found",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        409 => "Conflict",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        _ => "Status",
+    };
+    let has_header = |name: &str| extra_headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name));
+    let mut resp = format!("HTTP/1.1 {status} {reason}\r\n");
+    if !content_type.is_empty() && !has_header("content-type") {
+        resp.push_str(&format!("Content-Type: {content_type}\r\n"));
+    }
+    if !has_header("cache-control") {
+        resp.push_str("Cache-Control: no-store\r\n");
+    }
+    resp.push_str(&format!("Content-Length: {}\r\nConnection: close\r\n", body.len()));
+    for (k, v) in extra_headers {
+        resp.push_str(&format!("{k}: {v}\r\n"));
+    }
+    resp.push_str("\r\n");
+    resp.push_str(body);
+    resp
+}
+
+fn oauth2_security_scheme(tool_name: &str) -> Value {
+    let level = MCP_TOOL_CLASSIFICATION
+        .iter()
+        .find(|(n, _)| *n == tool_name)
+        .map(|(_, l)| *l);
+    let scopes: &[&str] = if crate::mcp_catalog::MCP_PRIVILEGED_TOOLS.contains(&tool_name) {
+        &["mcp:tools", "mcp:tools:write", "mcp:tools:admin"]
+    } else if level == Some("dangerous") {
+        &["mcp:tools", "mcp:tools:write"]
+    } else {
+        &["mcp:tools"]
+    };
+    json!([{ "type": "oauth2", "scopes": scopes }])
+}
+
+fn filter_and_annotate_oauth_tools(value: &mut Value, identity_scopes: &[String]) {
+    let can_read = identity_scopes
+        .iter()
+        .any(|s| s == "mcp:tools" || s == "mcp:tools:read" || s == "mcp:tools:write");
+    let can_write = identity_scopes.iter().any(|s| s == "mcp:tools:write");
+    let can_admin = can_write && identity_scopes.iter().any(|s| s == "mcp:tools:admin");
+    if let Some(tools) = value
+        .get_mut("result")
+        .and_then(|r| r.get_mut("tools"))
+        .and_then(|t| t.as_array_mut())
+    {
+        tools.retain(|tool| {
+            let tname = tool.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            if !can_read {
+                return false;
+            }
+            let level = MCP_TOOL_CLASSIFICATION
+                .iter()
+                .find(|(n, _)| *n == tname)
+                .map(|(_, l)| *l);
+            if level == Some("dangerous") && !can_write {
+                return false;
+            }
+            if crate::mcp_catalog::MCP_PRIVILEGED_TOOLS.contains(&tname) && !can_admin {
+                return false;
+            }
+            true
+        });
+        for tool in tools.iter_mut() {
+            let tname = tool
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if let Some(obj) = tool.as_object_mut() {
+                let meta = obj.entry("_meta".to_string()).or_insert_with(|| json!({}));
+                if let Some(meta_obj) = meta.as_object_mut() {
+                    meta_obj.insert("securitySchemes".to_string(), oauth2_security_scheme(&tname));
+                }
+            }
+        }
+    }
+}
+
+fn mcp_audit_stage(rpc_method: &str) -> Option<&'static str> {
+    match rpc_method {
+        "initialize" => Some("mcp.initialize"),
+        "tools/list" => Some("mcp.tools_list"),
+        "tools/call" => Some("mcp.tools_call"),
+        _ => None,
+    }
 }
 
 fn write_http_response(
@@ -313,27 +465,7 @@ fn write_http_response(
     extra_headers: &[(String, String)],
     body: &str,
 ) {
-    let reason = match status {
-        200 => "OK",
-        202 => "Accepted",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        404 => "Not Found",
-        405 => "Method Not Allowed",
-        409 => "Conflict",
-        500 => "Internal Server Error",
-        503 => "Service Unavailable",
-        _ => "Status",
-    };
-    let mut resp = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n",
-        body.len()
-    );
-    for (k, v) in extra_headers {
-        resp.push_str(&format!("{k}: {v}\r\n"));
-    }
-    resp.push_str("\r\n");
-    resp.push_str(body);
+    let resp = format_http_response(status, content_type, extra_headers, body);
     let _ = stream.write_all(resp.as_bytes());
     let _ = stream.flush();
 }
@@ -359,12 +491,28 @@ fn header_value(headers: &[(String, String)], name: &str) -> Option<String> {
         .map(|(_, v)| v.clone())
 }
 
+fn extract_bearer_token(header: &str) -> String {
+    let trimmed = header.trim();
+    let Some((scheme, rest)) = trimmed.split_once(char::is_whitespace) else {
+        return String::new();
+    };
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return String::new();
+    }
+    rest.trim().to_string()
+}
+
+const MAX_OAUTH_BODY_BYTES: usize = 1024 * 1024;
+
 fn handle_owner_connection(
     mut stream: TcpStream,
     shared: Arc<Mutex<OwnerShared>>,
     job_tx: mpsc::Sender<VmJob>,
     stop_flag: Arc<AtomicBool>,
 ) {
+    // On Windows, sockets accepted from a non-blocking TcpListener inherit
+    // non-blocking mode and abort immediately with WSAEWOULDBLOCK on read.
+    let _ = stream.set_nonblocking(false);
     stream.set_read_timeout(Some(Duration::from_secs(30))).ok();
     let (head_text, prefix) = match read_until_head(&mut stream, 64 * 1024) {
         Ok(v) => v,
@@ -389,7 +537,7 @@ fn handle_owner_connection(
             return;
         }
         let bearer = header_value(&head.headers, "authorization")
-            .map(|v| v.strip_prefix("Bearer ").unwrap_or(&v).trim().to_string())
+            .map(|v| extract_bearer_token(&v))
             .unwrap_or_default();
         let expected_nonce = shared.lock().unwrap().config.nonce.clone();
         if !sha_equal(&bearer, &expected_nonce) {
@@ -444,12 +592,27 @@ fn handle_owner_connection(
         match oauth {
             Some((svc, base_url)) => {
                 let query = head.raw_target.split('?').nth(1).unwrap_or("").to_string();
+                let oauth_body = if method == "POST" {
+                    if head.content_length > MAX_OAUTH_BODY_BYTES {
+                        write_http_response(&mut stream, 400, "application/json", &[], "");
+                        return;
+                    }
+                    match read_request_body(&mut stream, &head, &prefix) {
+                        Ok(b) => b,
+                        Err(_) => {
+                            write_http_response(&mut stream, 400, "application/json", &[], "");
+                            return;
+                        }
+                    }
+                } else {
+                    Vec::new()
+                };
                 match crate::mcp_oauth::handle_oauth_route(
                     &method,
                     &pathname,
                     &query,
                     &head.headers,
-                    &prefix,
+                    &oauth_body,
                     &svc,
                     &base_url,
                     std::time::Instant::now(),
@@ -472,8 +635,16 @@ fn handle_owner_connection(
 
     // Bearer auth for the MCP endpoint: static token in static mode,
     // OAuth access token (store-verified) in oauth mode.
-    let bearer = header_value(&head.headers, "authorization")
-        .map(|v| v.strip_prefix("Bearer ").unwrap_or(&v).trim().to_string())
+    let mcp_started = std::time::Instant::now();
+    let auth_header_raw = header_value(&head.headers, "authorization");
+    let auth_header_kind: &'static str = match auth_header_raw.as_deref() {
+        None => "absent",
+        Some(v) if !extract_bearer_token(v).is_empty() => "bearer",
+        Some(_) => "other",
+    };
+    let bearer = auth_header_raw
+        .as_deref()
+        .map(extract_bearer_token)
         .unwrap_or_default();
     let (expected_token, base_url, auth_mode, oauth_svc) = {
         let st = shared.lock().unwrap();
@@ -521,12 +692,24 @@ fn handle_owner_connection(
         let challenge = format!(
             "Bearer resource_metadata=\"{base_url}/.well-known/oauth-protected-resource\", error=\"invalid_token\", error_description=\"Valid Bearer token required\""
         );
-        let body = json!({
-            "jsonrpc": "2.0",
-            "id": null,
-            "error": { "code": -32000, "message": "Unauthorized: valid Bearer token required" },
-        })
-        .to_string();
+        let body = if method == "HEAD" {
+            String::new()
+        } else {
+            json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": { "code": -32000, "message": "Unauthorized: valid Bearer token required" },
+            })
+            .to_string()
+        };
+        crate::mcp_oauth::audit_log(
+            "mcp.endpoint_probe",
+            &method,
+            401,
+            Some(mcp_started.elapsed().as_millis() as i64),
+            Some(auth_header_kind),
+            if bearer.is_empty() { None } else { Some(&bearer) },
+        );
         write_http_response(
             &mut stream,
             401,
@@ -537,7 +720,15 @@ fn handle_owner_connection(
         return;
     }
 
-    if method == "GET" {
+    if method == "GET" || method == "HEAD" {
+        crate::mcp_oauth::audit_log(
+            "mcp.endpoint_probe",
+            &method,
+            405,
+            Some(mcp_started.elapsed().as_millis() as i64),
+            Some(auth_header_kind),
+            if bearer.is_empty() { None } else { Some(&bearer) },
+        );
         write_http_response(&mut stream, 405, "application/json", &[], "");
         return;
     }
@@ -546,6 +737,7 @@ fn handle_owner_connection(
 
     if method == "DELETE" {
         let mut st = shared.lock().unwrap();
+        prune_expired_sessions(&mut st, now_ms_i64());
         if !session_header.is_empty() && st.sessions.remove(&session_header).is_some() {
             write_http_response(&mut stream, 200, "application/json", &[], "");
         } else {
@@ -575,19 +767,26 @@ fn handle_owner_connection(
         .unwrap_or_else(|| "null".to_string());
     let is_initialize = rpc_method == "initialize";
 
-    // Session gate (streamable HTTP): initialize creates; others require it.
+    // Session gate (streamable HTTP): initialize creates; non-empty session IDs
+    // must exist; read-only discovery requests with no session header are allowed statelessly.
+    let stateless_discovery = session_header.is_empty()
+        && matches!(
+            rpc_method.as_str(),
+            "tools/list" | "ping" | "resources/list" | "prompts/list"
+        );
     let session_workspace: Option<String> = {
-        let st = shared.lock().unwrap();
-        if is_initialize {
-            let ws = st
-                .config
-                .workspace
-                .clone();
-            Some(ws)
+        let mut st = shared.lock().unwrap();
+        let now = now_ms_i64();
+        prune_expired_sessions(&mut st, now);
+        if is_initialize || stateless_discovery {
+            Some(st.config.workspace.clone())
         } else if session_header.is_empty() {
             None
         } else {
-            st.sessions.get(&session_header).map(|s| s.workspace.clone())
+            st.sessions.get_mut(&session_header).map(|s| {
+                s.last_activity_at = now;
+                s.workspace.clone()
+            })
         }
     };
     if !is_initialize && session_workspace.is_none() {
@@ -600,6 +799,16 @@ fn handle_owner_connection(
             let _ = rx.recv_timeout(Duration::from_secs(30));
             write_http_response(&mut stream, 202, "application/json", &[], "");
         } else {
+            if let Some(stage) = mcp_audit_stage(&rpc_method) {
+                crate::mcp_oauth::audit_log(
+                    stage,
+                    &method,
+                    404,
+                    Some(mcp_started.elapsed().as_millis() as i64),
+                    Some(auth_header_kind),
+                    if bearer.is_empty() { None } else { Some(&bearer) },
+                );
+            }
             write_http_response(
                 &mut stream,
                 404,
@@ -747,34 +956,7 @@ fn handle_owner_connection(
             let mut resp_body = resp_body;
             if auth_mode == "oauth" && rpc_method == "tools/list" {
                 if let Ok(mut value) = serde_json::from_str::<Value>(&resp_body) {
-                    let can_read = identity_scopes
-                        .iter()
-                        .any(|s| s == "mcp:tools" || s == "mcp:tools:read" || s == "mcp:tools:write");
-                    let can_write = identity_scopes.iter().any(|s| s == "mcp:tools:write");
-                    let can_admin = can_write && identity_scopes.iter().any(|s| s == "mcp:tools:admin");
-                    if let Some(tools) = value
-                        .get_mut("result")
-                        .and_then(|r| r.get_mut("tools"))
-                        .and_then(|t| t.as_array_mut())
-                    {
-                        tools.retain(|tool| {
-                            let tname = tool.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                            if !can_read {
-                                return false;
-                            }
-                            let level = MCP_TOOL_CLASSIFICATION
-                                .iter()
-                                .find(|(n, _)| *n == tname)
-                                .map(|(_, l)| *l);
-                            if level == Some("dangerous") && !can_write {
-                                return false;
-                            }
-                            if crate::mcp_catalog::MCP_PRIVILEGED_TOOLS.contains(&tname) && !can_admin {
-                                return false;
-                            }
-                            true
-                        });
-                    }
+                    filter_and_annotate_oauth_tools(&mut value, &identity_scopes);
                     resp_body = value.to_string();
                 }
             }
@@ -787,16 +969,30 @@ fn handle_owner_connection(
                     let ws = hint_workspace.clone().unwrap_or_default();
                     grant_session(&sid);
                     let mut st = shared.lock().unwrap();
+                    let now = now_ms_i64();
+                    prune_expired_sessions(&mut st, now);
                     st.sessions.insert(
                         sid.clone(),
                         SessionInfo {
                             workspace: ws,
                             scopes: identity_scopes.clone(),
                             client_id: identity_client.clone(),
+                            created_at: now,
+                            last_activity_at: now,
                         },
                     );
                     extra.push(("Mcp-Session-Id".to_string(), sid));
                 }
+            }
+            if let Some(stage) = mcp_audit_stage(&rpc_method) {
+                crate::mcp_oauth::audit_log(
+                    stage,
+                    &method,
+                    200,
+                    Some(mcp_started.elapsed().as_millis() as i64),
+                    Some(auth_header_kind),
+                    if bearer.is_empty() { None } else { Some(&bearer) },
+                );
             }
             write_http_response(&mut stream, 200, "application/json", &extra, &resp_body);
         }
@@ -849,12 +1045,14 @@ fn handle_owner_control(
 ) {
     match (pathname, method) {
         ("/_internal/owner/status", "GET") => {
-            let st = shared.lock().unwrap();
+            let mut st = shared.lock().unwrap();
+            prune_expired_sessions(&mut st, now_ms_i64());
             write_http_response(stream, 200, "application/json", &[], &owner_status(&st).to_string());
         }
         ("/_internal/owner/drain", "POST") => {
             let st = {
                 let mut st = shared.lock().unwrap();
+                prune_expired_sessions(&mut st, now_ms_i64());
                 st.draining = true;
                 owner_status(&st)
             };
@@ -1043,7 +1241,8 @@ fn handle_owner_control(
         ("/_internal/owner/stop", "POST") => {
             let force = raw_target.contains("force=1");
             let (accepted, payload) = {
-                let st = shared.lock().unwrap();
+                let mut st = shared.lock().unwrap();
+                prune_expired_sessions(&mut st, now_ms_i64());
                 let ok = force || (st.draining && st.sessions.is_empty() && st.in_flight == 0);
                 (ok, owner_status(&st))
             };
@@ -1169,7 +1368,27 @@ pub fn run_mcp_owner_server(script: &str, config: McpOwnerConfig) -> i32 {
             return 1;
         }
         let issuer = shared.base_url.clone();
-        let profile_dir = PathBuf::from(current_config().config_dir.clone());
+        let config_dir = PathBuf::from(current_config().config_dir.clone());
+        let profile_dir = crate::mcp_oauth::issuer_oauth_state_dir(&config_dir, &issuer);
+        let symlink_safe = std::fs::symlink_metadata(&config_dir)
+            .map(|m| !m.file_type().is_symlink())
+            .unwrap_or(false)
+            && !std::fs::symlink_metadata(config_dir.join("mcp-oauth"))
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
+            && !std::fs::symlink_metadata(&profile_dir)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false);
+        if !symlink_safe {
+            eprintln!("superagent-core mcp-owner: oauth store directory unsafe");
+            cleanup_tunnel(&Arc::new(Mutex::new(shared)));
+            return 1;
+        }
+        if let Err(e) = std::fs::create_dir_all(&profile_dir) {
+            eprintln!("superagent-core mcp-owner: oauth store directory unavailable: {e}");
+            cleanup_tunnel(&Arc::new(Mutex::new(shared)));
+            return 1;
+        }
         match crate::mcp_oauth::DurableOAuthStore::load(&profile_dir, &issuer) {
             Ok(store) => {
                 let (code, hash) = generate_bootstrap_code();
@@ -1325,6 +1544,7 @@ pub fn run_mcp_owner_server(script: &str, config: McpOwnerConfig) -> i32 {
             }
             match listener.accept() {
                 Ok((stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
                     let shared = accept_shared.clone();
                     let job_tx = job_tx.clone();
                     let stop_flag = accept_stop.clone();
@@ -1358,7 +1578,19 @@ pub fn run_mcp_owner_server(script: &str, config: McpOwnerConfig) -> i32 {
                         Ok(v) => rune::from_value::<String>(v).map_err(|e| e.to_string()),
                         Err(e) => Err(e.to_string()),
                     };
-                let text = output.unwrap_or_default();
+                let text = match output {
+                    Ok(t) => t,
+                    Err(e) => {
+                        eprintln!("superagent-core mcp-owner: handle_line error: {e}");
+                        let parsed: Value = serde_json::from_str(&job.body).unwrap_or(Value::Null);
+                        if parsed.get("id").is_some() {
+                            let id_raw = parsed.get("id").map(|v| v.to_string()).unwrap_or_else(|| "null".to_string());
+                            json_rpc_error(&id_raw, -32603, &format!("MCP backend error: {e}"))
+                        } else {
+                            String::new()
+                        }
+                    }
+                };
                 let _ = job.reply.send((text, None));
             }
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -1395,44 +1627,325 @@ fn cleanup_owner(shared: &Arc<Mutex<OwnerShared>>) {
 
 #[cfg(test)]
 mod owner_state_tests {
-    use super::{home_state_dir, write_owner_state, McpOwnerConfig, OwnerShared};
+    use super::{
+        do_reload, extract_bearer_token, filter_and_annotate_oauth_tools, format_http_response,
+        handle_owner_connection, home_state_dir, owner_status, prune_expired_sessions_with_ttl,
+        write_owner_state, McpOwnerConfig, OwnerShared, SessionInfo, VmJob,
+    };
+    use crate::mcp_oauth::{generate_bootstrap_code, DurableOAuthStore, OAuthService};
     use serde_json::Value;
     use std::collections::HashMap;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{mpsc, Arc, Mutex};
+    use std::time::Duration;
+
+    fn make_shared(port: u16, mode: &str, owned_tunnel: bool, external_base_url: Option<String>) -> OwnerShared {
+        OwnerShared {
+            config: McpOwnerConfig {
+                port,
+                nonce: "n".to_string(),
+                created_at: 1,
+                workspace: "/tmp".to_string(),
+                allow_dangerous: false,
+                tool_exposure: "direct".to_string(),
+                external_base_url,
+                auth_mode: mode.to_string(),
+                skip_quick_tunnel: !owned_tunnel,
+            },
+            oauth_service: None,
+            bearer_token: "tok".to_string(),
+            base_url: format!("http://127.0.0.1:{port}"),
+            sessions: HashMap::new(),
+            in_flight: 0,
+            draining: false,
+            closing: false,
+            configuring: false,
+            generation: 0,
+            last_reload_at: None,
+            tunnel_child: None,
+            owned_tunnel,
+        }
+    }
 
     #[test]
-    fn write_owner_state_reflects_auth_mode() {
+    fn write_owner_state_reflects_auth_mode_and_tunnel_provider() {
         for mode in ["oauth", "static-bearer"] {
             let port = 58_991u16;
-            let shared = OwnerShared {
-                config: McpOwnerConfig {
-                    port,
-                    nonce: "n".to_string(),
-                    created_at: 1,
-                    workspace: "/tmp".to_string(),
-                    allow_dangerous: false,
-                    tool_exposure: "direct".to_string(),
-                    external_base_url: None,
-                    auth_mode: mode.to_string(),
-                    skip_quick_tunnel: true,
-                },
-                oauth_service: None,
-                bearer_token: "tok".to_string(),
-                base_url: format!("http://127.0.0.1:{port}"),
-                sessions: HashMap::new(),
-                in_flight: 0,
-                draining: false,
-                closing: false,
-                configuring: false,
-                generation: 0,
-                last_reload_at: None,
-                tunnel_child: None,
-                owned_tunnel: false,
-            };
+            let shared = make_shared(port, mode, false, None);
             write_owner_state(&shared);
             let file = home_state_dir().join(format!("mcp-{port}.json"));
             let parsed: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
             let _ = std::fs::remove_file(&file);
             assert_eq!(parsed["authMode"], mode, "{parsed}");
+            assert!(parsed.get("tunnelProvider").is_none(), "{parsed}");
         }
+
+        let port = 58_992u16;
+        let shared = make_shared(port, "oauth", true, None);
+        write_owner_state(&shared);
+        let file = home_state_dir().join(format!("mcp-{port}.json"));
+        let parsed: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(parsed["tunnelProvider"], "cloudflare", "{parsed}");
+        assert_eq!(parsed["oauthStatePersistent"], true, "{parsed}");
+    }
+
+    #[test]
+    fn format_http_response_deduplicates_headers_and_sets_reason_phrases() {
+        let html = format_http_response(
+            200,
+            "application/json",
+            &[("Content-Type".to_string(), "text/html; charset=utf-8".to_string())],
+            "<h1>ok</h1>",
+        );
+        assert!(html.starts_with("HTTP/1.1 200 OK\r\n"), "{html}");
+        assert_eq!(html.matches("Content-Type:").count(), 1, "{html}");
+        assert!(html.contains("Content-Type: text/html; charset=utf-8\r\n"), "{html}");
+
+        let reg = format_http_response(
+            201,
+            "application/json",
+            &[
+                ("Content-Type".to_string(), "application/json".to_string()),
+                ("Cache-Control".to_string(), "no-store".to_string()),
+            ],
+            "{}",
+        );
+        assert!(reg.starts_with("HTTP/1.1 201 Created\r\n"), "{reg}");
+        assert_eq!(reg.matches("Content-Type:").count(), 1, "{reg}");
+        assert_eq!(reg.matches("Cache-Control:").count(), 1, "{reg}");
+
+        let redir = format_http_response(302, "application/json", &[("Location".to_string(), "https://example.com".to_string())], "");
+        assert!(redir.starts_with("HTTP/1.1 302 Found\r\n"), "{redir}");
+
+        let bad_gw = format_http_response(502, "application/json", &[], "");
+        assert!(bad_gw.starts_with("HTTP/1.1 502 Bad Gateway\r\n"), "{bad_gw}");
+    }
+
+    #[test]
+    fn extract_bearer_token_is_case_insensitive_and_strict_on_scheme() {
+        assert_eq!(extract_bearer_token("Bearer abc123"), "abc123");
+        assert_eq!(extract_bearer_token("bearer   xyz789 "), "xyz789");
+        assert_eq!(extract_bearer_token("BEARER tok"), "tok");
+        assert_eq!(extract_bearer_token("Basic dXNlcjpwYXNz"), "");
+        assert_eq!(extract_bearer_token("justatoken"), "");
+    }
+
+    #[test]
+    fn do_reload_clears_stale_sessions_and_reports_count() {
+        let port = 58_993u16;
+        let mut shared = make_shared(port, "oauth", false, None);
+        shared.sessions.insert(
+            "s1".to_string(),
+            SessionInfo {
+                workspace: "/tmp".to_string(),
+                scopes: vec![],
+                client_id: "c1".to_string(),
+                created_at: 1000,
+                last_activity_at: 1000,
+            },
+        );
+        shared.sessions.insert(
+            "s2".to_string(),
+            SessionInfo {
+                workspace: "/tmp".to_string(),
+                scopes: vec![],
+                client_id: "c2".to_string(),
+                created_at: 1000,
+                last_activity_at: 1000,
+            },
+        );
+        let result = do_reload(&mut shared, None).unwrap();
+        let _ = std::fs::remove_file(home_state_dir().join(format!("mcp-{port}.json")));
+        assert_eq!(result["sessionsClosed"], 2, "{result}");
+        assert!(shared.sessions.is_empty());
+    }
+
+    #[test]
+    fn prune_expired_sessions_evicts_idle_and_reports_telemetry() {
+        let mut shared = make_shared(58_994u16, "oauth", false, None);
+        let now = crate::rune_natives::now_ms_i64();
+        shared.sessions.insert(
+            "stale".to_string(),
+            SessionInfo {
+                workspace: "/tmp".to_string(),
+                scopes: vec![],
+                client_id: "c1".to_string(),
+                created_at: now - 700_000,
+                last_activity_at: now - 600_000,
+            },
+        );
+        shared.sessions.insert(
+            "active".to_string(),
+            SessionInfo {
+                workspace: "/tmp".to_string(),
+                scopes: vec![],
+                client_id: "c2".to_string(),
+                created_at: now - 700_000,
+                last_activity_at: now - 5_000,
+            },
+        );
+        let evicted = prune_expired_sessions_with_ttl(&mut shared, now, 600_000);
+        assert_eq!(evicted, 1);
+        assert!(!shared.sessions.contains_key("stale"));
+        assert!(shared.sessions.contains_key("active"));
+
+        let status = owner_status(&shared);
+        assert_eq!(status["activeSessions"], 1, "{status}");
+        assert!(status["sessionTelemetry"]["oldestSessionAgeMs"].as_i64().unwrap() >= 700_000, "{status}");
+        assert!(status["sessionTelemetry"]["oldestIdleMs"].as_i64().unwrap() >= 5_000, "{status}");
+    }
+
+    #[test]
+    fn filter_and_annotate_oauth_tools_emits_oauth2_security_schemes() {
+        let mut resp = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "tools": [
+                    { "name": "superagent_get_workspace", "_meta": { "securitySchemes": [{ "type": "http", "scheme": "bearer", "note": null }] } },
+                    { "name": "superagent_exec_command", "_meta": { "securitySchemes": [{ "type": "http", "scheme": "bearer", "note": "dangerous" }] } },
+                    { "name": "superagent_grant_project_access", "_meta": { "securitySchemes": [{ "type": "http", "scheme": "bearer", "note": "dangerous" }] } }
+                ]
+            }
+        });
+        let scopes = vec!["mcp:tools".into(), "mcp:tools:write".into(), "mcp:tools:admin".into()];
+        filter_and_annotate_oauth_tools(&mut resp, &scopes);
+        let tools = resp["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 3);
+        assert_eq!(
+            tools[0]["_meta"]["securitySchemes"],
+            serde_json::json!([{ "type": "oauth2", "scopes": ["mcp:tools"] }])
+        );
+        assert_eq!(
+            tools[1]["_meta"]["securitySchemes"],
+            serde_json::json!([{ "type": "oauth2", "scopes": ["mcp:tools", "mcp:tools:write"] }])
+        );
+        assert_eq!(
+            tools[2]["_meta"]["securitySchemes"],
+            serde_json::json!([{ "type": "oauth2", "scopes": ["mcp:tools", "mcp:tools:write", "mcp:tools:admin"] }])
+        );
+    }
+
+    #[test]
+    fn handle_owner_connection_head_mcp_returns_401_empty_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let shared = Arc::new(Mutex::new(make_shared(port, "oauth", false, None)));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (job_tx, _job_rx) = mpsc::channel::<VmJob>();
+
+        let s_clone = shared.clone();
+        let stop_clone = stop.clone();
+        let server = std::thread::spawn(move || {
+            let stream = loop {
+                match listener.accept() {
+                    Ok((s, _)) => break s,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e) => panic!("accept failed: {e}"),
+                }
+            };
+            handle_owner_connection(stream, s_clone, job_tx, stop_clone);
+        });
+
+        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client
+            .write_all(format!("HEAD /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").as_bytes())
+            .unwrap();
+        client.flush().unwrap();
+        let mut raw = String::new();
+        client.read_to_string(&mut raw).unwrap();
+        server.join().unwrap();
+
+        let (head, body) = raw.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("HTTP/1.1 401 Unauthorized\r\n"), "{head}");
+        assert!(head.contains("WWW-Authenticate: Bearer resource_metadata="), "{head}");
+        assert!(body.is_empty(), "{body}");
+    }
+
+    #[test]
+    fn issuer_oauth_state_dir_isolates_rotating_quick_tunnel_issuers() {
+        let base = std::env::temp_dir().join(format!("sa-mcp-issuer-iso-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let issuer_a = "https://alpha-one.trycloudflare.com";
+        let issuer_b = "https://beta-two.trycloudflare.com";
+        let dir_a = crate::mcp_oauth::issuer_oauth_state_dir(&base, issuer_a);
+        let dir_a_slash = crate::mcp_oauth::issuer_oauth_state_dir(&base, "https://alpha-one.trycloudflare.com/");
+        let dir_b = crate::mcp_oauth::issuer_oauth_state_dir(&base, issuer_b);
+        assert_eq!(dir_a, dir_a_slash);
+        assert_ne!(dir_a, dir_b);
+        assert!(dir_a.starts_with(base.join("mcp-oauth")));
+        let leaf = dir_a.file_name().unwrap().to_string_lossy();
+        assert!(leaf.starts_with("issuer-") && leaf.len() == "issuer-".len() + 16, "{leaf}");
+
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+        let store_a = DurableOAuthStore::load(&dir_a, issuer_a).unwrap();
+        let store_b = DurableOAuthStore::load(&dir_b, issuer_b).unwrap();
+        assert!(store_a.is_usable());
+        assert!(store_b.is_usable());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn handle_owner_connection_reads_split_packet_oauth_post_body() {
+        let dir = std::env::temp_dir().join(format!("sa-mcp-gw-split-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let issuer = format!("http://127.0.0.1:{port}");
+        let store = DurableOAuthStore::load(&dir, &issuer).unwrap();
+        let (_, hash) = generate_bootstrap_code();
+        let mut shared = make_shared(port, "oauth", false, None);
+        shared.oauth_service = Some(Arc::new(Mutex::new(OAuthService::new(store, hash))));
+        let shared = Arc::new(Mutex::new(shared));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (job_tx, _job_rx) = mpsc::channel::<VmJob>();
+
+        let s_clone = shared.clone();
+        let stop_clone = stop.clone();
+        let server = std::thread::spawn(move || {
+            let stream = loop {
+                match listener.accept() {
+                    Ok((s, _)) => break s,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e) => panic!("accept failed: {e}"),
+                }
+            };
+            handle_owner_connection(stream, s_clone, job_tx, stop_clone);
+        });
+
+        let body = r#"{"redirect_uris":["https://chatgpt.com/connector/oauth/test"],"client_name":"Test"}"#;
+        let head = format!(
+            "POST /oauth/register HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client.write_all(head.as_bytes()).unwrap();
+        client.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        client.write_all(body.as_bytes()).unwrap();
+        client.flush().unwrap();
+
+        let mut raw = String::new();
+        client.read_to_string(&mut raw).unwrap();
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(raw.starts_with("HTTP/1.1 201 Created\r\n"), "{raw}");
+        assert_eq!(raw.matches("Content-Type:").count(), 1, "{raw}");
+        assert_eq!(raw.matches("Cache-Control:").count(), 1, "{raw}");
+        assert!(raw.contains("\"client_id\""), "{raw}");
     }
 }

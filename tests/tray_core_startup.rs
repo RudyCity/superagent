@@ -176,3 +176,98 @@ fn core_startup_kernel_listener_parser_requires_exact_loopback_port_and_pid() {
     assert!(!super::core_startup::listener_matches_output(output, 9000, 1234));
     assert!(!super::core_startup::listener_matches_output(&output.replace("LISTENING", "ESTABLISHED"), 7888, 1234));
 }
+
+#[tokio::test]
+async fn core_startup_accepts_verified_direct_native_core_with_64_hex_token() {
+    let pid = std::process::id();
+    let token = "d".repeat(64);
+    for (status, body, succeeds) in [
+        (200, json!({"status":"online","version":"1.30.0","port":0,"pid":pid}), true),
+        (200, json!({"status":"online","version":"1.30.0","pid":pid}), true),
+        (200, json!({"status":"online","version":"1.30.0"}), false),
+        (200, json!({"status":"online","version":"1.30.0","pid":u32::MAX}), false),
+        (401, json!({"error":"Unauthorized"}), false),
+    ] {
+        let profile = Profile::new();
+        let public = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = public.local_addr().unwrap().port();
+        fs::write(
+            profile.0.join(format!("server-info-{}.json", port)),
+            json!({
+                "port": port,
+                "pid": pid,
+                "startedAt": now(),
+                "authToken": token,
+            }).to_string(),
+        ).unwrap();
+        let mut response_body = body;
+        if response_body.get("port").is_some() {
+            response_body["port"] = json!(port);
+        }
+        let api = serve(public, token.clone(), status, response_body);
+        let result = super::core_startup::verified_owner(&profile.0, port).await;
+        api.join().unwrap();
+        assert_eq!(result.is_ok(), succeeds, "Unexpected direct native result: {:?}", result);
+    }
+}
+
+#[tokio::test]
+async fn core_startup_direct_native_rejects_port_mismatch_and_corrupt_supervisor() {
+    let pid = std::process::id();
+    let token = "e".repeat(64);
+
+    let profile = Profile::new();
+    let public = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = public.local_addr().unwrap().port();
+    fs::write(
+        profile.0.join(format!("server-info-{}.json", port)),
+        json!({"port": port, "pid": pid, "startedAt": now(), "authToken": token}).to_string(),
+    ).unwrap();
+    let api = serve(
+        public,
+        token.clone(),
+        200,
+        json!({"status":"online","version":"1.30.0","port":port.wrapping_add(1),"pid":pid}),
+    );
+    assert!(super::core_startup::verified_owner(&profile.0, port).await.is_err());
+    api.join().unwrap();
+
+    // If a supervisor file exists but is corrupt, fail closed (never fall back to direct mode).
+    let corrupt_profile = Profile::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let cport = listener.local_addr().unwrap().port();
+    fs::write(
+        corrupt_profile.0.join(format!("server-info-{}.json", cport)),
+        json!({"port": cport, "pid": pid, "startedAt": now(), "authToken": token}).to_string(),
+    ).unwrap();
+    fs::write(corrupt_profile.0.join(format!("core-supervisor-{}.json", cport)), "{invalid").unwrap();
+    assert!(super::core_startup::verified_owner(&corrupt_profile.0, cport).await.is_err());
+    drop(listener);
+}
+
+#[tokio::test]
+async fn core_startup_reports_503_session_worker_dead_explicitly() {
+    let pid = std::process::id();
+    let token = "c".repeat(64);
+    let profile = Profile::new();
+    let public = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = public.local_addr().unwrap().port();
+    fs::write(
+        profile.0.join(format!("server-info-{}.json", port)),
+        json!({"port": port, "pid": pid, "startedAt": now(), "authToken": token}).to_string(),
+    ).unwrap();
+    let api = serve(
+        public,
+        token,
+        503,
+        json!({
+            "error": "Session worker unavailable; explicitly resume the session.",
+            "code": "SESSION_WORKER_DEAD"
+        }),
+    );
+    let err = super::core_startup::preflight(&profile.0, port).await.unwrap_err();
+    api.join().unwrap();
+    assert!(err.contains("SESSION_WORKER_UNAVAILABLE"), "Unexpected error: {err}");
+    assert!(err.contains("SESSION_WORKER_DEAD"), "Unexpected error: {err}");
+    assert!(err.contains("HTTP 503"), "Unexpected error: {err}");
+}

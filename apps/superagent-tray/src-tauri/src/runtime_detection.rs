@@ -7,9 +7,11 @@ use crate::remote_service_detection::{self, RemoteService};
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
+    io::Read,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -74,6 +76,8 @@ pub struct RuntimeCore {
     pid_verified: bool,
     state: &'static str,
     version: Option<String>,
+    build_digest: Option<String>,
+    build_modified_at: Option<u64>,
     selected: bool,
     evidence: &'static str,
     daemon: Option<Value>,
@@ -101,6 +105,22 @@ struct HostCandidate {
     kind: &'static str,
 }
 
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeCompanionDaemon {
+    kind: &'static str,
+    label: &'static str,
+    process_name: String,
+    pid: u32,
+    started_at: u64,
+    port: Option<u16>,
+    state: &'static str,
+    version: Option<String>,
+    build_digest: Option<String>,
+    build_modified_at: Option<u64>,
+    evidence: &'static str,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeSnapshot {
@@ -113,6 +133,7 @@ pub struct RuntimeSnapshot {
     processes: Vec<RuntimeProcess>,
     independent_hosts: Vec<RuntimeIndependentHost>,
     remote_services: Vec<RemoteService>,
+    companion_daemons: Vec<RuntimeCompanionDaemon>,
     notes: Vec<String>,
 }
 
@@ -139,7 +160,7 @@ fn parse_core(path: &Path, expected_port: Option<u16>, origin: &'static str) -> 
     let token = info.authToken.as_bytes();
     if info.port == 0
         || expected_port.is_some_and(|port| port != info.port)
-        || token.len() != 48
+        || !matches!(token.len(), 48 | 64)
         || !token.iter().all(u8::is_ascii_hexdigit)
     {
         return None;
@@ -164,33 +185,76 @@ fn core_records(dir: &Path) -> Vec<CoreRecord> {
             let Ok(port) = port_text.parse::<u16>() else {
                 continue;
             };
-            if port == 0 || indexed.len() >= MAX_REGISTERED_CORES {
-                break;
+            if port == 0 {
+                continue;
             }
             if let Some(info) = parse_core(&entry.path(), Some(port), "per-port") {
                 indexed.insert(port, info);
             }
         }
     }
-    indexed.into_values().take(MAX_REGISTERED_CORES).collect()
+    let mut records: Vec<CoreRecord> = indexed.into_values().collect();
+    records.sort_by(|a, b| {
+        let a_per_port = u8::from(a.origin == "per-port");
+        let b_per_port = u8::from(b.origin == "per-port");
+        let a_default_port = u8::from(a.info.port == 7888);
+        let b_default_port = u8::from(b.info.port == 7888);
+        b_default_port
+            .cmp(&a_default_port)
+            .then_with(|| b.info.startedAt.unwrap_or(0).cmp(&a.info.startedAt.unwrap_or(0)))
+            .then_with(|| b_per_port.cmp(&a_per_port))
+            .then_with(|| a.info.port.cmp(&b.info.port))
+    });
+    records.truncate(MAX_REGISTERED_CORES);
+    records
+}
+
+fn record_pid_live(record: &CoreRecord, system: &System) -> bool {
+    let Some(pid) = record.info.pid.filter(|p| *p > 0) else {
+        return false;
+    };
+    let Some(proc_info) = system.process(Pid::from_u32(pid)) else {
+        return false;
+    };
+    match record.info.startedAt.filter(|t| *t > 0) {
+        Some(born) => {
+            let proc_birth_ms = proc_info.start_time().saturating_mul(1000);
+            proc_birth_ms > 0 && proc_birth_ms <= born.saturating_add(5_000)
+        }
+        None => true,
+    }
+}
+
+fn pick_preferred_core(dir: &Path, cores: Vec<CoreRecord>, selected: Option<u16>) -> Result<CoreRecord, String> {
+    if let Some(port) = selected {
+        return cores
+            .into_iter()
+            .find(|entry| entry.info.port == port)
+            .ok_or_else(|| "Selected Core is no longer registered. Select another active Core from Runtime Detection.".to_string());
+    }
+    let mut system = System::new();
+    system.refresh_processes();
+    let shared = parse_core(&dir.join("server-info.json"), None, "default");
+    if let Some(live) = cores.iter().find(|entry| record_pid_live(entry, &system)) {
+        return Ok(live.clone());
+    }
+    if let Some(shared_rec) = shared {
+        if record_pid_live(&shared_rec, &system) {
+            return Ok(shared_rec);
+        }
+        return Ok(cores
+            .into_iter()
+            .find(|entry| entry.info.port == shared_rec.info.port)
+            .unwrap_or(shared_rec));
+    }
+    cores.into_iter().next().ok_or_else(|| {
+        "No SuperAgent Core registration found. Start Core or use Runtime Detection.".to_string()
+    })
 }
 
 pub fn server_info(dir: &Path) -> Result<RuntimeCredentials, String> {
     let cores = core_records(dir);
-    let port = selected_port();
-    let chosen = if let Some(selected) = port {
-        cores.into_iter().find(|entry| entry.info.port == selected)
-            .ok_or_else(|| "Selected Core is no longer registered. Select another active Core from Runtime Detection.".to_string())?
-    } else {
-        // server-info.json is the authoritative default. Its companion
-        // per-port record can overwrite the same entry in the dedup map.
-        parse_core(&dir.join("server-info.json"), None, "default")
-            .or_else(|| cores.first().cloned())
-            .ok_or_else(|| {
-                "No SuperAgent Core registration found. Start Core or use Runtime Detection."
-                    .to_string()
-            })?
-    };
+    let chosen = pick_preferred_core(dir, cores, selected_port())?;
     Ok(RuntimeCredentials {
         port: chosen.info.port,
         pid: chosen.info.pid,
@@ -519,6 +583,8 @@ async fn probe_core(record: CoreRecord, pid_verified: bool) -> RuntimeCore {
         pid_verified,
         state: "unreachable",
         version: None,
+        build_digest: None,
+        build_modified_at: None,
         selected: selected_port() == Some(record.info.port),
         evidence: "registration only; no authenticated API confirmation",
         daemon: None,
@@ -599,9 +665,343 @@ pub async fn select_core(dir: &Path, port: u16) -> Result<(), String> {
     Ok(())
 }
 
+fn classify_companion_binary(name: &str) -> Option<(&'static str, &'static str)> {
+    let lower = name.trim().to_ascii_lowercase();
+    let base = lower.strip_suffix(".exe").unwrap_or(&lower);
+    match base {
+        "remember" => Some(("remember", "Remember Memory Service")),
+        "tline-backend-rs" => Some(("tline-backend", "T-Line Backend")),
+        "superagent-mcp" => Some(("mcp", "MCP Server (Native stdio)")),
+        "superagent-acp" => Some(("acp", "ACP Server")),
+        "superagent-daemon" => Some(("daemon-native", "Native Daemon CLI")),
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+fn parse_listening_ports_by_pid(output: &str) -> BTreeMap<u32, u16> {
+    let mut map = BTreeMap::new();
+    for line in output.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() != 5 || fields[0] != "TCP" || fields[3] != "LISTENING" {
+            continue;
+        }
+        let Ok(pid) = fields[4].parse::<u32>() else { continue };
+        let Some(port_text) = fields[1].rsplit(':').next() else { continue };
+        let Ok(port) = port_text.parse::<u16>() else { continue };
+        if pid > 0 && port > 0 {
+            map.entry(pid).or_insert(port);
+        }
+    }
+    map
+}
+
+#[cfg(windows)]
+fn listening_ports_by_pid() -> BTreeMap<u32, u16> {
+    use std::os::windows::process::CommandExt;
+    let Some(root) = std::env::var_os("SystemRoot") else {
+        return BTreeMap::new();
+    };
+    let Ok(output) = std::process::Command::new(PathBuf::from(root).join("System32/netstat.exe"))
+        .args(["-ano", "-p", "TCP"])
+        .creation_flags(0x0800_0000)
+        .output()
+    else {
+        return BTreeMap::new();
+    };
+    if !output.status.success() {
+        return BTreeMap::new();
+    }
+    parse_listening_ports_by_pid(&String::from_utf8_lossy(&output.stdout))
+}
+
+#[cfg(not(windows))]
+fn listening_ports_by_pid() -> BTreeMap<u32, u16> {
+    BTreeMap::new()
+}
+
+#[derive(Clone, Default)]
+struct BinaryAuditMeta {
+    digest: Option<String>,
+    modified_at: Option<u64>,
+    version: Option<String>,
+}
+
+#[cfg(windows)]
+fn read_pe_file_version(path: &Path) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    #[repr(C)]
+    struct VsFixedFileInfo {
+        dw_signature: u32,
+        dw_struc_version: u32,
+        dw_file_version_ms: u32,
+        dw_file_version_ls: u32,
+        dw_product_version_ms: u32,
+        dw_product_version_ls: u32,
+        dw_file_flags_mask: u32,
+        dw_file_flags: u32,
+        dw_file_os: u32,
+        dw_file_type: u32,
+        dw_file_subtype: u32,
+        dw_file_date_ms: u32,
+        dw_file_date_ls: u32,
+    }
+    #[link(name = "version")]
+    extern "system" {
+        fn GetFileVersionInfoSizeW(lptstr_filename: *const u16, lpdw_handle: *mut u32) -> u32;
+        fn GetFileVersionInfoW(
+            lptstr_filename: *const u16,
+            dw_handle: u32,
+            dw_len: u32,
+            lp_data: *mut std::ffi::c_void,
+        ) -> i32;
+        fn VerQueryValueW(
+            p_block: *const std::ffi::c_void,
+            lp_sub_block: *const u16,
+            lplp_buffer: *mut *mut std::ffi::c_void,
+            pu_len: *mut u32,
+        ) -> i32;
+    }
+    let wide_path: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut handle: u32 = 0;
+    let size = unsafe { GetFileVersionInfoSizeW(wide_path.as_ptr(), &mut handle) };
+    if size == 0 || size > 4 * 1024 * 1024 {
+        return None;
+    }
+    let mut buf = vec![0u8; size as usize];
+    let ok = unsafe { GetFileVersionInfoW(wide_path.as_ptr(), 0, size, buf.as_mut_ptr().cast()) };
+    if ok == 0 {
+        return None;
+    }
+    let sub_block: [u16; 2] = [b'\\' as u16, 0];
+    let mut ptr: *mut std::ffi::c_void = std::ptr::null_mut();
+    let mut len: u32 = 0;
+    let qok = unsafe { VerQueryValueW(buf.as_ptr().cast(), sub_block.as_ptr(), &mut ptr, &mut len) };
+    if qok == 0 || ptr.is_null() || (len as usize) < std::mem::size_of::<VsFixedFileInfo>() {
+        return None;
+    }
+    let info = unsafe { std::ptr::read_unaligned(ptr.cast::<VsFixedFileInfo>()) };
+    if info.dw_signature != 0xFEEF_04BD {
+        return None;
+    }
+    let (ms, ls) = if info.dw_product_version_ms != 0 || info.dw_product_version_ls != 0 {
+        (info.dw_product_version_ms, info.dw_product_version_ls)
+    } else {
+        (info.dw_file_version_ms, info.dw_file_version_ls)
+    };
+    let major = ms >> 16;
+    let minor = ms & 0xFFFF;
+    let patch = ls >> 16;
+    let build = ls & 0xFFFF;
+    if major == 0 && minor == 0 && patch == 0 && build == 0 {
+        return None;
+    }
+    if build == 0 {
+        Some(format!("{major}.{minor}.{patch}"))
+    } else {
+        Some(format!("{major}.{minor}.{patch}.{build}"))
+    }
+}
+
+#[cfg(not(windows))]
+fn read_pe_file_version(_path: &Path) -> Option<String> {
+    None
+}
+
+static BUILD_AUDIT_CACHE: OnceLock<Mutex<HashMap<(PathBuf, u64, u64), BinaryAuditMeta>>> = OnceLock::new();
+
+fn binary_audit_meta(exe_path: Option<&Path>) -> BinaryAuditMeta {
+    let Some(path) = exe_path else {
+        return BinaryAuditMeta::default();
+    };
+    let Ok(meta) = fs::metadata(path) else {
+        return BinaryAuditMeta::default();
+    };
+    if !meta.is_file() {
+        return BinaryAuditMeta::default();
+    }
+    let len = meta.len();
+    let mtime_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let key = (path.to_path_buf(), len, mtime_ms);
+    let cache = BUILD_AUDIT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(cached) = guard.get(&key) {
+            return cached.clone();
+        }
+    }
+    let version = read_pe_file_version(path);
+    let modified_at = if mtime_ms > 0 { Some(mtime_ms) } else { None };
+    let Ok(mut file) = fs::File::open(path) else {
+        return BinaryAuditMeta {
+            digest: None,
+            modified_at,
+            version,
+        };
+    };
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(_) => {
+                return BinaryAuditMeta {
+                    digest: None,
+                    modified_at,
+                    version,
+                };
+            }
+        }
+    }
+    let hash = hasher.finalize();
+    let short_hex = format!("{:02x}{:02x}{:02x}{:02x}", hash[0], hash[1], hash[2], hash[3]);
+    let result = BinaryAuditMeta {
+        digest: Some(short_hex),
+        modified_at,
+        version,
+    };
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 64 {
+            guard.clear();
+        }
+        guard.insert(key, result.clone());
+    }
+    result
+}
+
+fn scan_companion_daemons() -> Vec<RuntimeCompanionDaemon> {
+    let mut system = System::new();
+    system.refresh_processes();
+    let ports = listening_ports_by_pid();
+    let mut found = Vec::new();
+    for (pid, process) in system.processes() {
+        let name = process.name().to_string();
+        let Some((kind, label)) = classify_companion_binary(&name) else {
+            continue;
+        };
+        let pid_num = pid.as_u32();
+        if pid_num <= 4 {
+            continue;
+        }
+        let port = ports.get(&pid_num).copied();
+        let started_at = process.start_time();
+        let audit = binary_audit_meta(process.exe());
+        found.push(RuntimeCompanionDaemon {
+            kind,
+            label,
+            process_name: name,
+            pid: pid_num,
+            started_at,
+            port,
+            state: "online",
+            version: audit.version,
+            build_digest: audit.digest,
+            build_modified_at: audit.modified_at,
+            evidence: if port.is_some() {
+                "OS process + listening TCP socket verified (no command-line leaked)"
+            } else {
+                "OS process verified (no listening TCP port; stdio/background)"
+            },
+        });
+    }
+    found.sort_by_key(|d| (d.kind, d.pid));
+    found
+}
+
+pub(crate) fn is_drainable_superagent_binary(name: &str) -> bool {
+    if classify_companion_binary(name).is_some() {
+        return true;
+    }
+    let normalized = name.trim().to_ascii_lowercase();
+    let stem = normalized.strip_suffix(".exe").unwrap_or(&normalized);
+    stem == "superagent-core"
+}
+
+pub fn stop_all_drainable_binaries() -> Vec<Value> {
+    let self_pid = std::process::id();
+    let mut system = System::new();
+    system.refresh_processes();
+    let mut results = Vec::new();
+    for (pid, process) in system.processes() {
+        let pid_num = pid.as_u32();
+        if pid_num <= 4 || pid_num == self_pid {
+            continue;
+        }
+        let name = process.name().to_string();
+        if !is_drainable_superagent_binary(&name) {
+            continue;
+        }
+        if process.start_time() == 0 {
+            results.push(json!({
+                "pid": pid_num,
+                "processName": name,
+                "stopped": false,
+                "reason": "BIRTH_TIME_UNAVAILABLE",
+            }));
+            continue;
+        }
+        let stopped = process.kill();
+        results.push(json!({
+            "pid": pid_num,
+            "processName": name,
+            "stopped": stopped,
+        }));
+    }
+    results
+}
+
+pub fn stop_companion_daemon_verified(
+    pid: u32,
+    expected_started_at: u64,
+    expected_name: &str,
+) -> Result<Value, String> {
+    if pid <= 4 || pid == std::process::id() {
+        return Err("COMPANION_STOP_PROTECTED_PID".into());
+    }
+    if expected_started_at == 0 {
+        return Err("COMPANION_STOP_BIRTH_REQUIRED".into());
+    }
+    let Some((expected_kind, expected_label)) = classify_companion_binary(expected_name) else {
+        return Err("COMPANION_STOP_UNKNOWN_BINARY".into());
+    };
+    let mut system = System::new();
+    system.refresh_processes();
+    let Some(process) = system.process(Pid::from_u32(pid)) else {
+        return Err("COMPANION_STOP_NOT_RUNNING".into());
+    };
+    let actual_name = process.name().to_string();
+    let actual_started_at = process.start_time();
+    if actual_started_at == 0 || actual_started_at != expected_started_at {
+        return Err("COMPANION_STOP_IDENTITY_MISMATCH".into());
+    }
+    if classify_companion_binary(&actual_name).map(|(k, _)| k) != Some(expected_kind) {
+        return Err("COMPANION_STOP_NAME_MISMATCH".into());
+    }
+    if !process.kill() {
+        return Err("COMPANION_STOP_SIGNAL_DENIED".into());
+    }
+    Ok(json!({
+        "success": true,
+        "pid": pid,
+        "kind": expected_kind,
+        "label": expected_label,
+        "processName": actual_name,
+    }))
+}
+
 pub async fn detect_runtime(dir: &Path) -> Result<RuntimeSnapshot, String> {
     let path = dir.to_owned();
     let remote = remote_service_detection::scan(dir);
+    let companions_task = tokio::task::spawn_blocking(scan_companion_daemons);
     let local = tokio::task::spawn_blocking(move || read_inventory(&path))
         .await
         .map_err(|_| "Local runtime inspection failed".to_string())?;
@@ -628,6 +1028,35 @@ pub async fn detect_runtime(dir: &Path) -> Result<RuntimeSnapshot, String> {
         }
     }
     cores.sort_by_key(|core| core.port);
+    let core_audit_targets: Vec<(u16, u32)> = cores
+        .iter()
+        .filter_map(|c| c.pid.map(|pid| (c.port, pid)))
+        .collect();
+    if !core_audit_targets.is_empty() {
+        let audit_map = tokio::task::spawn_blocking(move || {
+            let mut system = System::new();
+            system.refresh_processes();
+            let mut out = HashMap::new();
+            for (port, pid) in core_audit_targets {
+                if let Some(proc) = system.process(Pid::from_u32(pid)) {
+                    let meta = binary_audit_meta(proc.exe());
+                    out.insert(port, meta);
+                }
+            }
+            out
+        })
+        .await
+        .unwrap_or_default();
+        for core in &mut cores {
+            if let Some(audit) = audit_map.get(&core.port) {
+                core.build_digest = audit.digest.clone();
+                core.build_modified_at = audit.modified_at;
+                if core.version.is_none() {
+                    core.version = audit.version.clone();
+                }
+            }
+        }
+    }
     let mut independent_hosts = Vec::new();
     for handle in host_handles {
         if let Ok(Some(host)) = handle.await {
@@ -636,6 +1065,7 @@ pub async fn detect_runtime(dir: &Path) -> Result<RuntimeSnapshot, String> {
     }
     independent_hosts.sort_by_key(|host| (host.kind, host.port));
     let remote_services = remote.await;
+    let companion_daemons = companions_task.await.unwrap_or_default();
     let effective_port = selected_port()
         .or_else(|| {
             parse_core(&dir.join("server-info.json"), None, "default").map(|core| core.info.port)
@@ -661,6 +1091,7 @@ pub async fn detect_runtime(dir: &Path) -> Result<RuntimeSnapshot, String> {
         processes: local.processes,
         independent_hosts,
         remote_services,
+        companion_daemons,
         notes: vec![
             "Core online requires authenticated GET /api/status; a saved port or PID is not proof.".into(),
             "CLI and MCP processes require a matching OS PID, creation time and fresh process-journal heartbeat.".into(),
@@ -882,6 +1313,56 @@ mod tests {
         )
         .unwrap();
         assert_eq!(core_records(&dir).len(), 1);
+        fs::write(
+            dir.join("server-info-7790.json"),
+            serde_json::to_vec(&json!({"port": 7790, "authToken": "f".repeat(64)})).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("server-info-7791.json"),
+            serde_json::to_vec(&json!({"port": 7791, "authToken": "f".repeat(32)})).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(core_records(&dir).len(), 2);
+        assert!(server_info_for_port(&dir, 7790).is_ok());
+        assert!(server_info_for_port(&dir, 7791).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn server_info_prefers_live_per_port_over_stale_shared_record() {
+        let dir = std::env::temp_dir().join(format!("sa-rt-prefer-live-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        fs::write(
+            dir.join("server-info.json"),
+            serde_json::to_vec(&json!({
+                "port": 7888,
+                "pid": u32::MAX,
+                "startedAt": now_ms.saturating_sub(60_000),
+                "authToken": "1".repeat(48)
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("server-info-7888.json"),
+            serde_json::to_vec(&json!({
+                "port": 7888,
+                "pid": std::process::id(),
+                "startedAt": now_ms,
+                "authToken": "2".repeat(48)
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let chosen = server_info(&dir).unwrap();
+        assert_eq!(chosen.pid, Some(std::process::id()));
+        assert_eq!(chosen.auth_token, "2".repeat(48));
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -901,5 +1382,38 @@ mod tests {
         assert_eq!(inventory.processes[0].state, "stale");
         assert!(!inventory.processes[0].agent_running);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn companion_binary_classifier_matches_only_known_superagent_daemons() {
+        assert_eq!(classify_companion_binary("remember.exe"), Some(("remember", "Remember Memory Service")));
+        assert_eq!(classify_companion_binary("REMEMBER"), Some(("remember", "Remember Memory Service")));
+        assert_eq!(classify_companion_binary("tline-backend-rs.exe"), Some(("tline-backend", "T-Line Backend")));
+        assert_eq!(classify_companion_binary("superagent-mcp.exe"), Some(("mcp", "MCP Server (Native stdio)")));
+        assert_eq!(classify_companion_binary("superagent-acp.exe"), Some(("acp", "ACP Server")));
+        assert_eq!(classify_companion_binary("superagent-daemon.exe"), Some(("daemon-native", "Native Daemon CLI")));
+        assert_eq!(classify_companion_binary("WUDFHost.exe"), None);
+        assert_eq!(classify_companion_binary("notepad.exe"), None);
+        assert_eq!(classify_companion_binary("superagent-tray.exe"), None);
+        assert_eq!(stop_companion_daemon_verified(std::process::id(), 1234, "remember.exe"), Err("COMPANION_STOP_PROTECTED_PID".into()));
+        assert_eq!(stop_companion_daemon_verified(999999, 0, "remember.exe"), Err("COMPANION_STOP_BIRTH_REQUIRED".into()));
+        assert_eq!(stop_companion_daemon_verified(999999, 1234, "WUDFHost.exe"), Err("COMPANION_STOP_UNKNOWN_BINARY".into()));
+        #[cfg(windows)]
+        {
+            if let Ok(exe) = std::env::current_exe() {
+                let audit = binary_audit_meta(Some(&exe));
+                assert!(audit.digest.as_ref().is_some_and(|d| d.len() == 8));
+            }
+        }
+        assert!(is_drainable_superagent_binary("superagent-core.exe"));
+        assert!(is_drainable_superagent_binary("superagent-core"));
+        assert!(is_drainable_superagent_binary("remember.exe"));
+        assert!(is_drainable_superagent_binary("tline-backend-rs.exe"));
+        assert!(is_drainable_superagent_binary("superagent-mcp.exe"));
+        assert!(is_drainable_superagent_binary("superagent-acp.exe"));
+        assert!(is_drainable_superagent_binary("superagent-daemon.exe"));
+        assert!(!is_drainable_superagent_binary("superagent-tray.exe"));
+        assert!(!is_drainable_superagent_binary("WUDFHost.exe"));
+        assert!(!is_drainable_superagent_binary("notepad.exe"));
     }
 }

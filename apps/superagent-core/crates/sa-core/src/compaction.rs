@@ -1,5 +1,5 @@
 // Context compaction family: thresholds, checkpoint building,
-// heuristic summarization, tool-output archival and history loading
+// heuristic summarization removed — LLM-only compaction with tool-output archival and history loading
 // with watermark-based re-compaction skipping.
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
@@ -522,182 +522,7 @@ pub(crate) fn format_summary_input(msgs: &[Value]) -> String {
     format!("{head}\n[... middle omitted for summary input ...]\n{tail}")
 }
 
-pub(crate) fn heuristic_extract_key_points(msgs: &[Value]) -> Vec<(String, String)> {
-    // SemanticAnalyzer.extractKeyPoints port (score >= 75).
-    let any_re = |patterns: &[&str], text: &str| -> bool {
-        patterns
-            .iter()
-            .any(|p| regex::Regex::new(p).map(|re| re.is_match(text)).unwrap_or(false))
-    };
-    let file_re = regex::Regex::new(r"(?:\/|\\)|[\w.-]+(?:\/|\\)[\w.-]+(?:\.\w+)?").unwrap();
-    let mut out: Vec<(String, String)> = Vec::new();
-    for m in msgs {
-        let text = content_text_of(m);
-        let role = m.get("role").and_then(|r| r.as_str()).unwrap_or("");
-        let decision = any_re(
-            &[
-                r"(?i)we (?:decided|will use|chose|selected)",
-                r"(?i)let's (?:use|go with|implement)",
-                r"(?i)the (?:best|right) (?:approach|solution|way)",
-                r"(?i)conclusion:",
-            ],
-            &text,
-        );
-        let arch = any_re(
-            &[
-                r"(?i)architecture",
-                r"(?i)design pattern",
-                r"(?i)we'll (?:structure|organize)",
-                r"(?i)component (?:structure|hierarchy)",
-            ],
-            &text,
-        );
-        let requirement = role == "user"
-            && any_re(
-                &[r"(?i)i (?:need|want|require)", r"(?i)please (?:add|implement|create)"],
-                &text,
-            );
-        let error = any_re(&[r"(?i)error|failed|exception|warning"], &text);
-        let has_file = file_re.is_match(&text);
-        let routine = m
-            .get("tool_calls")
-            .and_then(|v| v.as_array())
-            .map(|calls| {
-                calls.iter().any(|tc| {
-                    let name = tc
-                        .get("name")
-                        .or_else(|| tc.pointer("/function/name"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    ["read_file", "list_directory", "grep"].contains(&name)
-                })
-            })
-            .unwrap_or(false);
-        let verbose = text.chars().count() > 2000 && text.lines().count() > 50;
-        let mut score: i64 = 50;
-        if decision {
-            score += 30;
-        }
-        if arch {
-            score += 25;
-        }
-        if requirement {
-            score += 20;
-        }
-        if error {
-            score += 15;
-        }
-        if has_file {
-            score += 10;
-        }
-        if routine {
-            score -= 20;
-        }
-        if verbose {
-            score -= 15;
-        }
-        score = score.clamp(0, 100);
-        if score >= 75 {
-            let kind = if decision {
-                "decision"
-            } else if requirement {
-                "requirement"
-            } else if error {
-                "error"
-            } else {
-                "conclusion"
-            };
-            out.push((
-                kind.to_string(),
-                text.chars().take(200).collect::<String>(),
-            ));
-        }
-    }
-    out
-}
-
-pub(crate) fn heuristic_summary(msgs: &[Value]) -> String {
-    let user_count = msgs
-        .iter()
-        .filter(|m| m.get("role").and_then(|r| r.as_str()) == Some("user"))
-        .count();
-    let assistant_count = msgs
-        .iter()
-        .filter(|m| m.get("role").and_then(|r| r.as_str()) == Some("assistant"))
-        .count();
-    let error_count = msgs
-        .iter()
-        .filter(|m| {
-            let t = content_text_of(m).to_lowercase();
-            t.contains("error") || t.contains("failed") || t.contains("exception")
-        })
-        .count();
-    let mut parts: Vec<String> = vec![format!(
-        "Conversation had {} messages ({} user, {} assistant).",
-        msgs.len(),
-        user_count,
-        assistant_count
-    )];
-    let previous: Vec<&Value> = msgs.iter().filter(|m| is_summary_text_value(m)).collect();
-    if !previous.is_empty() {
-        let joined = previous
-            .iter()
-            .rev()
-            .take(2)
-            .rev()
-            .map(|m| content_text_of(m).chars().take(1000).collect::<String>())
-            .collect::<Vec<_>>()
-            .join(" | ");
-        parts.push(format!("Earlier compacted context: {joined}"));
-    }
-    let actual_users: Vec<&Value> = msgs
-        .iter()
-        .filter(|m| {
-            m.get("role").and_then(|r| r.as_str()) == Some("user") && !is_summary_text_value(m)
-        })
-        .collect();
-    if let Some(last) = actual_users.last() {
-        let text: String = content_text_of(last).chars().take(600).collect();
-        parts.push(format!("Last user request: {text}"));
-    }
-    // Files referenced (TS regex, deduped in encounter order, cap 10).
-    let file_re = regex::Regex::new(r"[\w.-]+(?:\/|\\)[\w.-]+(?:\.\w+)?").unwrap();
-    let mut file_matches: Vec<String> = Vec::new();
-    for m in msgs {
-        for found in file_re.find_iter(&content_text_of(m)) {
-            let v = found.as_str().to_string();
-            if !file_matches.contains(&v) {
-                file_matches.push(v);
-            }
-            if file_matches.len() >= 10 {
-                break;
-            }
-        }
-        if file_matches.len() >= 10 {
-            break;
-        }
-    }
-    if !file_matches.is_empty() {
-        parts.push(format!("Files referenced: {}.", file_matches.join(", ")));
-    }
-    if error_count > 0 {
-        parts.push(format!("{error_count} error-related messages encountered."));
-    }
-    let key_points = heuristic_extract_key_points(msgs);
-    if !key_points.is_empty() {
-        let kps = key_points
-            .iter()
-            .take(5)
-            .map(|(kind, content)| format!("[{}] {}", kind.to_uppercase(), content))
-            .collect::<Vec<_>>()
-            .join(" | ");
-        parts.push(format!("Key semantic points: {kps}."));
-    }
-    parts.push("Key topics and actions were preserved in task files.".to_string());
-    parts.join(" ")
-}
-
-pub(crate) fn summarize_messages(req: &TurnRequest, to_summarize: &[Value]) -> (String, bool) {
+pub(crate) fn summarize_messages(req: &TurnRequest, to_summarize: &[Value]) -> Result<String, String> {
     let material = format_summary_input(to_summarize);
     let body = serde_json::json!({
         "model": req.provider_model,
@@ -709,12 +534,13 @@ pub(crate) fn summarize_messages(req: &TurnRequest, to_summarize: &[Value]) -> (
     })
     .to_string();
     match provider_http(req, &body, false, &mut |_, _| {}) {
-        Ok(outcome) if !outcome.text.trim().is_empty() => (outcome.text, false),
-        _ => (heuristic_summary(to_summarize), true),
+        Ok(outcome) if !outcome.text.trim().is_empty() => Ok(outcome.text),
+        Ok(_) => Err("LLM compaction returned an empty summary.".to_string()),
+        Err(err) => Err(format!("LLM compaction summarization failed: {err}")),
     }
 }
 
-/// SummarizationStrategy port (provider summary with heuristic fallback).
+/// LLM-only SummarizationStrategy port.
 /// Rewrites the provider message list to [summary, ...kept] and records a
 /// compaction_events row. DB history itself is left untouched (U37).
 pub(crate) fn tool_evidence_as_line(input: &str) -> String {
@@ -1186,11 +1012,18 @@ pub(crate) fn maybe_compact(req: &TurnRequest, messages: &mut Vec<Value>, seqs: 
             appended_latest_user = true;
         }
     }
-    let (summary, used_fallback) = if to_summarize.is_empty() {
-        ("No earlier messages needed summarization.".to_string(), false)
+    let summary = if to_summarize.is_empty() {
+        "No earlier messages needed summarization.".to_string()
     } else {
-        summarize_messages(req, &to_summarize)
+        match summarize_messages(req, &to_summarize) {
+            Ok(text) => text,
+            Err(err) => {
+                eprintln!("[compaction] {err} — leaving context unchanged (LLM-only compaction)");
+                return;
+            }
+        }
     };
+    let used_fallback = false;
     let before_count = messages.len();
     let mut result: Vec<Value> = vec![serde_json::json!({
         "role": "user",

@@ -1,6 +1,61 @@
 /** Direct, permission-gated MCP tools for opt-in supervised Core lifecycle. */
+import fs from "node:fs";
+import path from "node:path";
+import { getRootConfigDir } from "../../config/paths.js";
+import { findAuthenticatedProfileCores } from "../../runtime/nativeCoreSpawn.js";
 import { controlCoreLifecycle, prepareCoreLifecycle, corePort, type CoreLifecycleAction } from "../../runtime/coreLifecycleControl.js";
 import { validateCoreOperationId } from "../../runtime/coreLifecycleLedger.js";
+
+async function probeDirectNativeCoreStatus(port: number) {
+  const configDir = getRootConfigDir();
+  const authenticated = await findAuthenticatedProfileCores(configDir, port);
+  const targetPort = authenticated.includes(port) ? port : authenticated[0];
+  if (!targetPort) return null;
+  let token = "";
+  let infoPid: number | undefined;
+  let startedAt: number | undefined;
+  for (const name of [`server-info-${targetPort}.json`, "server-info.json"]) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(path.join(configDir, name), "utf8"));
+      if (raw?.port !== undefined && Number(raw.port) !== targetPort) continue;
+      if (typeof raw?.authToken === "string" && raw.authToken) {
+        token = raw.authToken;
+        infoPid = typeof raw.pid === "number" ? raw.pid : undefined;
+        startedAt = typeof raw.startedAt === "number" ? raw.startedAt : undefined;
+        break;
+      }
+    } catch {}
+  }
+  if (!token) return null;
+  try {
+    const res = await fetch(`http://127.0.0.1:${targetPort}/api/status`, {
+      headers: { Authorization: `Bearer ${token}` },
+      redirect: "error",
+      signal: AbortSignal.timeout(1500),
+    });
+    if (!res.ok) return null;
+    const payload = await res.json() as Record<string, unknown>;
+    if (payload?.status !== "online") return null;
+    return {
+      action: "status" as const,
+      port: targetPort,
+      requestedPort: port,
+      mode: "native-direct" as const,
+      supervised: false,
+      changed: false,
+      verified: true,
+      activePid: typeof payload.pid === "number" ? payload.pid : infoPid ?? null,
+      version: typeof payload.version === "string" ? payload.version : null,
+      startedAt: startedAt ?? null,
+      authenticatedPorts: authenticated,
+      note: targetPort === port
+        ? "Authenticated direct native Core is active (no TS supervisor registered)."
+        : `Authenticated direct native Core is active on port ${targetPort} (requested ${port}; no TS supervisor registered).`,
+    };
+  } catch {
+    return null;
+  }
+}
 
 const port = {type:"integer",minimum:1024,maximum:65535,
   description:"Supervised Core public port, default 7888."};
@@ -46,12 +101,23 @@ export async function dispatchCoreLifecycleMcpTool(name:string,args:Record<strin
     }
     if(action!=="status" && (!args.operationId || !args.expectedBuildDigest))
       throw new Error("CORE_OPERATION_PLAN_REQUIRED: call superagent_core_plan first");
-    const result = await controlCoreLifecycle(action as CoreLifecycleAction,corePort(args.port),
-      args.confirm===true,undefined,action==="status"?{}:{
-        operationId:validateCoreOperationId(args.operationId),
-        expectedBuildDigest:args.expectedBuildDigest as string,
-      });
-    return {content:[{type:"text" as const,text:JSON.stringify(result)}]};
+    const targetPort = corePort(args.port);
+    try {
+      const result = await controlCoreLifecycle(action as CoreLifecycleAction,targetPort,
+        args.confirm===true,undefined,action==="status"?{}:{
+          operationId:validateCoreOperationId(args.operationId),
+          expectedBuildDigest:args.expectedBuildDigest as string,
+        });
+      return {content:[{type:"text" as const,text:JSON.stringify(result)}]};
+    } catch (error) {
+      if (action === "status" && error instanceof Error && error.message.includes("No supervised core is registered")) {
+        const nativeStatus = await probeDirectNativeCoreStatus(targetPort);
+        if (nativeStatus) {
+          return {content:[{type:"text" as const,text:JSON.stringify(nativeStatus)}]};
+        }
+      }
+      throw error;
+    }
   } catch(error) {
     return {content:[{type:"text" as const,text:error instanceof Error ? error.message : "CORE_CONTROL_FAILED"}],isError:true};
   }

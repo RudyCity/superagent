@@ -1036,7 +1036,12 @@ fn mcp_execute_inner(name: &str, args: &Value, depth: u32, workspace_hint: Optio
                     true,
                 );
             }
-            Some(("manage_services", strip_routing_keys(args)))
+            let mut forwarded = strip_routing_keys(args);
+            if let Value::Object(ref mut map) = forwarded {
+                map.entry("action".to_string())
+                    .or_insert_with(|| Value::String(action.to_string()));
+            }
+            Some(("manage_services", forwarded))
         }
         "superagent_chrome_vision" => Some(("control_chrome_vision", strip_routing_keys(args))),
         "superagent_launch_chrome" => Some(("launch_chrome_profile", strip_routing_keys(args))),
@@ -1265,12 +1270,6 @@ pub(crate) fn sa_mcp_resources_list() -> String {
             "mimeType": "application/json",
         },
         {
-            "uri": "superagent://memory/pinned",
-            "name": "Pinned Knowledge & Memories",
-            "description": "List of pinned facts, architectural decisions, and knowledge snippets.",
-            "mimeType": "application/json",
-        },
-        {
             "uri": "superagent://instructions/agentic-mcp",
             "name": "Superagent Agentic MCP Instructions",
             "description": "Optional general-purpose assistant guidance for external MCP clients. Client system policies and consent requirements always take precedence.",
@@ -1342,21 +1341,6 @@ pub(crate) fn sa_mcp_resource_read(uri: String) -> String {
             };
             json!({
                 "contents": [{ "uri": uri, "mimeType": "application/json", "text": serde_json::to_string(&rows).unwrap_or_default() }],
-            })
-            .to_string()
-        }
-        "superagent://memory/pinned" => {
-            let (text, is_err) = mcp_execute_inner(
-                "superagent_memory_search",
-                &json!({ "query": "" }),
-                0,
-                None,
-            );
-            if is_err {
-                return resource_error(-32002, &text);
-            }
-            json!({
-                "contents": [{ "uri": uri, "mimeType": "application/json", "text": text }],
             })
             .to_string()
         }
@@ -1797,6 +1781,14 @@ mod command_paging_tests {
         );
         assert!(is_err2, "{out2}");
         assert!(out2.contains("SERVICE_INVALID_INSPECTION_ARGUMENTS"), "{out2}");
+
+        let (out3, _is_err3) = super::mcp_execute_inner(
+            "superagent_services_status",
+            &serde_json::json!({}),
+            0,
+            None,
+        );
+        assert!(!out3.contains("SERVICE_UNKNOWN_ACTION"), "{out3}");
     }
 
     #[test]

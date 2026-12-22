@@ -199,7 +199,10 @@ pub fn status(dir:&Path,s:&NamedTunnelSettings)->ConnectorStatus{
 }
 #[cfg(windows)]
 fn restrict_acl(path:&Path,is_directory:bool)->Result<(),String>{
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let who=Command::new("whoami.exe").args(["/user","/fo","csv","/nh"])
+        .creation_flags(CREATE_NO_WINDOW)
         .output().map_err(|_|"Cannot verify current Windows user SID")?;
     if !who.status.success(){return Err("Cannot verify Windows user SID".into());}
     let data=String::from_utf8_lossy(&who.stdout);
@@ -211,6 +214,7 @@ fn restrict_acl(path:&Path,is_directory:bool)->Result<(),String>{
     let rule=if is_directory{format!("*{sid}:(OI)(CI)F")}else{format!("*{sid}:F")};
     let status=Command::new("icacls.exe").arg(path)
         .args(["/inheritance:r","/grant:r",&rule])
+        .creation_flags(CREATE_NO_WINDOW)
         .stdout(Stdio::null()).stderr(Stdio::null())
         .status().map_err(|_|"Cannot set private Windows ACL")?;
     if !status.success(){return Err("Private Windows ACL was rejected".into());}

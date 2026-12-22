@@ -530,7 +530,13 @@ export const WizardPanels = memo(function WizardPanels(props: WizardPanelsProps)
         {activeWizard && activeWizard.type === "model" && activeWizard.step === 26 && (
           <WizardDialog
             title="🧠 CREATE MODEL PRESET — Remember LLM Consolidation:"
-            description={`Default: ${activeWizard.data.presetRememberLLMConsolidation === "false" ? "disabled (extractive)" : "enabled (active Superagent model)"}. Use the active Superagent model for remember_consolidate, or keep remember's extractive consolidation.`}
+            description={`Current: ${
+              activeWizard.data.presetRememberLLMConsolidation === "false"
+                ? "disabled (extractive)"
+                : activeWizard.data.presetRememberLLMConsolidationModel
+                  ? `dedicated model (${activeWizard.data.presetRememberLLMConsolidationModel})`
+                  : "enabled (active Superagent model)"
+            }. Choose the active Superagent model, pick a dedicated model, or keep extractive consolidation.`}
             borderColor="cyan"
             options={wizardOptions}
             selectedIndex={wizardSelectedIndex}
@@ -570,7 +576,13 @@ export const WizardPanels = memo(function WizardPanels(props: WizardPanelsProps)
         {activeWizard && activeWizard.type === "model" && activeWizard.step === 36 && (
           <WizardDialog
             title="🧠 EDIT MODEL PRESET — Remember LLM Consolidation:"
-            description={`Current: ${activeWizard.data.presetRememberLLMConsolidation === "false" ? "disabled (extractive)" : "enabled (active Superagent model)"}. Use the active Superagent model for remember_consolidate, or keep remember's extractive consolidation.`}
+            description={`Current: ${
+              activeWizard.data.presetRememberLLMConsolidation === "false"
+                ? "disabled (extractive)"
+                : activeWizard.data.presetRememberLLMConsolidationModel
+                  ? `dedicated model (${activeWizard.data.presetRememberLLMConsolidationModel})`
+                  : "enabled (active Superagent model)"
+            }. Choose the active Superagent model, pick a dedicated model, or keep extractive consolidation.`}
             borderColor="cyan"
             options={wizardOptions}
             selectedIndex={wizardSelectedIndex}
@@ -584,6 +596,7 @@ export const WizardPanels = memo(function WizardPanels(props: WizardPanelsProps)
             borderColor="cyan"
             options={wizardOptions}
             selectedIndex={wizardSelectedIndex}
+            maxVisible={12}
           />
         )}
 
@@ -650,6 +663,7 @@ export const WizardPanels = memo(function WizardPanels(props: WizardPanelsProps)
             borderColor="cyan"
             options={wizardOptions}
             selectedIndex={wizardSelectedIndex}
+            maxVisible={12}
           />
         )}
 

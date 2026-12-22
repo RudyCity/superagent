@@ -72,8 +72,7 @@ export function migrateLegacyJsonToDb(): number {
                 lastCapturedTimestamp: parsed.lastCapturedTimestamp || 0,
               }),
             },
-            messages,
-            parsed.pinnedMessages ? JSON.stringify(parsed.pinnedMessages) : undefined
+            messages
           );
           importedCount++;
         } catch {}

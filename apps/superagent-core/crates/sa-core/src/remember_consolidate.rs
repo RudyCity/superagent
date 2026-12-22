@@ -1,9 +1,11 @@
 //! LLM-assisted consolidation for the existing `remember_consolidate` tool.
 //!
-//! Uses the active Superagent provider/model from the current turn, never
-//! remember's environment-based LLM path. The active model preset can opt out
-//! with `rememberLLMConsolidation: false`; LLM or parse failures fall back to
-//! remember's extractive consolidation in `remember_tools`.
+//! Uses the active model preset's optional `rememberLLMConsolidationModel`
+//! override when configured, otherwise the active Superagent provider/model
+//! from the current turn, never remember's environment-based LLM path. The
+//! active model preset can opt out with `rememberLLMConsolidation: false`;
+//! missing dedicated provider profiles, LLM failures, or parse failures fall
+//! back to remember's extractive consolidation in `remember_tools`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -18,22 +20,14 @@ const MAX_FACT_CHARS: usize = 1200;
 
 const CONSOLIDATION_SYSTEM_PROMPT: &str = "You are a careful long-term memory consolidator. You receive memory entries with ids. Merge only entries that clearly describe the same durable fact, decision, preference, or closely related event chain. Never invent facts. Return only a JSON object with shape {\"clusters\":[{\"source_ids\":[\"id\",...],\"fact\":\"one concise sentence\"}]}. If no safe merge exists, return {\"clusters\":[]}.";
 
-pub(crate) fn llm_consolidation_enabled() -> bool {
-    active_preset_bool_from_config(
-        &crate::misc_tools::load_model_config_json(),
-        "rememberLLMConsolidation",
-        true,
-    )
-}
-
-fn active_preset_bool_from_config(config: &Value, key: &str, default: bool) -> bool {
+fn active_preset_from_config(config: &Value) -> Option<&Value> {
     let active_id = config
         .pointer("/activePresetId/single")
         .and_then(Value::as_str)
         .or_else(|| config.get("activePresetId").and_then(Value::as_str))
         .unwrap_or("");
     let active_id_lower = active_id.to_lowercase();
-    let preset = config
+    config
         .get("presets")
         .and_then(|presets| presets.get("single"))
         .and_then(Value::as_array)
@@ -50,11 +44,158 @@ fn active_preset_bool_from_config(config: &Value, key: &str, default: bool) -> b
                         .map(|name| name.to_lowercase() == active_id_lower)
                         .unwrap_or(false)
             })
-        });
-    preset
+        })
+}
+
+fn active_preset_bool_from_config(config: &Value, key: &str, default: bool) -> bool {
+    active_preset_from_config(config)
         .and_then(|preset| preset.get(key))
         .and_then(Value::as_bool)
         .unwrap_or(default)
+}
+
+fn resolve_consolidation_request(req: &TurnRequest, config: &Value) -> Option<TurnRequest> {
+    if !active_preset_bool_from_config(config, "rememberLLMConsolidation", true) {
+        return None;
+    }
+    let Some(override_cfg) = active_preset_from_config(config)
+        .and_then(|preset| preset.get("rememberLLMConsolidationModel"))
+        .and_then(Value::as_object)
+    else {
+        return Some(req.clone());
+    };
+    let model = override_cfg
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if model.is_empty() {
+        return Some(req.clone());
+    }
+    let profile_id = override_cfg
+        .get("providerProfileId")
+        .or_else(|| override_cfg.get("providerId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if profile_id.is_empty() {
+        let mut cloned = req.clone();
+        cloned.provider_model = model.to_string();
+        return Some(cloned);
+    }
+
+    let profile = config
+        .get("providers")
+        .and_then(Value::as_array)
+        .and_then(|providers| {
+            providers.iter().find(|p| {
+                p.get("id")
+                    .and_then(Value::as_str)
+                    .map(|id| id == profile_id)
+                    .unwrap_or(false)
+                    || p.get("name")
+                        .and_then(Value::as_str)
+                        .map(|name| name == profile_id)
+                        .unwrap_or(false)
+            })
+        });
+
+    let plugin_raw = crate::rune_natives::sa_plugin_provider(profile_id);
+    let plugin_recipe: Option<Value> = if plugin_raw.is_empty() {
+        None
+    } else {
+        serde_json::from_str(&plugin_raw).ok()
+    };
+
+    let (base_url, api_key, ptype, headers) = if let Some(profile) = profile {
+        let mut base_url = profile
+            .get("baseUrl")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let mut headers = Vec::new();
+        let mut recipe_key = String::new();
+        if let Some(recipe) = plugin_recipe.as_ref() {
+            if base_url.is_empty() {
+                base_url = recipe
+                    .get("baseUrl")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+            }
+            if let Some(lines) = recipe.get("headerLines").and_then(Value::as_array) {
+                headers = lines
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect();
+            }
+            recipe_key = recipe
+                .get("apiKey")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+        }
+        let mut api_key = crate::rune_natives::sa_decrypt_secret(
+            profile
+                .get("apiKey")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        );
+        if api_key.is_empty() {
+            api_key = recipe_key;
+        }
+        let ptype = profile
+            .get("provider")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("custom")
+            .to_string();
+        (base_url, api_key, ptype, headers)
+    } else if let Some(recipe) = plugin_recipe.as_ref() {
+        let base_url = recipe
+            .get("baseUrl")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if base_url.is_empty() {
+            return None;
+        }
+        let headers = recipe
+            .get("headerLines")
+            .and_then(Value::as_array)
+            .map(|lines| {
+                lines
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let api_key = recipe
+            .get("apiKey")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        (base_url, api_key, "custom".to_string(), headers)
+    } else {
+        return None;
+    };
+
+    if base_url.is_empty() {
+        return None;
+    }
+    let mut cloned = req.clone();
+    cloned.provider_base_url = base_url;
+    cloned.provider_api_key = api_key;
+    cloned.provider_model = model.to_string();
+    cloned.provider_type = ptype;
+    cloned.provider_headers = headers;
+    Some(cloned)
 }
 
 fn compact_text(text: &str, max_chars: usize) -> String {
@@ -380,13 +521,15 @@ fn apply_clusters(
 struct LlmConsolidation {
     results: Vec<Value>,
     errors: Vec<Value>,
+    model: String,
 }
 
 fn llm_consolidate(req: &TurnRequest, args: &Map<String, Value>) -> Option<LlmConsolidation> {
-    if !llm_consolidation_enabled() {
-        return None;
-    }
-    if req.provider_base_url.trim().is_empty() || req.provider_model.trim().is_empty() {
+    let config = crate::misc_tools::load_model_config_json();
+    let effective_req = resolve_consolidation_request(req, &config)?;
+    if effective_req.provider_base_url.trim().is_empty()
+        || effective_req.provider_model.trim().is_empty()
+    {
         return None;
     }
     let tenant = args
@@ -419,7 +562,7 @@ fn llm_consolidate(req: &TurnRequest, args: &Map<String, Value>) -> Option<LlmCo
     }
     let prompt = build_consolidation_prompt(&entries, threshold, max_clusters, session_scoped);
     let body = json!({
-        "model": req.provider_model,
+        "model": effective_req.provider_model,
         "stream": false,
         "messages": [
             {"role": "system", "content": CONSOLIDATION_SYSTEM_PROMPT},
@@ -427,7 +570,8 @@ fn llm_consolidate(req: &TurnRequest, args: &Map<String, Value>) -> Option<LlmCo
         ]
     })
     .to_string();
-    let outcome = crate::provider::provider_http(req, &body, false, &mut |_, _| {}).ok()?;
+    let outcome =
+        crate::provider::provider_http(&effective_req, &body, false, &mut |_, _| {}).ok()?;
     if outcome.text.trim().is_empty() {
         return None;
     }
@@ -436,8 +580,12 @@ fn llm_consolidate(req: &TurnRequest, args: &Map<String, Value>) -> Option<LlmCo
     if valid.is_empty() && !raw_clusters.is_empty() {
         return None;
     }
-    let (results, errors) = apply_clusters(req, &tenant, &valid, threshold);
-    Some(LlmConsolidation { results, errors })
+    let (results, errors) = apply_clusters(&effective_req, &tenant, &valid, threshold);
+    Some(LlmConsolidation {
+        results,
+        errors,
+        model: effective_req.provider_model,
+    })
 }
 
 pub(crate) fn try_llm_consolidate(
@@ -445,7 +593,11 @@ pub(crate) fn try_llm_consolidate(
     args: &Map<String, Value>,
 ) -> Option<(String, bool)> {
     let outcome = llm_consolidate(req, args)?;
-    let LlmConsolidation { results, errors } = outcome;
+    let LlmConsolidation {
+        results,
+        errors,
+        model,
+    } = outcome;
     if results.is_empty() && !errors.is_empty() {
         return Some((
             json!({
@@ -461,7 +613,7 @@ pub(crate) fn try_llm_consolidate(
         json!({
             "consolidated": results,
             "engine": "llm",
-            "model": req.provider_model,
+            "model": model,
             "errors": errors
         })
         .to_string(),
@@ -470,9 +622,10 @@ pub(crate) fn try_llm_consolidate(
 }
 
 /// `remember_reflect` with LLM distillation: consolidate clusters through the
-/// active Superagent model, then run remember's maintenance pass for pruning
-/// only. The extractive pass is disabled by forcing a cosine threshold of 1.0
-/// so a second, lower-quality consolidation cannot rewrite the same entries.
+/// active preset's consolidation model (or Superagent model), then run remember's
+/// maintenance pass for pruning only. The extractive pass is disabled by forcing
+/// a cosine threshold of 1.0 so a second, lower-quality consolidation cannot
+/// rewrite the same entries.
 pub(crate) fn try_llm_reflect(
     req: &TurnRequest,
     args: &Map<String, Value>,
@@ -485,7 +638,11 @@ pub(crate) fn try_llm_reflect(
         return None;
     }
     let outcome = llm_consolidate(req, args)?;
-    let LlmConsolidation { results, errors } = outcome;
+    let LlmConsolidation {
+        results,
+        errors,
+        model,
+    } = outcome;
     let mut reflect_args = Map::new();
     reflect_args.insert("threshold".to_string(), json!(1.0));
     if let Some(tenant) = args.get("tenant") {
@@ -514,7 +671,7 @@ pub(crate) fn try_llm_reflect(
         json!({
             "consolidated": results,
             "engine": "llm",
-            "model": req.provider_model,
+            "model": model,
             "errors": errors,
             "pruned_count": maintenance.get("pruned_count").cloned().unwrap_or(json!(0)),
             "prunable_later": maintenance.get("prunable_later").cloned().unwrap_or(Value::Null)
@@ -574,6 +731,95 @@ mod tests {
             "rememberLLMConsolidation",
             true
         ));
+    }
+
+    fn base_turn_request() -> TurnRequest {
+        TurnRequest {
+            session_id: "s1".to_string(),
+            workspace: "/tmp".to_string(),
+            client_mode: "tline".to_string(),
+            agent_profile: "default".to_string(),
+            provider_base_url: "https://active.example/v1".to_string(),
+            provider_api_key: "active-key".to_string(),
+            provider_model: "active-model".to_string(),
+            provider_type: "openai".to_string(),
+            provider_error: String::new(),
+            provider_headers: Vec::new(),
+            system_prompt: String::new(),
+            model_limit: 0,
+            working_limit: 0,
+            subagent: None,
+        }
+    }
+
+    #[test]
+    fn resolve_consolidation_request_supports_default_dedicated_and_fallback() {
+        let req = base_turn_request();
+
+        // No override: keeps active Superagent request.
+        let default_cfg = json!({
+            "activePresetId": {"single": "work"},
+            "presets": {"single": [{"id": "work", "name": "Work"}]}
+        });
+        let resolved = resolve_consolidation_request(&req, &default_cfg).unwrap();
+        assert_eq!(resolved.provider_base_url, "https://active.example/v1");
+        assert_eq!(resolved.provider_model, "active-model");
+
+        // Disabled overrides any dedicated model.
+        let disabled_cfg = json!({
+            "activePresetId": {"single": "work"},
+            "providers": [{"id": "mini", "name": "Mini", "provider": "openai", "apiKey": "k-mini", "baseUrl": "https://mini.example/v1"}],
+            "presets": {"single": [{
+                "id": "work",
+                "name": "Work",
+                "rememberLLMConsolidation": false,
+                "rememberLLMConsolidationModel": {"providerProfileId": "mini", "model": "gpt-4o-mini"}
+            }]}
+        });
+        assert!(resolve_consolidation_request(&req, &disabled_cfg).is_none());
+
+        // Dedicated profile + model overrides URL, key, model, and provider type.
+        let dedicated_cfg = json!({
+            "activePresetId": {"single": "work"},
+            "providers": [{"id": "mini", "name": "Mini", "provider": "anthropic", "apiKey": "k-mini", "baseUrl": "https://mini.example/v1"}],
+            "presets": {"single": [{
+                "id": "work",
+                "name": "Work",
+                "rememberLLMConsolidation": true,
+                "rememberLLMConsolidationModel": {"providerProfileId": "mini", "model": "claude-haiku"}
+            }]}
+        });
+        let dedicated = resolve_consolidation_request(&req, &dedicated_cfg).unwrap();
+        assert_eq!(dedicated.provider_base_url, "https://mini.example/v1");
+        assert_eq!(dedicated.provider_api_key, "k-mini");
+        assert_eq!(dedicated.provider_model, "claude-haiku");
+        assert_eq!(dedicated.provider_type, "anthropic");
+
+        // Model override without providerProfileId keeps active provider credentials.
+        let model_only_cfg = json!({
+            "activePresetId": {"single": "work"},
+            "presets": {"single": [{
+                "id": "work",
+                "name": "Work",
+                "rememberLLMConsolidationModel": {"providerProfileId": "", "model": "small-model"}
+            }]}
+        });
+        let model_only = resolve_consolidation_request(&req, &model_only_cfg).unwrap();
+        assert_eq!(model_only.provider_base_url, "https://active.example/v1");
+        assert_eq!(model_only.provider_api_key, "active-key");
+        assert_eq!(model_only.provider_model, "small-model");
+
+        // Missing dedicated profile falls back cleanly to None (extractive).
+        let missing_cfg = json!({
+            "activePresetId": {"single": "work"},
+            "providers": [],
+            "presets": {"single": [{
+                "id": "work",
+                "name": "Work",
+                "rememberLLMConsolidationModel": {"providerProfileId": "gone", "model": "gpt-4o-mini"}
+            }]}
+        });
+        assert!(resolve_consolidation_request(&req, &missing_cfg).is_none());
     }
 
     #[test]

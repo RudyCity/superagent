@@ -943,7 +943,9 @@
     window.__TAURI__?.event?.listen?.("desktop-server-start-failed", refresh);
     window.__TAURI__?.event?.listen?.("desktop-server-stop-failed", refresh);
     window.addEventListener("focus", () => { void refresh(true); });
-    window.setInterval(refresh, 15000);
+    window.setInterval(() => {
+      if (!document.hidden) void refresh();
+    }, 15000);
     void refresh();
   }
   // Reuse the same fixed source-to-tab registry for ephemeral Tray feedback.

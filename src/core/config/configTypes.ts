@@ -30,6 +30,12 @@ export interface JSONModelPreset<T> {
    * remember's extractive consolidation for this preset.
    */
   rememberLLMConsolidation?: boolean;
+  /**
+   * Optional dedicated provider/model override for LLM-assisted
+   * `remember_consolidate` when `rememberLLMConsolidation` is not false.
+   * When omitted or missing `model`, the active Superagent model is used.
+   */
+  rememberLLMConsolidationModel?: TierModelConfig;
   models: T;
 }
 

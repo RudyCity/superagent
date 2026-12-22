@@ -193,6 +193,50 @@ export interface CoreColdAuditResult {
   version: 1; port: number; snapshot: CoreColdSnapshot; assessment: CoreColdAssessment;
   note: "READ_ONLY_NO_REPLAY_NO_FILE_CLEANUP";
 }
+async function probeDirectNativeOwner(port: number): Promise<boolean> {
+  const root = getRootConfigDir();
+  for (const name of [`server-info-${port}.json`, "server-info.json"]) {
+    let token = "";
+    try {
+      const file = path.join(root, name);
+      const stat = fs.lstatSync(file);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 16_384) continue;
+      const raw = JSON.parse(fs.readFileSync(file, "utf8")) as {
+        port?: number; pid?: number; startedAt?: number; authToken?: string;
+      };
+      if (raw.port !== undefined && Number(raw.port) !== port) continue;
+      if (typeof raw.authToken !== "string" || !raw.authToken) continue;
+      if (typeof raw.pid === "number" && raw.pid > 0) {
+        if (!pidAlive(raw.pid)) continue;
+        if (process.platform === "win32" && typeof raw.startedAt === "number" && raw.startedAt > 0) {
+          if (verifyWindowsProcessBirth(raw.pid, raw.startedAt) === "mismatch") continue;
+        }
+      }
+      token = raw.authToken;
+    } catch { continue; }
+    if (!token) continue;
+    const online = await new Promise<boolean>(resolve => {
+      const req = http.get({
+        host: "127.0.0.1", port, path: "/api/status",
+        headers: { Authorization: "Bearer " + token }, timeout: 1000,
+      }, res => {
+        const parts: Buffer[] = []; let size = 0;
+        res.on("data", (chunk: Buffer) => { size += chunk.length; if (size > 8192) req.destroy(); else parts.push(chunk); });
+        res.once("end", () => {
+          try {
+            const payload = JSON.parse(Buffer.concat(parts).toString("utf8")) as { status?: string };
+            resolve(res.statusCode === 200 && payload.status === "online");
+          } catch { resolve(false); }
+        });
+      });
+      req.once("timeout", () => req.destroy());
+      req.once("error", () => resolve(false));
+    });
+    if (online) return true;
+  }
+  return false;
+}
+
 export async function auditCoreColdStart(port: number): Promise<CoreColdAuditResult> {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid cold boot audit port");
   let ownerOnline = false;
@@ -200,6 +244,9 @@ export async function auditCoreColdStart(port: number): Promise<CoreColdAuditRes
     const owner = await requestCoreSupervisor("status", port, 1200);
     ownerOnline = owner.publicPort === port && owner.supervisorPid > 0 && owner.active.pid > 0;
   } catch {}
+  if (!ownerOnline) {
+    ownerOnline = await probeDirectNativeOwner(port);
+  }
   const foreignListenerDetected = !ownerOnline && await openLocalTcp(port);
   const home = getRootConfigDir();
   const checkpointPath = coreCheckpointPath(port);

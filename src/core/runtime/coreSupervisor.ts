@@ -1036,6 +1036,7 @@ export async function runCoreSupervisor(
           } catch (error) {
             // A crash before this write leaves a PENDING receipt. Recovery
             // refuses silent retries; an operator must reconcile the outcome.
+            console.error("[Core supervisor] Lifecycle operation failed:", action, error);
             lifecycleLedger.fail(id, "CORE_OPERATION_FAILED");
             throw error;
           }
@@ -1423,11 +1424,15 @@ export async function handleCoreCliCommand(argv: string[]): Promise<void> {
     const idx = argv.indexOf("--client-mode");
     const mode = idx < 0 ? undefined : argv[idx + 1];
     if (mode !== undefined && mode !== "tline" && mode !== "chrome-extension") throw new Error("Invalid --client-mode");
-    const { runCoreBoot } = await import("./coreBoot.js");
+    const { runCoreBoot, shouldUseNativeCoreBoot } = await import("./coreBoot.js");
+    const { resolveNativeCoreBinary } = await import("./nativeCoreSpawn.js");
     const result = await runCoreBoot({ port, clientMode: mode });
-    // start/recover binds a long-lived process: keep it running just as the
-    // standalone core start/recover commands do. Already-running is a no-op.
-    if (result === "recovered" || result === "started" || result === "cold_started") await new Promise<void>(() => {});
+    // In-process TS supervisor/guardian stays alive in this process. When native
+    // Core was launched detached, this CLI wrapper has finished and must exit.
+    const keepsProcessAlive = result === "recovered" ||
+      ((result === "started" || result === "cold_started") &&
+        !shouldUseNativeCoreBoot(Boolean(resolveNativeCoreBinary())));
+    if (keepsProcessAlive) await new Promise<void>(() => {});
     return;
   }
   if (action === "guard-status") {

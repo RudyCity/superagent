@@ -25,10 +25,6 @@ export const newCommand: SlashCommand = {
     const sessionFilePath = ctx.agent?.getCurrentHistoryFilePath() || "";
     if (sessionFilePath) {
       deleteCheckpointsForSession(sessionFilePath).catch(() => {});
-      // Clean up global knowledge entries from this session
-      import("../pinnedKnowledge.js").then(({ removeSessionFromKnowledge }) => {
-        removeSessionFromKnowledge(sessionFilePath);
-      }).catch(() => {});
     }
 
     // ── 1. Keep running background tasks ──────────────────
@@ -138,10 +134,6 @@ export const helpCommand: SlashCommand = {
         "                    Usage: /search-history <query> [--all] [--debug]",
         "                    --all: search across ALL sessions/projects",
         "                    --debug: show live AI matching step-by-step logs",
-        "  /knowledge - Browse & search global pinned knowledge (shortcut: /k)",
-        "               Usage: /knowledge [query|projects|list]",
-        "               Pins from all sessions are stored in a global store",
-        "               AI agents can access via search_pinned_knowledge & load_pinned_session tools",
         "  /clear    - Clear conversation history",
         "  /compact          - Show conversation summary and ContextManager status",
         "  /compact preview  - Show goal, pending work, and retention layers (dry run)",
@@ -152,9 +144,6 @@ export const helpCommand: SlashCommand = {
         "  /compact benchmark - Dry-run reduction and continuity quality test",
         "  /context          - Show context window, working set, calibration and last compaction",
         "  /compaction-history - View compaction audit trail (shortcut: /ch)",
-        "  /pin      - Pin important messages (full content + agent tag stored)",
-        "              Usage: /pin [index|last|unpin <idx>|list|list-messages|view <idx>|tag <idx> <label>]",
-        "              Note: Use /pin list-messages to see correct indexes",
         "  /checkpoint - Manage checkpoints to save/restore conversation state",
         "                Usage: /checkpoint [list|restore <id>|<name>]",
         "  /history    - Manage SQLite database (export, backup, migrate)",

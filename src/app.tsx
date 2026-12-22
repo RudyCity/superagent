@@ -1095,7 +1095,7 @@ export function App({
         const isSelectionStep = 
           (activeWizard.type === "exit_confirm") ||
           (activeWizard.type === "login" && (activeWizard.step === 1 || activeWizard.step === 2 || activeWizard.step === 6 || activeWizard.step === 7 || activeWizard.step === 10 || activeWizard.step === 15 || activeWizard.step === 17)) ||
-          (activeWizard.type === "model" && (activeWizard.step === 1 || activeWizard.step === 2 || activeWizard.step === 3 || activeWizard.step === 4 || activeWizard.step === 15 || activeWizard.step === 22 || activeWizard.step === 23 || activeWizard.step === 24 || activeWizard.step === 25 || activeWizard.step === 30 || activeWizard.step === 32 || activeWizard.step === 33 || activeWizard.step === 34 || activeWizard.step === 35 || activeWizard.step === 40 || activeWizard.step === 41 || activeWizard.step === 50)) ||
+          (activeWizard.type === "model" && (activeWizard.step === 1 || activeWizard.step === 2 || activeWizard.step === 3 || activeWizard.step === 4 || activeWizard.step === 15 || activeWizard.step === 22 || activeWizard.step === 23 || activeWizard.step === 24 || activeWizard.step === 25 || activeWizard.step === 26 || activeWizard.step === 30 || activeWizard.step === 32 || activeWizard.step === 33 || activeWizard.step === 34 || activeWizard.step === 35 || activeWizard.step === 36 || activeWizard.step === 40 || activeWizard.step === 41 || activeWizard.step === 50)) ||
           (activeWizard.type === "permission") ||
           (activeWizard.type === "question" && wizardOptions.length > 0) ||
           (activeWizard.type === "workspace" && wizardOptions.length > 0);
@@ -1945,26 +1945,6 @@ export function App({
         return filterSuggestions(compactSuggestions, currentInput);
       }
 
-      if (mainCommand === "/pin") {
-        const pinSuggestions = [
-          `${mainCommand} list`,
-          `${mainCommand} list-messages`,
-          `${mainCommand} last`,
-          `${mainCommand} view`,
-          `${mainCommand} tag`,
-          `${mainCommand} unpin`
-        ];
-        return filterSuggestions(pinSuggestions, currentInput);
-      }
-
-      if (mainCommand === "/knowledge") {
-        const knowledgeSuggestions = [
-          `${mainCommand} list`,
-          `${mainCommand} projects`
-        ];
-        return filterSuggestions(knowledgeSuggestions, currentInput);
-      }
-
       if (mainCommand === "/search-history") {
         const shSuggestions = [
           `${mainCommand} --all`
@@ -2151,6 +2131,7 @@ export function App({
       if (activeWizard.step === 20) return "Type preset name and press Enter (or type 'back' to go back)...";
       if (activeWizard.step === 21) return "Type preset description and press Enter (or type 'back' to go back)...";
       if (activeWizard.step === 22 || activeWizard.step === 32) return "Select tier option using arrows and Enter...";
+      if (activeWizard.step === 26 || activeWizard.step === 36) return "Select Remember LLM Consolidation option using arrows and Enter...";
       if (activeWizard.step === 23 || activeWizard.step === 33) return "Select provider using arrows and Enter...";
       if (activeWizard.step === 3 || activeWizard.step === 25 || activeWizard.step === 35) return "🔍 Search profiles (type to filter, arrows to navigate, Enter to select)...";
       if (activeWizard.step === 15 || activeWizard.step === 24 || activeWizard.step === 34) return "🔍 Search models (type to filter, arrows to navigate, Enter to select)...";
@@ -2901,6 +2882,7 @@ export function App({
       sigintHandler = handleSigint;
 
       agent.loadHistory(autoResume)
+        .then(() => true)
         .catch((err: any) => {
           // A chat that belongs to another workspace is refused rather than
           // opened into this one. Show the reason and continue with a new chat.
@@ -2912,9 +2894,20 @@ export function App({
           // instead of resolving the same foreign session ID again.
           (agent as any).sessionId = undefined;
           (agent as any).currentHistoryFilePath = undefined;
-          return agent.loadHistory(false);
+          return agent.loadHistory(false)
+            .then(() => true)
+            .catch((retryErr: any) => {
+              if (!cancelled) {
+                setLines((prev) => [
+                  ...prev,
+                  { type: "error", content: `Failed to initialize session: ${retryErr?.message || String(retryErr)}`, timestamp: Date.now() },
+                ]);
+              }
+              return false;
+            });
         })
-        .then(() => {
+        .then((loaded: boolean) => {
+        if (!loaded || cancelled) return;
         const sessionPath = agent.getCurrentHistoryFilePath();
         onSessionPath?.(sessionPath);
         if (sessionPath) {
@@ -3111,15 +3104,11 @@ export function App({
       const msgBefore = payload.messagesBefore ?? 0;
       const msgAfter = payload.messagesAfter ?? 0;
       const reducedPct = before > 0 ? Math.round((saved / before) * 100) : 0;
-      const usedFallback = (payload.metadata as any)?.usedFallback === true;
       const qScore = (payload.metadata as any)?.quality?.score;
       const qNote = typeof qScore === "number" ? `, quality ${qScore}/100` : "";
-      const fallbackNote = usedFallback
-        ? " (⚠️ heuristic fallback — lower quality, LLM unavailable)"
-        : "";
       addLine({
         type: "system",
-        content: `🧹 Context auto-compacted via "${strategy}": ${msgBefore}→${msgAfter} messages, ${before.toLocaleString()}→${after.toLocaleString()} tokens (saved ${saved.toLocaleString()} / ${reducedPct}%${qNote})${fallbackNote}`,
+        content: `🧹 Context auto-compacted via "${strategy}": ${msgBefore}→${msgAfter} messages, ${before.toLocaleString()}→${after.toLocaleString()} tokens (saved ${saved.toLocaleString()} / ${reducedPct}%${qNote})`,
         timestamp: Date.now(),
       });
     };

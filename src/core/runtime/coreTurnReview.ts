@@ -98,6 +98,7 @@ export interface AutoCureResult {
   resolved: string[];
   failures: Array<{ turnId: string; error: string }>;
   backupRoot: string | null;
+  skippedReason?: string;
 }
 export interface ReclaimOrphanedTurnInput {
   turnId: string;
@@ -496,10 +497,145 @@ export async function reclaimOrphanedRunningTurn(
   }
 }
 
+function hasDeadOwnerGateError(snapshot: {
+  ownerOnline: boolean;
+  foreignListenerDetected: boolean;
+  discoveryPresent: boolean;
+  discoveryStale?: boolean;
+  guardianLeasePresent: boolean;
+  guardianLeaseStale?: boolean;
+  workers: string;
+}): string | null {
+  if (snapshot.ownerOnline) return "OWNER_ONLINE";
+  if (snapshot.foreignListenerDetected) return "UNKNOWN_LISTENER";
+  if (snapshot.discoveryPresent && snapshot.discoveryStale !== true) return "SUPERVISOR_EVIDENCE_LIVE";
+  if (snapshot.guardianLeasePresent && snapshot.guardianLeaseStale !== true) return "GUARDIAN_ACTIVE";
+  if (snapshot.workers === "verified_alive") return "WORKERS_ALIVE";
+  if (snapshot.workers === "unknown") return "WORKER_EVIDENCE_UNKNOWN";
+  return null;
+}
+
 /**
- * Auto-cure only closes `recoverable` turns that never started. Those turns have
- * no execution evidence, so cancelling them cannot hide a tool side effect.
- * Interrupted turns always require an explicit operator decision.
+ * Self-healing cold-boot reconciler: when the cold-start audit proves that no
+ * Core owner, live supervisor, guardian lease, foreign listener, or checkpoint
+ * worker is active on `port`, automatically closes orphaned turns without
+ * replaying any tool or message:
+ * - never-started `recoverable` (`started_at IS NULL`) -> `cancelled`
+ * - all other orphaned states (`accepted|queued|recoverable|running|interrupted`) -> `failed`
+ * Every row is backed up under `recovery-evidence` and recorded in the audit log.
+ * Refuses to touch any row if ownership is live or uncertain.
+ */
+export async function autoReconcileColdBootTurns(
+  port: number,
+  reason = "auto-reconcile: Core stopped with no live owner; no work was replayed",
+): Promise<AutoCureResult> {
+  const evidence = await auditCoreColdStart(port);
+  const gateError = hasDeadOwnerGateError(evidence.snapshot);
+  if (gateError) {
+    return { resolved: [], failures: [], backupRoot: null, skippedReason: gateError };
+  }
+
+  const ownerEvidence = {
+    decision: evidence.assessment.decision,
+    reasons: evidence.assessment.reasons,
+    workers: evidence.snapshot.workers,
+    ownerOnline: evidence.snapshot.ownerOnline,
+    foreignListenerDetected: evidence.snapshot.foreignListenerDetected,
+    discoveryStale: evidence.snapshot.discoveryStale === true,
+    guardianLeaseStale: evidence.snapshot.guardianLeaseStale === true,
+  };
+
+  const db = openConnection(false);
+  if (!db) return { resolved: [], failures: [], backupRoot: null };
+  let rows: ChatTurnRow[] = [];
+  try {
+    rows = db
+      .prepare(
+        "SELECT * FROM chat_turns WHERE NOT (" + RESOLVED_CHAT_TURN_SQL +
+          ") ORDER BY created_at ASC, rowid ASC LIMIT ?",
+      )
+      .all(MAX_LISTED_TURNS) as ChatTurnRow[];
+  } catch {
+    return { resolved: [], failures: [], backupRoot: null };
+  } finally {
+    db.close();
+  }
+  if (rows.length === 0) return { resolved: [], failures: [], backupRoot: null };
+
+  const resolved: string[] = [];
+  const failures: AutoCureResult["failures"] = [];
+  for (const candidate of rows) {
+    const newState: "cancelled" | "failed" =
+      candidate.state === "recoverable" && candidate.started_at === null ? "cancelled" : "failed";
+    const rowReason = newState === "cancelled"
+      ? "auto-reconcile: recoverable turn never started; no execution evidence"
+      : reason.trim().slice(0, 500) || "auto-reconcile: Core stopped with no live owner; no work was replayed";
+    const conn = openConnection(false);
+    if (!conn) {
+      failures.push({ turnId: candidate.turn_id, error: "CORE_TURN_REVIEW_NO_HISTORY_DB" });
+      continue;
+    }
+    const reviewedAt = Date.now();
+    try {
+      conn.exec("BEGIN IMMEDIATE");
+      const current = conn.prepare("SELECT * FROM chat_turns WHERE turn_id = ?").get(candidate.turn_id) as
+        | ChatTurnRow
+        | undefined;
+      if (!current || (current.state !== candidate.state)) {
+        conn.exec("ROLLBACK");
+        continue;
+      }
+      writeTurnReviewBackup(current, {
+        newState,
+        kind: "core-turn-reclaim",
+        reason: rowReason,
+        reviewedAt,
+        ownerEvidence,
+      });
+      const errorNote = ("Auto-reconciled on cold boot (" + rowReason + ")").slice(0, 500);
+      const changes = Number(
+        conn
+          .prepare(
+            `UPDATE chat_turns SET state = ?, error = ?, updated_at = ?,
+               finished_at = COALESCE(finished_at, ?)
+             WHERE turn_id = ? AND state = ?`,
+          )
+          .run(newState, errorNote, reviewedAt, reviewedAt, current.turn_id, current.state).changes ?? 0,
+      );
+      if (changes !== 1) throw new Error("CORE_TURN_REVIEW_RACE");
+      conn.exec("COMMIT");
+      appendReviewAudit({
+        action: "auto_reconcile_cold_boot",
+        turnId: current.turn_id,
+        sessionId: current.session_id,
+        workspace: current.workspace,
+        clientMode: current.client_mode,
+        previousState: current.state,
+        newState,
+        reason: rowReason,
+        reviewedAt,
+        messageDigest: current.digest,
+        operator: "auto-cold-boot",
+        ownerEvidence,
+      });
+      resolved.push(current.turn_id);
+    } catch (error) {
+      try { conn.exec("ROLLBACK"); } catch {}
+      failures.push({ turnId: candidate.turn_id, error: (error as Error).message });
+    } finally {
+      conn.close();
+    }
+  }
+  return {
+    resolved,
+    failures,
+    backupRoot: resolved.length > 0 ? path.join(getRootConfigDir(), "recovery-evidence") : null,
+  };
+}
+
+/**
+ * Legacy synchronous helper kept for explicit callers/tests: closes only
+ * `recoverable` turns that never started. Prefer `autoReconcileColdBootTurns(port)`.
  */
 export function autoResolveNeverStartedTurns(): AutoCureResult {
   const db = openConnection(false);

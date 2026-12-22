@@ -747,6 +747,17 @@ struct SnapshotEnvelope {
     mac: String,
 }
 
+/// Stable issuer-scoped state directory (parity with TS `issuerOAuthStateDir`):
+/// `<config_dir>/mcp-oauth/issuer-<sha256(normalized_issuer)[..16]>`.
+/// Different issuers (e.g. rotating Cloudflare Quick Tunnel hostnames) never share state.
+pub fn issuer_oauth_state_dir(config_dir: &Path, issuer: &str) -> PathBuf {
+    let normalized = issuer.trim().trim_end_matches('/');
+    let digest = sha256_hex(normalized);
+    config_dir
+        .join("mcp-oauth")
+        .join(format!("issuer-{}", &digest[..16]))
+}
+
 impl DurableOAuthStore {
     pub fn load(profile_dir: &Path, issuer: &str) -> Result<Self, String> {
         let issuer_ok = {

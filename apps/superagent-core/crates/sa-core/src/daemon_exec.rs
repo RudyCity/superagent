@@ -14,6 +14,8 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use chrono::{Datelike, Local, TimeZone, Timelike};
@@ -37,7 +39,7 @@ const DEFAULT_HEADLESS_ALLOWED_TOOLS: &[&str] = &[
     "inspect_port", "find_process", "get_remote_service_status", "list_tools", "describe_tool",
     "read_shared_memory", "remember_recall", "remember_recall_multi_hop", "remember_list",
     "remember_get", "remember_stats", "remember_doctor", "remember_audit", "search_history",
-    "inspect_session", "query_history", "search_pinned_knowledge", "load_pinned_session",
+    "inspect_session", "query_history",
     "list_skills", "get_skill",
     "get_tools", "describe_tools",
 ];
@@ -4363,6 +4365,7 @@ fn skl_node_syntax_with_kind(script: &str, target: &str, kind: i32) -> Result<()
 
 fn skl_node_syntax_inner(script: &str, target: &str, kind: Option<String>) -> Result<(), String> {
     let mut cmd = std::process::Command::new("node");
+    crate::exec_helpers::hide_console(&mut cmd);
     cmd.arg("-e").arg(script).arg(target);
     if let Some(k) = kind {
         cmd.arg(k);
@@ -6948,6 +6951,7 @@ fn tick_once(cfg: &DaemonExecConfig, last_executed: &mut HashMap<String, String>
     }
     if due_jobs.len() <= 1 {
         for (job_id, name) in due_jobs {
+            let _guard = ActiveJobGuard::enter();
             if let Err(e) = execute_job(&mut store, &job_id, &cfg.db_path, port, &token) {
                 store.log(&format!("Job {name} execution error: {e}"));
             }
@@ -6962,6 +6966,7 @@ fn tick_once(cfg: &DaemonExecConfig, last_executed: &mut HashMap<String, String>
                 let db_path = cfg.db_path.clone();
                 let tok = token.clone();
                 s.spawn(move || {
+                    let _guard = ActiveJobGuard::enter();
                     let mut worker_store = JobStore::new(&config_dir);
                     worker_store.load();
                     if let Err(e) = execute_job(&mut worker_store, job_id, &db_path, port, &tok) {
@@ -6971,6 +6976,106 @@ fn tick_once(cfg: &DaemonExecConfig, last_executed: &mut HashMap<String, String>
             }
         });
     }
+}
+
+static ACTIVE_JOBS: AtomicUsize = AtomicUsize::new(0);
+
+struct ActiveJobGuard;
+impl ActiveJobGuard {
+    fn enter() -> Self {
+        ACTIVE_JOBS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+impl Drop for ActiveJobGuard {
+    fn drop(&mut self) {
+        ACTIVE_JOBS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub fn scheduler_active_jobs_count() -> usize {
+    ACTIVE_JOBS.load(Ordering::SeqCst)
+}
+
+static INPROC_SCHEDULER: OnceLock<Mutex<Option<Arc<AtomicBool>>>> = OnceLock::new();
+
+fn scheduler_slot() -> &'static Mutex<Option<Arc<AtomicBool>>> {
+    INPROC_SCHEDULER.get_or_init(|| Mutex::new(None))
+}
+
+pub fn scheduler_is_running() -> bool {
+    let Ok(guard) = scheduler_slot().lock() else {
+        return false;
+    };
+    guard.as_ref().is_some_and(|stop| !stop.load(Ordering::SeqCst))
+}
+
+pub fn scheduler_start(cfg: DaemonExecConfig) -> bool {
+    let Ok(mut guard) = scheduler_slot().lock() else {
+        return false;
+    };
+    if guard.as_ref().is_some_and(|stop| !stop.load(Ordering::SeqCst)) {
+        return true;
+    }
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let worker_stop = Arc::clone(&stop_flag);
+    let tick_ms = cfg.tick_ms.max(500) as u64;
+    let spawned = std::thread::Builder::new()
+        .name("sa-core-scheduler".into())
+        .spawn(move || {
+            let mut store = JobStore::new(&cfg.config_dir);
+            store.load();
+            store.log(&format!("In-process Core scheduler started. Ticking every {tick_ms}ms"));
+            let mut last_executed: HashMap<String, String> = HashMap::new();
+            while !worker_stop.load(Ordering::SeqCst) {
+                tick_once(&cfg, &mut last_executed);
+                let mut waited = 0u64;
+                while waited < tick_ms && !worker_stop.load(Ordering::SeqCst) {
+                    let step = (tick_ms - waited).min(250);
+                    std::thread::sleep(Duration::from_millis(step));
+                    waited += step;
+                }
+            }
+            let mut end_store = JobStore::new(&cfg.config_dir);
+            end_store.load();
+            end_store.log("In-process Core scheduler stopped.");
+            if let Ok(mut slot) = scheduler_slot().lock() {
+                if slot.as_ref().is_some_and(|s| Arc::ptr_eq(s, &worker_stop)) {
+                    *slot = None;
+                }
+            }
+        });
+    if spawned.is_ok() {
+        *guard = Some(stop_flag);
+        true
+    } else {
+        false
+    }
+}
+
+pub fn scheduler_stop() -> bool {
+    let Ok(mut guard) = scheduler_slot().lock() else {
+        return false;
+    };
+    if let Some(stop_flag) = guard.take() {
+        stop_flag.store(true, Ordering::SeqCst);
+        true
+    } else {
+        false
+    }
+}
+
+pub fn scheduler_run_job(cfg: &DaemonExecConfig, job_id: &str) -> Result<Value, String> {
+    let _guard = ActiveJobGuard::enter();
+    let (port, token) = resolve_endpoint(cfg);
+    let mut store = JobStore::new(&cfg.config_dir);
+    store.load();
+    let outcome = execute_job(&mut store, job_id, &cfg.db_path, port, &token)?;
+    Ok(json!({
+        "success": outcome.success,
+        "output": outcome.output,
+        "error": outcome.error,
+    }))
 }
 
 pub fn run_exec_subcommand(args: &[String], cfg: &DaemonExecConfig) -> i32 {

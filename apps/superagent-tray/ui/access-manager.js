@@ -3375,14 +3375,21 @@
         void refreshPendingRuleRequests();
         void refreshDesktopUiSessionRequests();
       });
-      window.__TAURI__?.event?.listen?.("access-manager://focus-request-center", () => {
+      const focusListenerPromise = window.__TAURI__?.event?.listen?.("access-manager://focus-request-center", () => {
         setActiveTab("requests");
         void refreshMcpRequests();
         void refreshPendingRuleRequests();
         void refreshDesktopUiSessionRequests();
       });
+      if (focusListenerPromise && typeof focusListenerPromise.then === "function") {
+        Promise.resolve(focusListenerPromise).then(() => {
+          window.__TAURI__?.core?.invoke?.("tray_mark_ui_events_ready", {
+            events: ["access-manager://focus-request-center"],
+          }).catch(() => {});
+        }, () => {});
+      }
       const refreshRequestsIfVisible = () => {
-        if (document.visibilityState === "hidden") return;
+        if (document.hidden || document.visibilityState === "hidden") return;
         const pane = $("access-pane-requests");
         if (state.activeTab !== "requests" || !pane || pane.hidden) return;
         void refreshMcpRequests({ queueIfBusy: true });

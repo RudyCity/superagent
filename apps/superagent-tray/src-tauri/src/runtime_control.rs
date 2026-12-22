@@ -42,7 +42,7 @@ fn read_private(path: &Path, max_bytes: u64) -> Result<Value, String> {
         .map_err(|_| "Owner registration has invalid JSON".into())
 }
 
-fn owned_pid(pid: u32, created_at: u64) -> bool {
+pub(crate) fn owned_pid(pid: u32, created_at: u64) -> bool {
     if pid == 0 || created_at == 0 {
         return false;
     }
@@ -52,6 +52,9 @@ fn owned_pid(pid: u32, created_at: u64) -> bool {
         return false;
     };
     let birth_ms = process.start_time().saturating_mul(1000);
+    if birth_ms == 0 {
+        return false;
+    }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);

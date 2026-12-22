@@ -16,14 +16,31 @@ import { resolveProfileFromPicker, fetchModelsForProvider, getFallbackModels, re
 
 const REMEMBER_LLM_CONSOLIDATION_OPTIONS = [
   "1. Enabled (use active Superagent model)",
-  "2. Disabled (extractive only)",
+  "2. Choose dedicated model...",
+  "3. Disabled (extractive only)",
   "< Back",
 ];
 
-function rememberLLMConsolidationFromChoice(value: string): boolean | null {
+type ConsolidationMode = "active" | "custom" | "disabled";
+
+function consolidationStateFromData(data: Record<string, string>): { enabled: boolean; model: string } {
+  return {
+    enabled: data.presetRememberLLMConsolidation !== "false",
+    model: (data.presetRememberLLMConsolidationModel || "").trim(),
+  };
+}
+
+function formatConsolidationSummary(data: Record<string, string>): string {
+  const { enabled, model } = consolidationStateFromData(data);
+  if (!enabled) return "DISABLED (extractive)";
+  return model ? `ENABLED (${model})` : "ENABLED (active Superagent model)";
+}
+
+function rememberLLMConsolidationModeFromChoice(value: string): ConsolidationMode | null {
   const lower = value.trim().toLowerCase();
-  if (lower.startsWith("1") || lower === "on" || lower === "yes" || lower === "enabled" || lower === "true") return true;
-  if (lower.startsWith("2") || lower === "off" || lower === "no" || lower === "disabled" || lower === "false") return false;
+  if (lower.startsWith("1") || lower === "on" || lower === "yes" || lower === "active" || lower === "enabled" || lower === "true") return "active";
+  if (lower.startsWith("2") || lower.includes("dedicated") || lower.includes("custom") || lower === "model") return "custom";
+  if (lower.startsWith("3") || lower === "off" || lower === "no" || lower === "disabled" || lower === "false") return "disabled";
   return null;
 }
 
@@ -53,7 +70,10 @@ export async function handlePresetStep(
     modeLabel: string;
     now: number;
     syncContextManagerModel: (modelName: string, limit: number) => void;
-    getPresetOptionsList: (models: Record<string, string>) => string[];
+    getPresetOptionsList: (
+      models: Record<string, string>,
+      consolidation?: { enabled?: boolean; model?: string },
+    ) => string[];
     getStep1Options: () => string[];
     getProfilePickerOptions: (providerType: string) => string[];
     cleanFetchUrl: (url: string | undefined) => string;
@@ -192,25 +212,79 @@ export async function handlePresetStep(
       setInput("");
       return true;
     }
+    const nextData = {
+      ...data,
+      presetDescription: desc,
+      presetModels: JSON.stringify({}),
+      presetRememberLLMConsolidation: "true",
+      presetRememberLLMConsolidationModel: "",
+    };
     setActiveWizard({
       type: "model",
-      step: 26,
-      data: {
-        ...data,
-        presetDescription: desc,
-        presetModels: JSON.stringify({}),
-        presetRememberLLMConsolidation: "true",
-      },
+      step: 22,
+      data: nextData,
     });
-    setWizardOptions([...REMEMBER_LLM_CONSOLIDATION_OPTIONS]);
+    setWizardOptions(getPresetOptionsList({}, consolidationStateFromData(nextData)));
     setWizardSelectedIndex(0);
     setInput("");
   } else if (step === 26 || step === 36) {
+    const backStep = step === 26 ? 22 : 32;
+    const models: Record<string, string> = data.presetModels ? JSON.parse(data.presetModels) : {};
     if (value.toLowerCase() === "< back" || value.toLowerCase() === "back") {
-      const backStep = step === 26 ? 21 : 31;
       setActiveWizard({
         type: "model",
         step: backStep,
+        data: { ...data },
+      });
+      setWizardOptions(getPresetOptionsList(models, consolidationStateFromData(data)));
+      setWizardSelectedIndex(0);
+      setInput("");
+      return true;
+    }
+    const mode = rememberLLMConsolidationModeFromChoice(value);
+    if (mode === null) {
+      addLine({
+        type: "error",
+        content: "Invalid choice. Select 1 (Active model), 2 (Dedicated model), or 3 (Disabled).",
+        timestamp: now,
+      });
+      return true;
+    }
+    if (mode === "custom") {
+      const providerStep = step === 26 ? 23 : 33;
+      setActiveWizard({
+        type: "model",
+        step: providerStep,
+        data: {
+          ...data,
+          tier: "consolidation",
+          presetRememberLLMConsolidation: "true",
+        },
+      });
+      setWizardOptions([...MODEL_OVERRIDE_TEMPLATE_LABELS]);
+      setWizardSelectedIndex(0);
+      setInput("");
+      return true;
+    }
+    const nextData =
+      mode === "active"
+        ? { ...data, presetRememberLLMConsolidation: "true", presetRememberLLMConsolidationModel: "" }
+        : { ...data, presetRememberLLMConsolidation: "false" };
+    setActiveWizard({
+      type: "model",
+      step: backStep,
+      data: nextData,
+    });
+    setWizardOptions(getPresetOptionsList(models, consolidationStateFromData(nextData)));
+    setWizardSelectedIndex(0);
+    setInput("");
+  } else if (step === 22 || step === 32) {
+    const models: Record<string, string> = data.presetModels ? JSON.parse(data.presetModels) : {};
+    if (value === "< Back") {
+      const nextStep = step === 22 ? 21 : 31;
+      setActiveWizard({
+        type: "model",
+        step: nextStep,
         data: { ...data },
       });
       setWizardOptions([]);
@@ -218,32 +292,11 @@ export async function handlePresetStep(
       setInput(data.presetDescription || "");
       return true;
     }
-    const enabled = rememberLLMConsolidationFromChoice(value);
-    if (enabled === null) {
-      addLine({
-        type: "error",
-        content: "Invalid choice. Select 1 (Enabled) or 2 (Disabled).",
-        timestamp: now,
-      });
-      return true;
-    }
-    const nextStep = step === 26 ? 22 : 32;
-    const models: Record<string, string> = data.presetModels ? JSON.parse(data.presetModels) : {};
-    setActiveWizard({
-      type: "model",
-      step: nextStep,
-      data: { ...data, presetRememberLLMConsolidation: enabled ? "true" : "false" },
-    });
-    setWizardOptions(getPresetOptionsList(models));
-    setWizardSelectedIndex(0);
-    setInput("");
-  } else if (step === 22 || step === 32) {
-    const models: Record<string, string> = data.presetModels ? JSON.parse(data.presetModels) : {};
-    if (value === "< Back") {
-      const nextStep = step === 22 ? 26 : 36;
+    if (value.includes("Remember LLM Consolidation")) {
+      const consolStep = step === 22 ? 26 : 36;
       setActiveWizard({
         type: "model",
-        step: nextStep,
+        step: consolStep,
         data: { ...data },
       });
       setWizardOptions([...REMEMBER_LLM_CONSOLIDATION_OPTIONS]);
@@ -255,13 +308,14 @@ export async function handlePresetStep(
       const presetName = data.presetName || "";
       const presetDescription = data.presetDescription || "";
       try {
-        const rememberLlmConsolidation = data.presetRememberLLMConsolidation !== "false";
+        const { enabled: rememberLlmConsolidation, model: rememberLlmConsolidationModel } = consolidationStateFromData(data);
         const savedPath = saveModelPreset(
           presetName,
           presetDescription,
           models,
           presetMode,
-          rememberLlmConsolidation
+          rememberLlmConsolidation,
+          rememberLlmConsolidationModel
         );
 
         applyModelPreset(presetName, presetMode, true);
@@ -276,7 +330,7 @@ export async function handlePresetStep(
         const subagentModel = getTierModelWithProvider("single", "subagent") || "(use default)";
         updatedList += `  Single Agent Model: ${singleModel}\n` +
           `  Subagent (depth 2): ${subagentModel}`;
-        updatedList += `\n  Remember LLM consolidation: ${rememberLlmConsolidation ? "ENABLED (active Superagent model)" : "DISABLED (extractive)"}`;
+        updatedList += `\n  Remember LLM consolidation: ${formatConsolidationSummary(data)}`;
 
         const allModels = getAllTierModels("single");
         for (const [key, val] of Object.entries(allModels)) {
@@ -349,7 +403,7 @@ export async function handlePresetStep(
         data: { ...data },
       });
       const models: Record<string, string> = data.presetModels ? JSON.parse(data.presetModels) : {};
-      setWizardOptions(getPresetOptionsList(models));
+      setWizardOptions(getPresetOptionsList(models, consolidationStateFromData(data)));
       setWizardSelectedIndex(0);
       setInput("");
       return true;
@@ -360,7 +414,10 @@ export async function handlePresetStep(
     if (value.toLowerCase().includes("not set")) {
       const tier = data.tier || "";
       const presetModels: Record<string, string> = data.presetModels ? JSON.parse(data.presetModels) : {};
-      if (tier === "subagent") {
+      let nextData: Record<string, string> = { ...data };
+      if (tier === "consolidation") {
+        nextData = { ...nextData, presetRememberLLMConsolidationModel: "" };
+      } else if (tier === "subagent") {
         delete presetModels.MODEL_SINGLE_SUBAGENT;
       } else if (tier === "researcher") {
         delete presetModels.MODEL_SINGLE_SUBAGENT_RESEARCHER;
@@ -381,13 +438,14 @@ export async function handlePresetStep(
       }
 
       const nextStep = step === 23 ? 22 : 32;
+      nextData.presetModels = JSON.stringify(presetModels);
       setActiveWizard({
         type: "model",
         step: nextStep,
-        data: { ...data, presetModels: JSON.stringify(presetModels) },
+        data: nextData,
       });
 
-      setWizardOptions(getPresetOptionsList(presetModels));
+      setWizardOptions(getPresetOptionsList(presetModels, consolidationStateFromData(nextData)));
       setWizardSelectedIndex(0);
       setInput("");
       return true;
@@ -536,6 +594,23 @@ export async function handlePresetStep(
     
     const finalModelName = `${profileName.toLowerCase()}@${modelName}`;
     const presetModels: Record<string, string> = data.presetModels ? JSON.parse(data.presetModels) : {};
+    if (tier === "consolidation") {
+      const nextStep = step === 24 ? 22 : 32;
+      const nextData = {
+        ...data,
+        presetRememberLLMConsolidation: "true",
+        presetRememberLLMConsolidationModel: finalModelName,
+      };
+      setActiveWizard({
+        type: "model",
+        step: nextStep,
+        data: nextData,
+      });
+      setWizardOptions(getPresetOptionsList(presetModels, consolidationStateFromData(nextData)));
+      setWizardSelectedIndex(0);
+      setInput("");
+      return true;
+    }
     const currentOptions = wizardOptions;
 
     setActiveWizard({
@@ -588,6 +663,7 @@ export async function handlePresetStep(
         presetDescription: desc,
         presetModels: JSON.stringify(models),
         presetRememberLLMConsolidation: preset?.rememberLLMConsolidation === false ? "false" : "true",
+        presetRememberLLMConsolidationModel: preset?.rememberLLMConsolidationModel || "",
       },
     });
     setWizardOptions([]);
@@ -612,14 +688,15 @@ export async function handlePresetStep(
     }
     const updatedDesc = desc || data.presetDescription || "";
     const models: Record<string, string> = data.presetModels ? JSON.parse(data.presetModels) : {};
+    const nextData = { ...data, presetDescription: updatedDesc };
     
     setActiveWizard({
       type: "model",
-      step: 36,
-      data: { ...data, presetDescription: updatedDesc }
+      step: 32,
+      data: nextData
     });
 
-    setWizardOptions([...REMEMBER_LLM_CONSOLIDATION_OPTIONS]);
+    setWizardOptions(getPresetOptionsList(models, consolidationStateFromData(nextData)));
     setWizardSelectedIndex(0);
     setInput("");
   } else if (step === 40) {
@@ -756,7 +833,7 @@ export async function handlePresetStep(
       data: { ...data, presetModels: JSON.stringify(presetModels) },
     });
 
-    setWizardOptions(getPresetOptionsList(presetModels));
+    setWizardOptions(getPresetOptionsList(presetModels, consolidationStateFromData(data)));
     setWizardSelectedIndex(0);
     setInput("");
   }

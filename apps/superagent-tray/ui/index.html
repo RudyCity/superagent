@@ -35,8 +35,8 @@
   <script src="./runtime.js" defer></script>
   <script src="./lifecycle.js" defer></script>
   <link rel="stylesheet" href="./lifecycle.css" />
-  <link rel="stylesheet" href="./shutdown-manager.css" />
-  <script src="./shutdown-manager.js" defer></script>
+  <link rel="stylesheet" href="./daemon-manager.css" />
+  <script src="./daemon-manager.js" defer></script>
   <link rel="stylesheet" href="./close-modal.css" />
   <script src="./close-modal.js" defer></script>
   <script src="./settings.js" defer></script>
@@ -181,6 +181,17 @@
             <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
           </svg>
           <span>Runtime Detection</span>
+        </a>
+        <a class="nav-link" href="#daemons" data-page="daemons" id="nav-daemons">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="6" rx="1.5"></rect>
+            <rect x="3" y="14" width="18" height="6" rx="1.5"></rect>
+            <line x1="7" y1="7" x2="7.01" y2="7"></line>
+            <line x1="7" y1="17" x2="7.01" y2="17"></line>
+            <line x1="11" y1="7" x2="17" y2="7"></line>
+            <line x1="11" y1="17" x2="17" y2="17"></line>
+          </svg>
+          <span>Daemon Manager</span>
         </a>
         <a class="nav-link" href="#history" data-page="history" id="nav-history">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -367,6 +378,28 @@
                 <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"></path>
               </svg>
               <span>Scan Runtime</span>
+            </button>
+          </div>
+
+          <!-- Daemon Manager Page Actions -->
+          <div id="actions-daemons" class="action-group" hidden>
+            <button type="button" id="dm-clear-btn" class="button ghost" title="Clear filters, search, and selection">
+              <span>Clear</span>
+            </button>
+            <button type="button" id="dm-clean-stale-btn" class="button ghost" title="Archive all dead/stale daemon registrations safely">
+              <span>Clean Stale</span>
+            </button>
+            <button type="button" id="dm-delete-selected-btn" class="button ghost" title="Archive checked stale/unreachable daemon registrations safely" disabled>
+              <span>Delete Selected</span>
+            </button>
+            <button type="button" id="dm-refresh-btn" class="button ghost" title="Refresh all SuperAgent daemons">
+              <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"></path>
+              </svg>
+              <span>Refresh</span>
+            </button>
+            <button type="button" id="dm-stop-selected-btn" class="button primary dm-danger-btn" title="Safely stop checked daemons" disabled>
+              <span>Stop Selected</span>
             </button>
           </div>
 
@@ -1117,7 +1150,7 @@
                 <div class="op-actions">
                   <button type="button" id="op-lifecycle-prepare" class="button ghost">Prepare plan</button>
                   <button type="button" id="op-lifecycle-execute" class="button primary" disabled>Confirm &amp; execute</button>
-                  <button type="button" id="op-shutdown-open" class="button ghost">Shutdown Manager</button>
+                  <button type="button" id="op-shutdown-open" class="button ghost">Daemon Manager</button>
                   <button type="button" id="op-drain-all" class="button danger" title="One-click drain and stop all background services, Core, tunnels, and daemons">Drain All</button>
                 </div>
                 <p id="op-feedback" class="op-note" role="status" aria-live="polite">No lifecycle operation requested.</p>
@@ -1418,6 +1451,107 @@
             <div class="external-life-inventory-heading"><h3>Scheduled workflows and runs</h3><span id="external-life-run-count">—</span></div>
             <div id="external-life-runs" class="external-life-run-list" aria-live="polite"></div>
           </div>
+        </section>
+      </div>
+
+      <!-- ================= PAGE: DAEMON MANAGER ================= -->
+      <div id="page-daemons" class="page-view" hidden>
+        <section class="dm-container" aria-label="SuperAgent Daemon Manager">
+          <div class="dm-summary-grid">
+            <article class="dm-kpi-card dm-kpi-card-primary">
+              <div class="dm-kpi-head">
+                <span class="dm-kpi-label">Active Daemons</span>
+                <span class="dm-pill" data-tone="online"><span class="dm-pill-dot" aria-hidden="true"></span><span>Live</span></span>
+              </div>
+              <strong id="dm-kpi-active" class="dm-kpi-value">-</strong>
+              <span id="dm-kpi-active-meta" class="dm-kpi-meta">Scanning local runtime…</span>
+            </article>
+            <article class="dm-kpi-card">
+              <div class="dm-kpi-head"><span class="dm-kpi-label">Cores</span></div>
+              <strong id="dm-kpi-core" class="dm-kpi-value">-</strong>
+              <span class="dm-kpi-meta">API &amp; Supervisors</span>
+            </article>
+            <article class="dm-kpi-card">
+              <div class="dm-kpi-head"><span class="dm-kpi-label">MCP &amp; Tunnels</span></div>
+              <strong id="dm-kpi-remote" class="dm-kpi-value">-</strong>
+              <span class="dm-kpi-meta">MCP, Cloudflare, Muse</span>
+            </article>
+            <article class="dm-kpi-card">
+              <div class="dm-kpi-head"><span class="dm-kpi-label">Hosts &amp; CLI</span></div>
+              <strong id="dm-kpi-hosts" class="dm-kpi-value">-</strong>
+              <span class="dm-kpi-meta">Transport, Scheduler, CLI</span>
+            </article>
+          </div>
+
+          <div id="dm-notice" class="dm-notice" role="status" aria-live="polite" hidden></div>
+
+          <section id="dm-progress" class="dm-progress" aria-label="Daemon stop progress" aria-live="polite" hidden>
+            <div class="dm-progress-head">
+              <strong id="dm-progress-title">Stopping daemons…</strong>
+              <button type="button" id="dm-progress-clear" class="dm-row-btn">Dismiss</button>
+            </div>
+            <ol id="dm-progress-steps" class="dm-progress-steps"></ol>
+          </section>
+
+          <section class="dm-panel" aria-label="Daemon inventory">
+            <div class="dm-toolbar">
+              <div id="dm-filter-rail" class="dm-filter-rail" role="group" aria-label="Filter daemons">
+                <button type="button" class="dm-chip active" data-dm-filter="all" aria-pressed="true">
+                  <span>All</span><span id="dm-count-all" class="dm-chip-count">0</span>
+                </button>
+                <button type="button" class="dm-chip" data-dm-filter="active" aria-pressed="false">
+                  <span>Active</span><span id="dm-count-active" class="dm-chip-count">0</span>
+                </button>
+                <button type="button" class="dm-chip" data-dm-filter="core" aria-pressed="false">
+                  <span>Core</span><span id="dm-count-core" class="dm-chip-count">0</span>
+                </button>
+                <button type="button" class="dm-chip" data-dm-filter="remote" aria-pressed="false">
+                  <span>MCP &amp; Tunnels</span><span id="dm-count-remote" class="dm-chip-count">0</span>
+                </button>
+                <button type="button" class="dm-chip" data-dm-filter="hosts" aria-pressed="false">
+                  <span>Hosts &amp; CLI</span><span id="dm-count-hosts" class="dm-chip-count">0</span>
+                </button>
+                <button type="button" class="dm-chip" data-dm-filter="stale" aria-pressed="false">
+                  <span>Stale / Blocked</span><span id="dm-count-stale" class="dm-chip-count">0</span>
+                </button>
+              </div>
+              <label class="dm-search-wrap" aria-label="Search daemons">
+                <svg class="dm-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <circle cx="11" cy="11" r="7"></circle>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+                <input id="dm-search-input" class="dm-search" type="search" placeholder="Search name, PID, port, state…" autocomplete="off" />
+              </label>
+            </div>
+
+            <div class="dm-table-wrap">
+              <table class="dm-table">
+                <thead>
+                  <tr>
+                    <th scope="col" class="dm-col-check">
+                      <input type="checkbox" id="dm-select-all" class="dm-check" aria-label="Select all stoppable or stale daemons" disabled />
+                    </th>
+                    <th scope="col">Daemon</th>
+                    <th scope="col">Type</th>
+                    <th scope="col">Version</th>
+                    <th scope="col">State</th>
+                    <th scope="col">Port</th>
+                    <th scope="col">PID</th>
+                    <th scope="col">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="dm-table-body">
+                  <tr><td colspan="8" class="dm-empty">Click Refresh or open Daemon Manager to scan local daemons.</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="dm-footer">
+              <span id="dm-showing-count">Showing 0 of 0 daemon entries</span>
+              <span id="dm-selected-count">0 selected</span>
+              <span id="dm-last-scan">Not scanned yet</span>
+            </div>
+          </section>
         </section>
       </div>
 
@@ -4216,52 +4350,6 @@
     </div>
   </footer>
 
-  <!-- Native-only Shutdown Manager. -->
-  <div id="shutdown-manager-dialog" class="overlay" hidden>
-    <section class="modal-dialog shutdown-manager" role="dialog" aria-modal="true"
-      aria-labelledby="shutdown-manager-title" aria-describedby="shutdown-manager-description">
-      <header class="modal-header">
-        <div>
-          <h2 id="shutdown-manager-title">Shutdown Manager</h2>
-          <p id="shutdown-manager-description" class="shutdown-description">
-            Select the daemons to close, then click Close Selected.
-          </p>
-        </div>
-        <button type="button" id="shutdown-close" class="icon-button"
-          aria-label="Close Shutdown Manager" title="Close">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none"
-            stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <path d="M6 6l12 12M18 6L6 18"></path>
-          </svg>
-        </button>
-      </header>
-      <div class="modal-body">
-        <div class="shutdown-panel-heading">
-          <h3>Active Daemons</h3>
-          <div class="shutdown-toolbar-actions">
-            <button id="shutdown-select-all" type="button" class="button ghost" disabled>Select all</button>
-            <button id="shutdown-refresh" type="button" class="button ghost">Refresh</button>
-          </div>
-        </div>
-        <div id="shutdown-feedback" class="shutdown-feedback" role="status" aria-live="polite">
-          Loading daemon list...
-        </div>
-        <div id="shutdown-services" class="shutdown-services"
-          role="group" aria-label="Active daemons list"></div>
-        <section id="shutdown-progress" class="shutdown-progress" aria-label="Shutdown progress"
-          aria-live="polite" hidden>
-          <h3 id="shutdown-progress-status">Closing daemons</h3>
-          <ol id="shutdown-progress-steps"></ol>
-        </section>
-      </div>
-      <footer class="modal-footer">
-        <span id="shutdown-selection-count" class="shutdown-selection-count">0 selected</span>
-        <button id="shutdown-cancel" type="button" class="button ghost">Cancel</button>
-        <button id="shutdown-close-selected" type="button" class="button shutdown-danger" disabled>Close Selected</button>
-      </footer>
-    </section>
-  </div>
-
   <!-- Log Detail Modal Dialog -->
   <div id="log-detail-dialog" class="overlay" hidden>
     <div class="modal-dialog modal-large">
@@ -4577,7 +4665,7 @@
               </div>
               <h3 class="close-option-title">Close Complete All Daemon</h3>
             </div>
-            <p class="close-option-desc">Stop all background daemons, shut down the Core supervisor (:7888), clean up MCP processes, and exit completely.</p>
+            <p class="close-option-desc">Stop Core (:7888 &amp; any detached Core), Remember, T-Line backend, MCP, ACP, Daemon CLI, tunnels, and matching background scripts, then exit completely.</p>
             <ul class="close-option-features">
               <li><span class="dot stopped"></span> Core Server Terminated</li>
               <li><span class="dot stopped"></span> Background Daemons Stopped</li>

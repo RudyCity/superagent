@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createCoreWindowsStartupPlan } from "../src/core/runtime/coreWindowsStartup.js";
-import { decideCoreBoot } from "../src/core/runtime/coreBoot.js";
+import { decideCoreBoot, shouldUseNativeCoreBoot } from "../src/core/runtime/coreBoot.js";
 const clean={checkpointPresent:false,discoveryPresent:false,guardianLeasePresent:false,
   verifiedRunningOwner:false,checkpointValid:false,checkpointModeMatches:false,coldResetAllowed:false};
 describe("fail-closed Core login bootstrap",()=>{
@@ -22,6 +22,11 @@ describe("fail-closed Core login bootstrap",()=>{
   });
   it("running authenticated owner always wins",()=>{
     expect(decideCoreBoot({...clean,verifiedRunningOwner:true,coldResetAllowed:true})).toBe("already_running");
+  });
+  it("delegates fresh_guard to native Core unless supervised mode is explicitly requested",()=>{
+    expect(shouldUseNativeCoreBoot(true,{})).toBe(true);
+    expect(shouldUseNativeCoreBoot(true,{SUPERAGENT_CORE_SUPERVISED:"1"})).toBe(false);
+    expect(shouldUseNativeCoreBoot(false,{})).toBe(false);
   });
 });
 describe("Windows startup task planning is safe and opt-in",()=>{

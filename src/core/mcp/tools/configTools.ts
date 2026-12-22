@@ -7,7 +7,7 @@ import { McpToolResult } from "../types.js";
 import { getMcpWorkspacePath } from "./workspaceContext.js";
 import { listSessionsFromDb, loadSessionFromDb } from "../../storage/historySessions.js";
 import { historySearchService } from "../../historySearchService.js";
-import { savePinnedKnowledgeToDb, getAllPinnedKnowledgeFromDb } from "../../storage/historyPinnedKnowledge.js";
+import { saveMemorySnippet, listMemorySnippets } from "../../storage/memoryRepo.js";
 import {
   getSettings,
   getActivePresetId,
@@ -159,9 +159,9 @@ export async function handleMemorySearch(args: any): Promise<McpToolResult> {
     return { content: [{ type: "text", text: "Error: 'query' is required for memory search." }], isError: true };
   }
 
-  const allPinned = getAllPinnedKnowledgeFromDb();
+  const allSnippets = listMemorySnippets();
   const lower = query.toLowerCase();
-  const matched = allPinned
+  const matched = allSnippets
     .filter((p: any) => {
       const content = String(p.content || "").toLowerCase();
       const tag = String(p.tag || "").toLowerCase();
@@ -176,7 +176,7 @@ export async function handleMemorySearch(args: any): Promise<McpToolResult> {
 
   const text = matched
     .map((p: any) => {
-      const dateStr = safeDate(p.pinnedAt || p.timestamp);
+      const dateStr = safeDate(p.timestamp);
       return `[Tag: ${p.tag || "general"} | Saved: ${dateStr}]\n${p.content || ""}`;
     })
     .join("\n\n---\n\n");
@@ -196,15 +196,12 @@ export async function handleMemorySave(args: any): Promise<McpToolResult> {
   const preview = content.length > 100 ? content.slice(0, 100) + "..." : content;
   const id = `mcp_mem_${now}_${Math.random().toString(36).slice(2, 8)}`;
 
-  savePinnedKnowledgeToDb({
+  saveMemorySnippet({
     id,
     content,
     preview,
     tag,
-    role: "assistant",
-    pinnedAt: now,
     timestamp: now,
-    sourceSessionPath: getMcpWorkspacePath(),
     workingDirectory: getMcpWorkspacePath(),
   });
 

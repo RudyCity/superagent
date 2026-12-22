@@ -365,11 +365,12 @@ describe("Tray Overview owner-verified cockpit",()=>{
       x.args.request.action==="restart")).toBe(false);
     expect(h.byId("op-feedback").textContent).toContain("Owner changed since plan");
   });
-  it("reports a rejected native Shutdown Manager open action",async()=>{
+  it("routes Daemon Manager button to the unified daemons page",async()=>{
     const h=mount();await settle();
-    h.uiWindow.__superagentShutdownManagerOpen=()=>Promise.reject(new Error("SHUTDOWN_NATIVE_WINDOW_REQUIRED"));
+    const pages:string[]=[];
+    h.uiWindow.navigateToPage=(page:string)=>{pages.push(page);};
     h.handlers.get("op-shutdown-open:click")?.();await settle();
-    expect(h.byId("op-feedback").textContent).toContain("SHUTDOWN_NATIVE_WINDOW_REQUIRED");
+    expect(pages).toEqual(["daemons"]);
   });
   it("registers native verified-owner CPU/RSS and responsive operation UI",()=>{
     expect(native).toContain("async fn get_overview_owner_metrics()");

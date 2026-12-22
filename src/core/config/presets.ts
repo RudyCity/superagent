@@ -26,6 +26,8 @@ export interface ModelPreset {
   description: string;
   models: Record<string, string>;
   rememberLLMConsolidation?: boolean;
+  /** Optional dedicated `profile@model` override for `remember_consolidate`. */
+  rememberLLMConsolidationModel?: string;
 }
 
 /**
@@ -188,6 +190,9 @@ function cleanPreset(p: any): ModelPreset {
   if (typeof p.rememberLLMConsolidation === "boolean") {
     preset.rememberLLMConsolidation = p.rememberLLMConsolidation;
   }
+  if (typeof p.rememberLLMConsolidationModel === "string" && p.rememberLLMConsolidationModel.trim() !== "") {
+    preset.rememberLLMConsolidationModel = p.rememberLLMConsolidationModel.trim();
+  }
   return preset;
 }
 
@@ -241,7 +246,14 @@ export function getModelPresets(mode?: PresetMode): (ModelPreset & { mode?: Pres
  * Save a model preset into model-presets.json.
  * - mode is optional; single-agent is the only section.
  */
-export function saveModelPreset(name: string, description: string, models?: Record<string, string>, mode?: PresetMode, rememberLLMConsolidation?: boolean): string {
+export function saveModelPreset(
+  name: string,
+  description: string,
+  models?: Record<string, string>,
+  mode?: PresetMode,
+  rememberLLMConsolidation?: boolean,
+  rememberLLMConsolidationModel?: string,
+): string {
   const presetName = name.toLowerCase().trim();
   if (!presetName) {
     throw new Error("Preset name cannot be empty");
@@ -254,12 +266,19 @@ export function saveModelPreset(name: string, description: string, models?: Reco
 
   let modelsToSave: Record<string, string> = models || {};
   let inheritedRememberLLMConsolidation: boolean | undefined;
+  let inheritedRememberLLMConsolidationModel: string | undefined;
 
   if (!models) {
     // Read from active preset in JSON config instead of env vars
     const activePreset = getActivePreset<any>(targetMode);
     if (typeof activePreset?.rememberLLMConsolidation === "boolean") {
       inheritedRememberLLMConsolidation = activePreset.rememberLLMConsolidation;
+    }
+    const activeConsolModel = activePreset?.rememberLLMConsolidationModel;
+    if (activeConsolModel && typeof activeConsolModel === "object" && typeof activeConsolModel.model === "string" && activeConsolModel.model.trim() !== "") {
+      inheritedRememberLLMConsolidationModel = activeConsolModel.providerProfileId
+        ? `${activeConsolModel.providerProfileId}@${activeConsolModel.model.trim()}`
+        : activeConsolModel.model.trim();
     }
     if (activePreset?.models) {
       const m = activePreset.models;
@@ -292,6 +311,14 @@ export function saveModelPreset(name: string, description: string, models?: Reco
   const section = fileData[targetMode];
 
   const existingIdx = section.findIndex(p => p.name === presetName);
+  const resolvedConsolidationModel =
+    typeof rememberLLMConsolidationModel === "string"
+      ? rememberLLMConsolidationModel.trim()
+      : existingIdx !== -1 && typeof section[existingIdx].rememberLLMConsolidationModel === "string"
+        ? section[existingIdx].rememberLLMConsolidationModel.trim()
+        : typeof inheritedRememberLLMConsolidationModel === "string"
+          ? inheritedRememberLLMConsolidationModel.trim()
+          : "";
   const newPreset: ModelPreset = {
     name: presetName,
     description: description || "Custom model preset.",
@@ -303,6 +330,7 @@ export function saveModelPreset(name: string, description: string, models?: Reco
         : typeof inheritedRememberLLMConsolidation === "boolean"
           ? { rememberLLMConsolidation: inheritedRememberLLMConsolidation }
           : {}),
+    ...(resolvedConsolidationModel ? { rememberLLMConsolidationModel: resolvedConsolidationModel } : {}),
   };
 
   if (existingIdx !== -1) {
@@ -319,26 +347,30 @@ export function saveModelPreset(name: string, description: string, models?: Reco
   return getCustomPresetsPath();
 }
 
+function parsePresetModelRef(val: string): { providerProfileId: string; model: string } | undefined {
+  const trimmed = val.trim();
+  if (!trimmed) return undefined;
+  const atIndex = trimmed.indexOf("@");
+  if (atIndex > 0) {
+    return { providerProfileId: trimmed.substring(0, atIndex), model: trimmed.substring(atIndex + 1) };
+  }
+  // Backward compatibility: legacy presets used `:` as the separator.
+  const colonIndex = trimmed.indexOf(":");
+  if (colonIndex > 0 && !trimmed.substring(0, colonIndex).includes("/")) {
+    return { providerProfileId: trimmed.substring(0, colonIndex), model: trimmed.substring(colonIndex + 1) };
+  }
+  return { providerProfileId: "", model: trimmed };
+}
+
 /**
  * Convert a CLI ModelPreset (from model-presets.json with flat MODEL_* keys)
  * into a structured JSONModelPreset object suitable for model-config.json and UI consumption.
  */
 export function convertModelPresetToStructured(preset: ModelPreset, mode: PresetMode): any {
   const parseModel = (val: string, keyName?: string) => {
-    if (!val) return undefined;
-    let res: any;
-    const atIndex = val.indexOf("@");
-    if (atIndex > 0) {
-      res = { providerProfileId: val.substring(0, atIndex), model: val.substring(atIndex + 1) };
-    } else {
-      // Backward compatibility: legacy presets used `:` as the separator.
-      const colonIndex = val.indexOf(":");
-      if (colonIndex > 0 && !val.substring(0, colonIndex).includes("/")) {
-        res = { providerProfileId: val.substring(0, colonIndex), model: val.substring(colonIndex + 1) };
-      } else {
-        res = { providerProfileId: "", model: val };
-      }
-    }
+    const parsed = parsePresetModelRef(val);
+    if (!parsed) return undefined;
+    const res: any = { ...parsed };
     if (keyName && preset.models[`${keyName}_VISION`] !== undefined) {
       res.supportsVision = preset.models[`${keyName}_VISION`] === "true";
     }
@@ -382,12 +414,19 @@ export function convertModelPresetToStructured(preset: ModelPreset, mode: Preset
 
 export function convertModelPresetToJSON(preset: ModelPreset, mode: PresetMode) {
   const targetName = preset.name.toLowerCase().trim();
+  const parsedConsolidationModel =
+    typeof preset.rememberLLMConsolidationModel === "string"
+      ? parsePresetModelRef(preset.rememberLLMConsolidationModel)
+      : undefined;
   return {
     id: targetName,
     name: preset.name,
     description: preset.description || "",
     ...(typeof preset.rememberLLMConsolidation === "boolean"
       ? { rememberLLMConsolidation: preset.rememberLLMConsolidation }
+      : {}),
+    ...(parsedConsolidationModel && parsedConsolidationModel.model
+      ? { rememberLLMConsolidationModel: parsedConsolidationModel }
       : {}),
     models: convertModelPresetToStructured(preset, mode),
   };

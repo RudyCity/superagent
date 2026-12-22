@@ -51,6 +51,9 @@ fn main() {
             tick_ms = argv.get(i + 1).and_then(|v| v.parse::<i64>().ok()).unwrap_or(tick_ms);
         } else if let Some(v) = arg.strip_prefix("--tick-ms=") {
             tick_ms = v.parse::<i64>().unwrap_or(tick_ms);
+        } else if arg == "--version" || arg == "-V" {
+            println!("superagent-daemon {}", env!("CARGO_PKG_VERSION"));
+            std::process::exit(0);
         } else if arg == "--help" || arg == "-h" {
             println!("superagent-daemon (native daemon scheduler + job CLI)");
             println!("  subcommands: status | top | list | add | remove | start | stop | run | runs | inspect-run");

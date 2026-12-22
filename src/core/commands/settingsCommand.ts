@@ -46,6 +46,13 @@ export const settingsCommand: SlashCommand = {
     const s = getSettings();
     const activeModelPreset = getActivePreset<any>("single");
     const llmConsolidationEnabled = activeModelPreset?.rememberLLMConsolidation !== false;
+    const llmConsolidationModelObj = activeModelPreset?.rememberLLMConsolidationModel;
+    const llmConsolidationModelLabel =
+      llmConsolidationModelObj && typeof llmConsolidationModelObj.model === "string" && llmConsolidationModelObj.model.trim()
+        ? (llmConsolidationModelObj.providerProfileId
+            ? `${llmConsolidationModelObj.providerProfileId}@${llmConsolidationModelObj.model.trim()}`
+            : llmConsolidationModelObj.model.trim())
+        : "";
     const isServerOnline = await pingPort(7888);
     const isChromeBridgeOnline = await pingPort(9223);
 
@@ -113,7 +120,13 @@ export const settingsCommand: SlashCommand = {
         `│ • Time Context Block : ${s.timeContextEnabled !== false ? "ENABLED (per-step clock + zone)" : "DISABLED"}`,
         `│ • Remember Auto Recall: ${s.rememberAutoRecall !== false ? `ENABLED (project + global, max ${s.rememberAutoRecallMaxEntries ?? 4} entries / ${s.rememberAutoRecallMaxChars ?? 2400} chars)` : "DISABLED"}`,
         `│ • Remember Auto Summary: ${s.rememberAutoSummarize !== false ? "ENABLED (LLM summaries -> episodic memory)" : "DISABLED"}`,
-        `│ • Remember LLM Consolid.: ${llmConsolidationEnabled ? "ENABLED (remember_consolidate -> active preset model)" : "DISABLED (extractive)"}`,
+        `│ • Remember LLM Consolid.: ${
+          !llmConsolidationEnabled
+            ? "DISABLED (extractive)"
+            : llmConsolidationModelLabel
+              ? `ENABLED (remember_consolidate -> ${llmConsolidationModelLabel})`
+              : "ENABLED (remember_consolidate -> active preset model)"
+        }`,
         `│ • Hide Timeline Line : ${s.hideTimeline ? "ENABLED" : "DISABLED"}`,
         `│ • MCP Activity (chat): ${s.hideMcpActivity !== false ? "HIDDEN (journal only)" : "VISIBLE"}`,
         `│ • Team Coordination: ${s.teamCoordination === true ? "ENABLED (shared board)" : "DISABLED"}`,

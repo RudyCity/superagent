@@ -2,8 +2,9 @@
 // script (json/string helpers, db_query/exec, session/pending/
 // question/plan ledgers, permission prompts and workspace receipts).
 use std::io::{self, Write as _};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::sync::mpsc;
 
 use rune::Module;
@@ -55,6 +56,16 @@ pub(crate) fn sa_port() -> i64 {
 }
 
 #[rune::function(keep)]
+pub(crate) fn sa_pid() -> i64 {
+    std::process::id() as i64
+}
+
+#[rune::function(keep)]
+pub(crate) fn sa_server_auth_token() -> String {
+    std::env::var("SUPERAGENT_SERVER_AUTH_TOKEN").unwrap_or_default()
+}
+
+#[rune::function(keep)]
 pub(crate) fn sa_config_dir() -> String {
     current_config().config_dir
 }
@@ -67,7 +78,10 @@ pub(crate) fn sa_write_config(filename: &str, content: &str) -> bool {
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default();
-    if name != "model-config.json" {
+    if !matches!(
+        name.as_str(),
+        "model-config.json" | "mcp-tool-exposure.json" | "mcp-connected-clients.json"
+    ) {
         return false;
     }
     let dir = std::path::PathBuf::from(current_config().config_dir);
@@ -661,22 +675,26 @@ pub(crate) fn sa_trust_workspace(workspace: &str) {
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| ".".to_string());
     let normalized = stored_path.replace('\\', "/");
-    let (stdout, _) = crate::exec_helpers::run_argv(
+    let (stdout, is_err) = crate::exec_helpers::run_argv_with_timeout(
         &cwd,
         "git",
         &[
             "config".to_string(),
             "--global".to_string(),
             "--get-all".to_string(),
+            "--fixed-value".to_string(),
             "safe.directory".to_string(),
+            normalized.clone(),
         ],
+        5_000,
     );
-    let already_safe = stdout
-        .lines()
-        .map(|line| line.trim().replace('\\', "/"))
-        .any(|line| line == normalized);
+    let already_safe = !is_err
+        && stdout
+            .lines()
+            .map(|line| line.trim().replace('\\', "/"))
+            .any(|line| line == normalized);
     if !already_safe {
-        let _ = crate::exec_helpers::run_argv(
+        let _ = crate::exec_helpers::run_argv_with_timeout(
             &cwd,
             "git",
             &[
@@ -686,6 +704,7 @@ pub(crate) fn sa_trust_workspace(workspace: &str) {
                 "safe.directory".to_string(),
                 normalized,
             ],
+            5_000,
         );
     }
 }
@@ -755,60 +774,87 @@ pub(crate) fn sql_to_json(value: SqlValue) -> Value {
 
 // --- JSON helpers (operate on JSON text) ------------------------------------
 
+fn with_parsed_json<R>(text: &str, f: impl FnOnce(&Value) -> R) -> R {
+    // 4-slot thread-local MRU cache prevents a large array (e.g. /api/history/sessions)
+    // from being evicted when jget() parses individual row objects inside the same loop.
+    thread_local! {
+        static CACHE: std::cell::RefCell<Vec<(String, Value)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    if text.len() >= 128 && text.len() <= 8 * 1024 * 1024 {
+        return CACHE.with(|slot| {
+            let mut entries = slot.borrow_mut();
+            if let Some(pos) = entries.iter().position(|(prev, _)| prev == text) {
+                if pos != 0 {
+                    let item = entries.remove(pos);
+                    entries.insert(0, item);
+                }
+                return f(&entries[0].1);
+            }
+            let parsed = serde_json::from_str(text).unwrap_or(Value::Null);
+            if entries.len() >= 4 {
+                entries.pop();
+            }
+            entries.insert(0, (text.to_owned(), parsed));
+            f(&entries[0].1)
+        });
+    }
+    let parsed = serde_json::from_str(text).unwrap_or(Value::Null);
+    f(&parsed)
+}
+
 pub(crate) fn parse_json(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or(Value::Null)
 }
 
 #[rune::function(keep)]
 pub(crate) fn jget(json: &str, key: &str) -> String {
-    match parse_json(json).get(key) {
+    with_parsed_json(json, |val| match val.get(key) {
         Some(v) => v.to_string(),
         None => "null".to_string(),
-    }
+    })
 }
 
 #[rune::function(keep)]
 pub(crate) fn js(json: &str) -> String {
-    match parse_json(json) {
-        Value::String(s) => s,
+    with_parsed_json(json, |val| match val {
+        Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
         Value::Bool(b) => b.to_string(),
         _ => String::new(),
-    }
+    })
 }
 
 #[rune::function(keep)]
 pub(crate) fn ji(json: &str) -> i64 {
-    match parse_json(json) {
+    with_parsed_json(json, |val| match val {
         Value::Number(n) => n.as_f64().map(|f| f as i64).unwrap_or(0),
         Value::String(s) => s.parse::<i64>().unwrap_or(0),
         _ => 0,
-    }
+    })
 }
 
 #[rune::function(keep)]
 pub(crate) fn jlen(json: &str) -> i64 {
-    match parse_json(json) {
+    with_parsed_json(json, |val| match val {
         Value::Array(rows) => rows.len() as i64,
         _ => 0,
-    }
+    })
 }
 
 #[rune::function(keep)]
 pub(crate) fn jat(json: &str, index: i64) -> String {
-    let value = parse_json(json);
     if index < 0 {
         return "null".to_string();
     }
-    match value.get(index as usize) {
+    with_parsed_json(json, |val| match val.get(index as usize) {
         Some(v) => v.to_string(),
         None => "null".to_string(),
-    }
+    })
 }
 
 #[rune::function(keep)]
 pub(crate) fn jtype(json: &str) -> String {
-    match parse_json(json) {
+    with_parsed_json(json, |val| match val {
         Value::Object(_) => "object",
         Value::Array(_) => "array",
         Value::String(_) => "string",
@@ -816,7 +862,7 @@ pub(crate) fn jtype(json: &str) -> String {
         Value::Bool(_) => "bool",
         Value::Null => "null",
     }
-        .to_string()
+    .to_string())
 }
 
 #[rune::function(keep)]
@@ -2268,6 +2314,765 @@ pub fn extension_origin_allowed(origin: &str) -> bool {
     })
 }
 
+fn core_daemon_cfg() -> crate::daemon_exec::DaemonExecConfig {
+    let token = sa_server_auth_token();
+    let port = sa_port();
+    crate::daemon_exec::DaemonExecConfig {
+        config_dir: PathBuf::from(sa_config_dir()),
+        db_path: sa_db_path(),
+        core_url: if port > 0 { Some(format!("http://127.0.0.1:{port}")) } else { None },
+        core_token: if token.is_empty() { None } else { Some(token) },
+        tick_ms: 15_000,
+    }
+}
+
+#[rune::function(keep)]
+fn sa_daemon_running() -> bool {
+    crate::daemon_exec::scheduler_is_running()
+}
+
+#[rune::function(keep)]
+fn sa_daemon_active_jobs() -> i64 {
+    crate::daemon_exec::scheduler_active_jobs_count() as i64
+}
+
+fn tcp_loopback_open(port: u16) -> bool {
+    if port == 0 {
+        return false;
+    }
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+    TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
+}
+
+fn read_json_file(dir: &Path, name: &str) -> Option<Value> {
+    let bytes = std::fs::read(dir.join(name)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn find_browser_available() -> bool {
+    #[cfg(windows)]
+    {
+        let candidates = [
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        ];
+        if candidates.iter().any(|p| Path::new(p).is_file()) {
+            return true;
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let base = PathBuf::from(local);
+            if base.join(r"Google\Chrome\Application\chrome.exe").is_file()
+                || base.join(r"Chromium\Application\chrome.exe").is_file()
+            {
+                return true;
+            }
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
+            .iter()
+            .any(|p| Path::new(p).is_file())
+    }
+}
+
+#[rune::function(keep)]
+fn sa_gateway_status_json() -> String {
+    let dir = PathBuf::from(sa_config_dir());
+    let Some(cfg) = read_json_file(&dir, "gateway-config.json") else {
+        return serde_json::json!({
+            "success": true,
+            "configured": false,
+            "enabled": false,
+            "running": false,
+            "channels": [],
+            "mode": "native-core",
+        })
+        .to_string();
+    };
+    let enabled = cfg.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+    let default_mode = cfg.get("defaultMode").and_then(Value::as_str).unwrap_or("single");
+    let mut channels = Vec::new();
+    if let Some(map) = cfg.get("channels").and_then(Value::as_object) {
+        for (name, val) in map {
+            let ch_enabled = val.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+            let configured = val
+                .get("token")
+                .or_else(|| val.get("botToken"))
+                .or_else(|| val.get("webhookUrl"))
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
+            channels.push(serde_json::json!({
+                "name": name,
+                "enabled": ch_enabled,
+                "configured": configured,
+            }));
+        }
+    }
+    serde_json::json!({
+        "success": true,
+        "configured": true,
+        "enabled": enabled,
+        "running": false,
+        "defaultMode": default_mode,
+        "channels": channels,
+        "mode": "native-core",
+    })
+    .to_string()
+}
+
+#[rune::function(keep)]
+fn sa_delegate_status_json() -> String {
+    let dir = PathBuf::from(sa_config_dir());
+    let paired = dir.join("delegate-auth-token").is_file();
+    let running = tcp_loopback_open(17341);
+    serde_json::json!({
+        "success": true,
+        "running": running,
+        "paired": paired,
+        "port": 17341,
+        "tabs": [],
+        "mode": "native-core",
+    })
+    .to_string()
+}
+
+#[rune::function(keep)]
+fn sa_chrome_runtime_json() -> String {
+    let running = tcp_loopback_open(9222);
+    let available = running || find_browser_available();
+    serde_json::json!({
+        "success": true,
+        "running": running,
+        "available": available,
+        "cdpPort": 9222,
+        "mode": "native-core",
+    })
+    .to_string()
+}
+
+#[rune::function(keep)]
+fn sa_desktop_lifecycle_inventory_json() -> String {
+    let dir = PathBuf::from(sa_config_dir());
+    let port = sa_port();
+    let pid = sa_pid();
+    let supervisor_exists = port >= 1024 && dir.join(format!("core-supervisor-{port}.json")).is_file();
+    let guardian_exists = port >= 1024 && dir.join(format!("core-guardian-{port}.json")).is_file();
+    let sched_running = crate::daemon_exec::scheduler_is_running();
+    let sched_active_jobs = crate::daemon_exec::scheduler_active_jobs_count();
+    let mut channel_host_port: Option<u16> = None;
+    let mut transport_port: Option<u16> = None;
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten().take(512) {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if channel_host_port.is_none() && name.starts_with("channel-host-") && name.ends_with(".json") {
+                if let Some(p) = name
+                    .strip_prefix("channel-host-")
+                    .and_then(|s| s.strip_suffix(".json"))
+                    .and_then(|s| s.parse::<u16>().ok())
+                {
+                    if tcp_loopback_open(p) {
+                        channel_host_port = Some(p);
+                    }
+                }
+            } else if transport_port.is_none() && name.starts_with("tline-host-") && name.ends_with(".json") {
+                if let Some(p) = name
+                    .strip_prefix("tline-host-")
+                    .and_then(|s| s.strip_suffix(".json"))
+                    .and_then(|s| s.parse::<u16>().ok())
+                {
+                    if tcp_loopback_open(p) {
+                        transport_port = Some(p);
+                    }
+                }
+            }
+        }
+    }
+    let daemon_active = sched_running || sched_active_jobs > 0;
+    let services = serde_json::json!([
+        {
+            "service": "core",
+            "state": "active",
+            "ownershipVerified": supervisor_exists,
+            "port": port,
+            "ownerPid": pid,
+            "actions": [],
+        },
+        {
+            "service": "guardian",
+            "state": if guardian_exists { "unverified" } else { "inactive" },
+            "ownershipVerified": false,
+            "port": serde_json::Value::Null,
+            "ownerPid": serde_json::Value::Null,
+            "actions": [],
+        },
+        {
+            "service": "daemon",
+            "state": if daemon_active { "active" } else { "inactive" },
+            "ownershipVerified": true,
+            "port": if daemon_active { serde_json::json!(port) } else { serde_json::Value::Null },
+            "ownerPid": if daemon_active { serde_json::json!(pid) } else { serde_json::Value::Null },
+            "actions": if daemon_active { serde_json::json!(["stop"]) } else { serde_json::json!([]) },
+            "details": { "activeJobs": sched_active_jobs },
+        },
+        {
+            "service": "channel_host",
+            "state": if channel_host_port.is_some() { "active" } else { "inactive" },
+            "ownershipVerified": false,
+            "port": channel_host_port.map(serde_json::Value::from).unwrap_or(serde_json::Value::Null),
+            "ownerPid": serde_json::Value::Null,
+            "actions": [],
+        },
+        {
+            "service": "transport",
+            "state": if transport_port.is_some() { "active" } else { "inactive" },
+            "ownershipVerified": false,
+            "port": transport_port.map(serde_json::Value::from).unwrap_or(serde_json::Value::Null),
+            "ownerPid": serde_json::Value::Null,
+            "actions": [],
+        },
+        {
+            "service": "vision",
+            "state": "inactive",
+            "ownershipVerified": true,
+            "port": serde_json::Value::Null,
+            "ownerPid": serde_json::Value::Null,
+            "actions": [],
+            "details": { "activeRequests": 0 },
+        },
+    ]);
+    serde_json::json!({
+        "success": true,
+        "data": {
+            "services": services,
+        },
+    })
+    .to_string()
+}
+
+#[rune::function(keep)]
+fn sa_desktop_lifecycle_action_json(action: &str) -> String {
+    let raw = sa_desktop_lifecycle_inventory_json();
+    let Ok(mut val) = serde_json::from_str::<Value>(&raw) else {
+        return raw;
+    };
+    if let Some(data) = val.get_mut("data").and_then(Value::as_object_mut) {
+        data.insert("action".into(), serde_json::json!(action));
+        data.insert("version".into(), serde_json::json!(sa_version()));
+        data.insert("pid".into(), serde_json::json!(sa_pid()));
+        data.insert("port".into(), serde_json::json!(sa_port()));
+        data.insert("mode".into(), serde_json::json!("native-core"));
+        if action == "doctor" || action == "watchdog" {
+            data.insert("healthy".into(), serde_json::json!(true));
+            data.insert("checks".into(), serde_json::json!([
+                { "id": "core-http", "status": "ok", "message": "Native Core HTTP loop responding." },
+                { "id": "scheduler", "status": if crate::daemon_exec::scheduler_is_running() { "ok" } else { "idle" }, "message": "In-process Cron & Reminder Scheduler." }
+            ]));
+        } else if action == "logs" {
+            let lines: Vec<Value> = crate::desktop_api::collect_connection_logs_public(100)
+                .into_iter()
+                .map(|v| Value::String(v.to_string()))
+                .collect();
+            data.insert("lines".into(), serde_json::json!(lines));
+        } else if action == "profile" {
+            data.insert("configDir".into(), serde_json::json!(sa_config_dir()));
+        }
+    }
+    val.to_string()
+}
+
+#[rune::function(keep)]
+fn sa_configure_mcp_json(body_text: &str) -> String {
+    let Ok(body) = serde_json::from_str::<Value>(body_text) else {
+        return serde_json::json!({"success": false, "error": "INVALID_JSON"}).to_string();
+    };
+    let tool_exposure = body.get("toolExposure").and_then(Value::as_str).unwrap_or("gateway");
+    let tool_mode = body.get("toolMode").and_then(Value::as_str).unwrap_or("safe");
+    if !matches!(tool_exposure, "gateway" | "full") || !matches!(tool_mode, "safe" | "dangerous") {
+        return serde_json::json!({"success": false, "error": "INVALID_MCP_CONFIG"}).to_string();
+    }
+    let payload = serde_json::json!({
+        "version": 1,
+        "mode": tool_exposure,
+        "toolMode": tool_mode,
+        "updatedAt": sa_now_ms(),
+    });
+    if !sa_write_config("mcp-tool-exposure.json", &payload.to_string()) {
+        return serde_json::json!({"success": false, "error": "MCP_CONFIG_WRITE_FAILED"}).to_string();
+    }
+    serde_json::json!({
+        "success": true,
+        "toolExposure": tool_exposure,
+        "toolMode": tool_mode,
+        "message": "Saved MCP tool exposure setting to mcp-tool-exposure.json.",
+    })
+    .to_string()
+}
+
+#[rune::function(keep)]
+fn sa_create_mcp_tunnel_json(body_text: &str) -> String {
+    let Ok(body) = serde_json::from_str::<Value>(body_text) else {
+        return serde_json::json!({"success": false, "error": "INVALID_JSON"}).to_string();
+    };
+    let port = body
+        .get("port")
+        .and_then(Value::as_u64)
+        .and_then(|p| u16::try_from(p).ok())
+        .unwrap_or(0);
+    let provider = body
+        .get("provider")
+        .and_then(Value::as_str)
+        .unwrap_or("cloudflare");
+    let tool_exposure = body
+        .get("toolExposure")
+        .and_then(Value::as_str)
+        .unwrap_or("gateway");
+    let tool_mode = body
+        .get("toolMode")
+        .and_then(Value::as_str)
+        .unwrap_or("safe");
+    if port < 1024 || [7888, 7891, 7892].contains(&port) || i64::from(port) == sa_port() {
+        return serde_json::json!({
+            "success": false,
+            "error": "INVALID_MCP_PORT",
+            "message": format!("Port {port} is reserved or out of range (1024-65535)."),
+        })
+        .to_string();
+    }
+    if !matches!(tool_exposure, "gateway" | "full") || !matches!(tool_mode, "safe" | "dangerous") {
+        return serde_json::json!({
+            "success": false,
+            "error": "INVALID_MCP_CONFIG",
+            "message": "Invalid toolExposure or toolMode.",
+        })
+        .to_string();
+    }
+    if provider != "cloudflare" {
+        return serde_json::json!({
+            "success": false,
+            "error": "NOT_SUPPORTED_IN_NATIVE_CORE",
+            "message": format!("Provider '{provider}' tunnel provisioning is not yet implemented in the native Rust Core. Use Cloudflare."),
+        })
+        .to_string();
+    }
+    if std::net::TcpListener::bind(("127.0.0.1", port)).is_err() {
+        return serde_json::json!({
+            "success": false,
+            "error": "MCP_PORT_IN_USE",
+            "message": format!("Local port {port} is already in use."),
+        })
+        .to_string();
+    }
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(e) => {
+            return serde_json::json!({
+                "success": false,
+                "error": "MCP_BINARY_UNAVAILABLE",
+                "message": format!("Failed to resolve superagent-core binary: {e}"),
+            })
+            .to_string();
+        }
+    };
+    let dir = PathBuf::from(sa_config_dir());
+    let nonce: String = rand_bytes(32).iter().map(|b| format!("{b:02x}")).collect();
+    let spawn_log = dir.join(format!("mcp-owner-{port}-spawn.log"));
+    let stderr_cfg = std::fs::File::create(&spawn_log)
+        .map(std::process::Stdio::from)
+        .unwrap_or_else(|_| std::process::Stdio::null());
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.args([
+        "--mcp-owner",
+        "--port",
+        &port.to_string(),
+        "--config-dir",
+        &dir.to_string_lossy(),
+        "--mcp-auth-mode",
+        "oauth",
+        "--mcp-tool-exposure",
+        tool_exposure,
+        "--mcp-nonce",
+        &nonce,
+    ]);
+    if tool_mode == "dangerous" {
+        cmd.arg("--mcp-allow-dangerous");
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(stderr_cfg);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW | DETACHED_PROCESS
+        cmd.creation_flags(0x0800_0000 | 0x0000_0008);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            return serde_json::json!({
+                "success": false,
+                "error": "MCP_OWNER_SPAWN_FAILED",
+                "message": format!("Failed to spawn native MCP owner: {e}"),
+            })
+            .to_string();
+        }
+    };
+    let child_pid = child.id();
+    let lease_file = dir.join(format!("mcp-owner-{port}.json"));
+    let state_file = home_dir().join(".superagent-r").join(format!("mcp-{port}.json"));
+    let bootstrap_file = dir.join(format!("mcp-owner-{port}.bootstrap"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(45);
+    let mut ready_url: Option<String> = None;
+
+    while std::time::Instant::now() < deadline {
+        if let Ok(Some(status)) = child.try_wait() {
+            let err_tail = std::fs::read_to_string(&spawn_log)
+                .unwrap_or_default()
+                .trim()
+                .lines()
+                .last()
+                .unwrap_or("")
+                .to_string();
+            let _ = std::fs::remove_file(&spawn_log);
+            return serde_json::json!({
+                "success": false,
+                "error": "MCP_OWNER_EXITED",
+                "message": if err_tail.is_empty() {
+                    format!("Native MCP owner exited early with status {status}.")
+                } else {
+                    err_tail
+                },
+            })
+            .to_string();
+        }
+        let lease_ok = std::fs::read(&lease_file)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .is_some_and(|v| v.get("pid").and_then(Value::as_u64) == Some(u64::from(child_pid)));
+        if lease_ok {
+            if let Some(st) = std::fs::read(&state_file)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            {
+                let pid_match = st.get("pid").and_then(Value::as_u64) == Some(u64::from(child_pid));
+                if let Some(url) = st.get("publicUrl").and_then(Value::as_str) {
+                    if pid_match && url.starts_with("https://") {
+                        ready_url = Some(url.to_string());
+                        break;
+                    }
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let _ = std::fs::remove_file(&spawn_log);
+    let Some(endpoint) = ready_url else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return serde_json::json!({
+            "success": false,
+            "error": "MCP_TUNNEL_TIMEOUT",
+            "message": format!("Timed out waiting for Cloudflare quick tunnel and MCP owner on port {port}."),
+        })
+        .to_string();
+    };
+    let bootstrap_code = std::fs::read_to_string(&bootstrap_file)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    serde_json::json!({
+        "success": true,
+        "kind": "mcp-tunnel",
+        "state": "running",
+        "port": port,
+        "pid": child_pid,
+        "name": format!("MCP Tunnel (:{port})"),
+        "endpoint": endpoint,
+        "bootstrapCode": bootstrap_code,
+        "toolExposure": tool_exposure,
+        "toolMode": tool_mode,
+        "message": "Native MCP owner started with Cloudflare quick tunnel and OAuth.",
+    })
+    .to_string()
+}
+
+#[rune::function(keep)]
+fn sa_regenerate_mcp_token_json(body_text: &str) -> String {
+    let Ok(body) = serde_json::from_str::<Value>(body_text) else {
+        return serde_json::json!({"success": false, "error": "INVALID_JSON"}).to_string();
+    };
+    let kind = body.get("kind").and_then(Value::as_str).unwrap_or("");
+    if kind != "mcp" {
+        return serde_json::json!({
+            "success": false,
+            "error": "NOT_SUPPORTED_IN_NATIVE_CORE",
+            "message": format!("Token rotation for '{kind}' is not yet implemented in the native Rust Core."),
+        })
+        .to_string();
+    }
+    let port = body
+        .get("port")
+        .and_then(Value::as_u64)
+        .and_then(|p| u16::try_from(p).ok())
+        .unwrap_or(0);
+    let pid = body.get("pid").and_then(Value::as_u64).unwrap_or(0);
+    if port < 1024 || pid == 0 {
+        return serde_json::json!({"success": false, "error": "INVALID_MCP_TARGET"}).to_string();
+    }
+    let dir = PathBuf::from(sa_config_dir());
+    let lease_path = dir.join(format!("mcp-owner-{port}.json"));
+    let Some(lease) = std::fs::read(&lease_path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+    else {
+        return serde_json::json!({
+            "success": false,
+            "error": "MCP_OWNER_LEASE_MISSING",
+            "message": format!("No owner lease found for port {port}."),
+        })
+        .to_string();
+    };
+    if lease.get("pid").and_then(Value::as_u64) != Some(pid) {
+        return serde_json::json!({
+            "success": false,
+            "error": "MCP_OWNER_PID_MISMATCH",
+            "message": "MCP owner PID does not match the active lease.",
+        })
+        .to_string();
+    }
+    let Some(nonce) = lease.get("nonce").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+        return serde_json::json!({
+            "success": false,
+            "error": "MCP_OWNER_NONCE_MISSING",
+            "message": "MCP owner lease is missing its control nonce.",
+        })
+        .to_string();
+    };
+    match crate::mcp_anchor::http_loopback(
+        port,
+        "POST",
+        "/_internal/owner/bootstrap/rotate",
+        Some(nonce),
+        Some("{}"),
+        Duration::from_secs(5),
+    ) {
+        Ok((200, raw)) => {
+            if let Ok(resp) = serde_json::from_str::<Value>(&raw) {
+                serde_json::json!({
+                    "success": true,
+                    "kind": "mcp",
+                    "action": "regenerate-token",
+                    "port": port,
+                    "pid": pid,
+                    "endpoint": resp.get("url"),
+                    "bootstrapCode": resp.get("code"),
+                    "copied": false,
+                    "message": "OAuth one-time bootstrap code rotated. Existing MCP URL unchanged.",
+                })
+                .to_string()
+            } else {
+                serde_json::json!({"success": false, "error": "MCP_ROTATE_BAD_RESPONSE"}).to_string()
+            }
+        }
+        Ok((status, raw)) => serde_json::json!({
+            "success": false,
+            "error": format!("MCP_ROTATE_HTTP_{status}"),
+            "message": raw,
+        })
+        .to_string(),
+        Err(err) => serde_json::json!({
+            "success": false,
+            "error": "MCP_ROTATE_FAILED",
+            "message": err,
+        })
+        .to_string(),
+    }
+}
+
+#[rune::function(keep)]
+fn sa_desktop_api_dispatch(method: &str, path: &str, query: &str, body_text: &str) -> String {
+    match crate::desktop_api::dispatch(method, path, query, body_text) {
+        Some((status, body)) => serde_json::json!({
+            "matched": true,
+            "status": status,
+            "body": body,
+        })
+        .to_string(),
+        None => serde_json::json!({ "matched": false }).to_string(),
+    }
+}
+
+#[rune::function(keep)]
+fn sa_create_mcp_client_json(body_text: &str) -> String {
+    let Ok(body) = serde_json::from_str::<Value>(body_text) else {
+        return serde_json::json!({"success": false, "error": "INVALID_JSON"}).to_string();
+    };
+    let name = body.get("name").and_then(Value::as_str).unwrap_or("").trim();
+    let url = body.get("url").and_then(Value::as_str).unwrap_or("").trim();
+    if name.is_empty() || name.len() > 80 || (!url.starts_with("http://") && !url.starts_with("https://")) {
+        return serde_json::json!({"success": false, "error": "INVALID_MCP_CLIENT"}).to_string();
+    }
+    let dir = PathBuf::from(sa_config_dir());
+    let mut store = read_json_file(&dir, "mcp-connected-clients.json")
+        .unwrap_or_else(|| serde_json::json!({"connections": []}));
+    if !store.get("connections").is_some_and(Value::is_array) {
+        store["connections"] = serde_json::json!([]);
+    }
+    let id = format!("mcp_{}", sa_uuid());
+    let entry = serde_json::json!({
+        "id": id,
+        "name": name,
+        "url": url,
+        "oauth": body.get("oauth").and_then(Value::as_bool).unwrap_or(false),
+        "createdAt": sa_now_ms(),
+        "source": "native-core",
+    });
+    if let Some(arr) = store.get_mut("connections").and_then(Value::as_array_mut) {
+        arr.push(entry.clone());
+    }
+    if !sa_write_config("mcp-connected-clients.json", &store.to_string()) {
+        return serde_json::json!({"success": false, "error": "MCP_CLIENT_WRITE_FAILED"}).to_string();
+    }
+    serde_json::json!({
+        "success": true,
+        "connection": entry,
+    })
+    .to_string()
+}
+
+#[rune::function(keep)]
+fn sa_desktop_access_tools_json() -> String {
+    let dir = PathBuf::from(sa_config_dir());
+    let mode = read_json_file(&dir, "mcp-tool-exposure.json")
+        .and_then(|v| v.get("mode").and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_else(|| "gateway".to_string());
+    let rule_count = read_json_file(&dir, "desktop-access-registry.json")
+        .and_then(|v| v.get("rules").and_then(Value::as_array).map(|a| a.len()))
+        .unwrap_or(0);
+    serde_json::json!({
+        "success": true,
+        "mode": mode,
+        "ruleCount": rule_count,
+        "tools": [],
+    })
+    .to_string()
+}
+
+#[rune::function(keep)]
+fn sa_desktop_instances_json() -> String {
+    serde_json::json!({
+        "success": true,
+        "subagents": [],
+        "superagents": [{
+            "pid": sa_pid(),
+            "port": sa_port(),
+            "version": sa_version(),
+            "mode": "native-core",
+            "status": "online",
+        }],
+        "procs": [],
+    })
+    .to_string()
+}
+
+#[rune::function(keep)]
+fn sa_runtime_services_json() -> String {
+    let dir = PathBuf::from(sa_config_dir());
+    let mcp_clients = read_json_file(&dir, "mcp-connected-clients.json")
+        .and_then(|v| v.get("connections").and_then(Value::as_array).map(|a| a.len()))
+        .unwrap_or(0);
+    let tunnel_settings = read_json_file(&dir, "mcp-named-tunnel-settings.json");
+    let mcp_owner_port = tunnel_settings
+        .as_ref()
+        .and_then(|v| v.get("ownerPort").and_then(Value::as_u64))
+        .and_then(|p| u16::try_from(p).ok())
+        .unwrap_or(0);
+    let tunnel_anchor_port = tunnel_settings
+        .as_ref()
+        .and_then(|v| v.get("anchorPort").and_then(Value::as_u64))
+        .and_then(|p| u16::try_from(p).ok())
+        .unwrap_or(0);
+    let mcp_active = if mcp_owner_port >= 1024 { tcp_loopback_open(mcp_owner_port) } else { false };
+    let tunnel_active = if tunnel_anchor_port >= 1024 { tcp_loopback_open(tunnel_anchor_port) } else { false };
+    let telegram_active = read_json_file(&dir, "gateway-config.json")
+        .and_then(|v| {
+            let enabled = v.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+            let tg = v.get("channels")?.get("telegram")?.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+            Some(enabled && tg)
+        })
+        .unwrap_or(false);
+    let mut muse_owner = false;
+    let mut muse_connected = false;
+    let mut channel_hosts_live = 0u64;
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten().take(512) {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("muse-owner-") && name.ends_with(".json") {
+                muse_owner = true;
+                if let Some(val) = read_json_file(&dir, &name) {
+                    if let Some(port) = val.get("controlPort").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()) {
+                        if tcp_loopback_open(port) {
+                            muse_connected = true;
+                        }
+                    }
+                }
+            } else if name.starts_with("channel-host-") && name.ends_with(".json") {
+                if let Some(port) = name
+                    .strip_prefix("channel-host-")
+                    .and_then(|s| s.strip_suffix(".json"))
+                    .and_then(|s| s.parse::<u16>().ok())
+                {
+                    if tcp_loopback_open(port) {
+                        channel_hosts_live += 1;
+                    }
+                }
+            }
+        }
+    }
+    let sched_running = crate::daemon_exec::scheduler_is_running();
+    let sched_active_jobs = crate::daemon_exec::scheduler_active_jobs_count();
+    let delegate_running = tcp_loopback_open(17341);
+    serde_json::json!({
+        "success": true,
+        "mcp": { "active": mcp_active, "connectedClientCount": mcp_clients },
+        "tunnel": { "active": tunnel_active },
+        "muse": { "ownerPresent": muse_owner, "connected": muse_connected },
+        "telegram": { "active": telegram_active },
+        "channelHosts": { "verifiedCount": channel_hosts_live },
+        "services": [
+            { "id": "core", "status": "online", "port": sa_port(), "pid": sa_pid() },
+            { "id": "daemon-scheduler", "status": if sched_running { "online" } else { "idle" }, "activeJobsCount": sched_active_jobs },
+            { "id": "delegate-bridge", "status": if delegate_running { "online" } else { "offline" }, "port": 17341 },
+        ],
+    })
+    .to_string()
+}
+
+#[rune::function(keep)]
+fn sa_daemon_start() -> bool {
+    crate::daemon_exec::scheduler_start(core_daemon_cfg())
+}
+
+#[rune::function(keep)]
+fn sa_daemon_stop() -> bool {
+    crate::daemon_exec::scheduler_stop()
+}
+
+#[rune::function(keep)]
+fn sa_daemon_run_job(job_id: &str) -> String {
+    let id = job_id.trim();
+    if id.is_empty() {
+        return serde_json::json!({"success": false, "error": "Missing jobId"}).to_string();
+    }
+    match crate::daemon_exec::scheduler_run_job(&core_daemon_cfg(), id) {
+        Ok(val) => val.to_string(),
+        Err(err) => serde_json::json!({"success": false, "error": err}).to_string(),
+    }
+}
+
 #[rune::function(keep)]
 fn sa_extension_origin_allowed(origin: &str) -> bool {
     extension_origin_allowed(origin)
@@ -2282,7 +3087,27 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_now_ms__meta)?;
     m.function_meta(sa_version__meta)?;
     m.function_meta(sa_port__meta)?;
+    m.function_meta(sa_pid__meta)?;
+    m.function_meta(sa_server_auth_token__meta)?;
     m.function_meta(sa_config_dir__meta)?;
+    m.function_meta(sa_daemon_running__meta)?;
+    m.function_meta(sa_daemon_active_jobs__meta)?;
+    m.function_meta(sa_daemon_start__meta)?;
+    m.function_meta(sa_daemon_stop__meta)?;
+    m.function_meta(sa_daemon_run_job__meta)?;
+    m.function_meta(sa_gateway_status_json__meta)?;
+    m.function_meta(sa_delegate_status_json__meta)?;
+    m.function_meta(sa_chrome_runtime_json__meta)?;
+    m.function_meta(sa_desktop_access_tools_json__meta)?;
+    m.function_meta(sa_desktop_lifecycle_inventory_json__meta)?;
+    m.function_meta(sa_desktop_lifecycle_action_json__meta)?;
+    m.function_meta(sa_configure_mcp_json__meta)?;
+    m.function_meta(sa_create_mcp_client_json__meta)?;
+    m.function_meta(sa_desktop_api_dispatch__meta)?;
+    m.function_meta(sa_create_mcp_tunnel_json__meta)?;
+    m.function_meta(sa_regenerate_mcp_token_json__meta)?;
+    m.function_meta(sa_desktop_instances_json__meta)?;
+    m.function_meta(sa_runtime_services_json__meta)?;
     m.function_meta(sa_extension_origin_allowed__meta)?;
     m.function_meta(sa_write_config__meta)?;
     m.function_meta(sa_upsert_provider__meta)?;

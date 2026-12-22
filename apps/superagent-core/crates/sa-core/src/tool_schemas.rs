@@ -372,38 +372,6 @@ fn build_tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
-                "name": "load_pinned_session",
-                "description": "Load and study the full conversation history from a past session that has pinned messages. Use this to learn from previous sessions' context, decisions, and implementations. Use search_history(cross_session=true) first to find relevant sessions, or check the pinned knowledge in your system prompt.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "session_path": {"type": "string", "description": "Absolute path to the session JSON file to load. You can find these paths from pinned knowledge entries or search_history results."},
-                        "max_chars": {"type": "number", "description": "Maximum characters to return from the session transcript. Default: 30000."}
-                    },
-                    "required": ["session_path"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "search_pinned_knowledge",
-                "description": "Search the global pinned knowledge base — important messages pinned across ALL sessions and projects. Returns pinned content with metadata (agent tags, session paths). Use load_pinned_session with the returned session_path to read full conversation history.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "query": {"type": "string", "description": "Search query to find relevant pinned knowledge entries."},
-                        "working_directory": {"type": "string", "description": "Optional: filter results to only entries from this working directory/project."},
-                        "tag": {"type": "string", "description": "Optional: filter results to only entries with this specific tag."},
-                        "limit": {"type": "number", "description": "Maximum number of results to return. Default: 20."}
-                    },
-                    "required": ["query"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
                 "name": "get_skills",
                 "description": "List installed skills relevant to a specific task or query. Always provide a descriptive query so the AI can return the most relevant skills. If no query is given, returns all skills available in the current mode.",
                 "parameters": {
@@ -2814,8 +2782,6 @@ pub(crate) fn tool_description(name: &str, args: &Value) -> String {
         "media_batch" => "Batch media jobs".to_string(),
         "selfdev_review" => format!("Selfdev review ({})", get("action")),
         "synthesize_skill" => format!("Synthesize skill: {}", get("skillName")),
-        "search_pinned_knowledge" => format!("Search pinned knowledge: {}", get("query")),
-        "load_pinned_session" => format!("Load pinned session: {}", get("session_path")),
         "get_skills" => format!("Get skills: {}", get("query")),
         "use_skill" => format!("Use skill: {}", get("skillName")),
         "switch_mode" => format!("Switch mode: {}", get("mode")),
@@ -3425,8 +3391,6 @@ pub(crate) fn role_allowed_tools(role: &str) -> Vec<String> {
             "ask_question",
             "inspect_session",
             "search_history",
-            "search_pinned_knowledge",
-            "load_pinned_session",
             "get_skills",
             "use_skill",
             "switch_mode",
@@ -3504,8 +3468,6 @@ pub(crate) fn role_allowed_tools(role: &str) -> Vec<String> {
             "ask_question",
             "inspect_session",
             "search_history",
-            "search_pinned_knowledge",
-            "load_pinned_session",
             "get_skills",
             "use_skill",
             "switch_mode",

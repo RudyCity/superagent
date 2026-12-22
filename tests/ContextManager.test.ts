@@ -1,4 +1,10 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+
+vi.mock("ai", () => ({
+  generateText: vi.fn(async () => ({ text: "LLM summary of earlier conversation." })),
+}));
+
+const STUB_LLM_MODEL = { modelId: "stub-summary-model" };
 import { ContextManager } from "../src/core/context/ContextManager.js";
 import { Message } from "../src/core/conversation.js";
 import { CompactionHistory } from "../src/core/context/CompactionHistory.js";
@@ -100,6 +106,7 @@ describe("ContextManager", () => {
     const manager = new ContextManager({
       model: "claude-3-5-sonnet-20241022",
       contextWindowLimit: 10000,
+      llmModel: STUB_LLM_MODEL,
     });
 
     const messages: Message[] = [];
@@ -114,12 +121,15 @@ describe("ContextManager", () => {
     const result = await manager.compact(messages);
     expect(result.messages.length).toBeLessThan(messages.length);
     expect(result.metadata.strategy).toBeDefined();
+    expect(result.metadata.usedLLM).toBe(true);
+    expect(result.metadata.usedFallback).toBe(false);
   });
 
   it("should record compaction in history", async () => {
     const manager = new ContextManager({
       model: "claude-3-5-sonnet-20241022",
       contextWindowLimit: 10000,
+      llmModel: STUB_LLM_MODEL,
     });
 
     const messages: Message[] = [];
@@ -144,6 +154,7 @@ describe("ContextManager", () => {
     const manager = new ContextManager({
       model: "claude-3-5-sonnet-20241022",
       contextWindowLimit: 10000,
+      llmModel: STUB_LLM_MODEL,
     });
 
     const events: string[] = [];
@@ -180,6 +191,7 @@ describe("ContextManager", () => {
     const manager = new ContextManager({
       model: "claude-3-5-sonnet-20241022",
       contextWindowLimit: 10000,
+      llmModel: STUB_LLM_MODEL,
     });
 
     const messages: Message[] = [];
@@ -202,6 +214,7 @@ describe("ContextManager", () => {
     const manager = new ContextManager({
       model: "claude-3-5-sonnet-20241022",
       contextWindowLimit: 10000,
+      llmModel: STUB_LLM_MODEL,
     });
 
     const messages: Message[] = [];
@@ -242,6 +255,7 @@ describe("ContextManager compaction event payload", () => {
     const manager = new ContextManager({
       model: "claude-3-5-sonnet-20241022",
       contextWindowLimit: 1000,
+      llmModel: STUB_LLM_MODEL,
     });
 
     const messages: Message[] = [];
@@ -271,8 +285,8 @@ describe("ContextManager compaction event payload", () => {
   });
 });
 
-describe("SummarizationStrategy fallback metadata", () => {
-  it("flags usedFallback=true when no LLM model is configured", async () => {
+describe("SummarizationStrategy LLM-only enforcement", () => {
+  it("throws when no LLM model is configured instead of heuristic fallback", async () => {
     const { SummarizationStrategy } = await import(
       "../src/core/context/strategies/SummarizationStrategy.js"
     );
@@ -287,13 +301,9 @@ describe("SummarizationStrategy fallback metadata", () => {
       });
     }
 
-    const result = await strategy.execute(messages, {
+    await expect(strategy.execute(messages, {
       tokenBudget: 500,
-    });
-
-    expect(result.metadata.usedFallback).toBe(true);
-    expect(result.metadata.usedLLM).toBe(false);
-    expect(result.metadata.strategy).toBe("summarization");
+    })).rejects.toThrow(/LLM model is required/i);
   });
 });
 

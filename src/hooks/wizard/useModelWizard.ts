@@ -117,8 +117,17 @@ export function useModelWizard(ctx: ModelWizardContext) {
       return formatProviderForPicker(providers);
     };
 
-    const getPresetOptionsList = (models: Record<string, string>): string[] => {
+    const getPresetOptionsList = (
+      models: Record<string, string>,
+      consolidation?: { enabled?: boolean; model?: string },
+    ): string[] => {
       const formatVal = (val?: string) => val ? val : "(not set)";
+      const consolidationLabel =
+        consolidation?.enabled === false
+          ? "disabled (extractive)"
+          : consolidation?.model
+            ? consolidation.model
+            : "active Superagent model";
       return [
         `1. Single Agent Model (${formatVal(models.MODEL_SINGLE_SUPERAGENT || models.MODEL_SINGLE || models.MODEL)})`,
         `2. Subagent (depth 2) (${formatVal(models.MODEL_SINGLE_SUBAGENT)})`,
@@ -127,8 +136,9 @@ export function useModelWizard(ctx: ModelWizardContext) {
         `5. Feature: reviewer (${formatVal(models.MODEL_SINGLE_SUBAGENT_REVIEWER)})`,
         `6. Feature: classifier (${formatVal(models.MODEL_SINGLE_SUBAGENT_CLASSIFIER)})`,
         `7. Feature: advisor (${formatVal(models.MODEL_SINGLE_SUBAGENT_ADVISOR)})`,
-        "8. Save Preset & Exit",
-        "9. Cancel & Exit",
+        `8. Remember LLM Consolidation (${consolidationLabel})`,
+        "9. Save Preset & Exit",
+        "10. Cancel & Exit",
         "< Back"
       ];
     };

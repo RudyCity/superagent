@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { auditCoreColdStart } from "../src/core/runtime/coreColdStartAudit.js";
 import {
   auditCoreBlockers,
+  autoReconcileColdBootTurns,
   autoResolveNeverStartedTurns,
   listBlockingTurns,
   reclaimOrphanedRunningTurn,
@@ -364,5 +365,71 @@ describe("Orphaned running turn reclaim", () => {
       reason: "reviewed after reclaim", confirm: true,
     });
     expect(resolved.previousState).toBe("interrupted");
+  });
+
+  it("auto-reconciles dead orphaned turns on cold boot with backups and unblocks startup", async () => {
+    const root = stage();
+    const port = 59744;
+    withDb(root, (db) => {
+      seed(db, { id: "turn-auto-recov-1", state: "recoverable", startedAt: null });
+      seed(db, { id: "turn-auto-run-001", state: "running", startedAt: Date.now() - 60_000 });
+      seed(db, { id: "turn-auto-acc-001", state: "accepted" });
+      seed(db, { id: "turn-auto-que-001", state: "queued" });
+      seed(db, { id: "turn-auto-int-001", state: "interrupted", startedAt: Date.now() - 60_000 });
+    });
+
+    const result = await autoReconcileColdBootTurns(port);
+    expect(result.skippedReason).toBeUndefined();
+    expect(result.failures).toEqual([]);
+    expect(result.resolved.sort()).toEqual([
+      "turn-auto-acc-001",
+      "turn-auto-int-001",
+      "turn-auto-que-001",
+      "turn-auto-recov-1",
+      "turn-auto-run-001",
+    ]);
+    expect(listBlockingTurns()).toEqual([]);
+
+    const after = await auditCoreColdStart(port);
+    expect(after.snapshot.ambiguousTurns).toBe(0);
+    expect(after.assessment.decision).toBe("fresh_guard_allowed");
+    expect(after.assessment.automaticToolReplay).toBe(false);
+
+    const db = new Database(path.join(root, "history.db"));
+    try {
+      const states = Object.fromEntries(
+        (db.query("SELECT turn_id, state FROM chat_turns").all() as Array<{ turn_id: string; state: string }>)
+          .map((row) => [row.turn_id, row.state]),
+      );
+      expect(states["turn-auto-recov-1"]).toBe("cancelled");
+      expect(states["turn-auto-run-001"]).toBe("failed");
+      expect(states["turn-auto-acc-001"]).toBe("failed");
+      expect(states["turn-auto-que-001"]).toBe("failed");
+      expect(states["turn-auto-int-001"]).toBe("failed");
+    } finally {
+      db.close();
+    }
+    expect(result.backupRoot).not.toBeNull();
+    const auditFile = path.join(root, "core-review-audit.jsonl");
+    expect(fs.readFileSync(auditFile, "utf8")).toContain('"action":"auto_reconcile_cold_boot"');
+  });
+
+  it("refuses auto-reconcile when a foreign listener occupies the port", async () => {
+    const net = await import("node:net");
+    const root = stage();
+    const server = net.createServer();
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    try {
+      withDb(root, (db) => {
+        seed(db, { id: "turn-foreign-0001", state: "running", startedAt: Date.now() });
+      });
+      const result = await autoReconcileColdBootTurns(port);
+      expect(result.resolved).toEqual([]);
+      expect(result.skippedReason).toBe("UNKNOWN_LISTENER");
+      expect(listBlockingTurns().map((t) => t.turnId)).toEqual(["turn-foreign-0001"]);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

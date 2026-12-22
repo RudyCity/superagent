@@ -1,4 +1,4 @@
-use super::*;
+﻿use super::*;
 use std::sync::Mutex as StdMutex;
 
 // Host state and the VM are process-global; serialize script tests.
@@ -3652,6 +3652,23 @@ fn ping_and_sessions_match_typescript_contract() {
     assert_eq!(ping_body["status"], "ok");
     assert_eq!(ping_body["version"], "1.30.0");
     assert!(ping_body["timestamp"].as_i64().unwrap() > 0);
+
+    // C1b: authenticated status shape (used by coreSupervisor & Tray verified_owner).
+    let status_denied = dispatch(
+        &mut engine,
+        serde_json::json!({"method":"GET","path":"/api/status","query":{},"headers":{},"body":""}),
+    );
+    assert_eq!(status_denied["status"], 401);
+    let status_ok = dispatch(
+        &mut engine,
+        serde_json::json!({"method":"GET","path":"/api/status","query":{},"headers":auth_headers(serde_json::json!({})),"body":""}),
+    );
+    assert_eq!(status_ok["status"], 200);
+    let status_body: Value = serde_json::from_str(status_ok["body"].as_str().unwrap()).unwrap();
+    assert_eq!(status_body["status"], "online");
+    assert_eq!(status_body["version"], "1.30.0");
+    assert!(status_body["pid"].as_i64().unwrap() > 0);
+    assert!(status_body["timestamp"].as_i64().unwrap() > 0);
 
     // Auth gate.
     let denied = dispatch(&mut engine, sessions_req(serde_json::json!({}), false));
@@ -7752,10 +7769,9 @@ fn prompt_context_injection() {
         let requests = captured.lock().unwrap().clone();
         let main_req = requests.last().expect("provider request captured");
         assert!(
-            main_req.contains("📌 PINNED KNOWLEDGE FROM PAST SESSIONS:"),
-            "pinned header missing"
+            !main_req.contains("PINNED KNOWLEDGE FROM PAST SESSIONS"),
+            "pinned header must be removed"
         );
-        assert!(main_req.contains("PINNED-FACT-27"), "pinned content missing");
         assert!(
             main_req.contains("=== WORKSPACE OPERATIONAL LESSONS ==="),
             "selfdev header missing"
@@ -7807,14 +7823,11 @@ fn prompt_context_injection() {
                 .unwrap_or_else(|| panic!("missing prompt section marker: {needle}"))
         };
         let ledger_pos = position("# WORK LEDGER (persisted work state)");
-        let pinned_pos = position("📌 PINNED KNOWLEDGE FROM PAST SESSIONS:");
         let shared_pos = position("### PROJECT AGENT MEMORIES (this workspace):");
         let selfdev_pos = position("=== WORKSPACE OPERATIONAL LESSONS ===");
         assert!(
-            ledger_pos < pinned_pos
-                && pinned_pos < shared_pos
-                && shared_pos < selfdev_pos,
-            "prompt section order must match TS budgeted order: ledger={ledger_pos}, pinned={pinned_pos}, shared={shared_pos}, selfdev={selfdev_pos}"
+            ledger_pos < shared_pos && shared_pos < selfdev_pos,
+            "prompt section order must match TS budgeted order: ledger={ledger_pos}, shared={shared_pos}, selfdev={selfdev_pos}"
         );
     }
     {
@@ -7828,173 +7841,6 @@ fn prompt_context_injection() {
             .unwrap_or(0);
         assert_eq!(injected, 1, "injected selfdev lesson telemetry recorded once");
     }
-    unsubscribe_events(sub_id);
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn pinned_knowledge_tools() {
-    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (dir, config_dir, captured, _stub_port) = fixture();
-    let ws = dir.to_string_lossy().replace('\\', "/");
-    let transcript_path = format!("{ws}/pinned-transcript.json");
-    std::fs::write(
-        dir.join("pinned-transcript.json"),
-        serde_json::json!({
-            "messages": [
-                {"role": "user", "content": "TRANSCRIPT-MARKER-28 we shipped Otter28"},
-                {"role": "tool", "content": "IGNORED-TOOL-28"},
-                {"role": "assistant", "content": "assistant reply Otter28"},
-            ]
-        })
-        .to_string(),
-    )
-    .unwrap();
-    {
-        let conn = Connection::open(format!("{config_dir}/history.db")).unwrap();
-        conn.execute_batch(MEMORY_SCHEMA).unwrap();
-        let insert = "INSERT INTO memory_records (id, kind, content, source_session_path, working_directory, role, agent_tag, tag, preview, entry_timestamp, pinned_at, seq, created_at, updated_at) VALUES (?1, 'pinned', ?2, ?3, ?4, 'user', NULL, 'fact', ?2, 1500, ?5, 1, ?5, ?5)";
-        conn.execute(
-            insert,
-            rusqlite::params!["pk28a", "Otter28 codename fact Badger28", transcript_path, ws, 2000_i64],
-        )
-        .unwrap();
-        conn.execute(
-            insert,
-            rusqlite::params![
-                "pk28b",
-                "database pinned fact needle",
-                "C:/u/.superagent-r/history/single/sess_a/sess_a.json",
-                ws,
-                3000_i64
-            ],
-        )
-        .unwrap();
-        conn.execute(
-            insert,
-            rusqlite::params![
-                "pk28c",
-                "Otter28 codename other project",
-                "/sess/other.json",
-                "D:/other",
-                4000_i64
-            ],
-        )
-        .unwrap();
-    }
-
-    let mut engine = build_engine(include_str!("core.rn")).expect("engine");
-    let post = |path: &str, body: Value| {
-        let mut headers = auth_headers(serde_json::json!({}));
-        headers["x-workspace-path"] = Value::String(ws.clone());
-        serde_json::json!({
-            "method": "POST",
-            "path": path,
-            "query": {},
-            "headers": headers,
-            "body": body.to_string(),
-        })
-    };
-    let init = dispatch(
-        &mut engine,
-        post("/api/init", serde_json::json!({"workspace": ws})),
-    );
-    assert_eq!(init["status"], 200, "init: {init}");
-    let sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
-    let (sub_id, rx) = subscribe_events(Some(sid.clone()), Some(ws.clone()));
-    let assembled_of = |events: &[Value]| -> String {
-        events
-            .iter()
-            .filter(|e| {
-                event_type(e) == "agent_event"
-                    && e.pointer("/event/type").and_then(|v| v.as_str()) == Some("text")
-            })
-            .filter_map(|e| {
-                e.pointer("/event/content")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-            })
-            .collect()
-    };
-    let completed = |e: &Value| {
-        event_type(e) == "chat_turn_status"
-            && e.get("state").and_then(|v| v.as_str()) == Some("completed")
-    };
-    let run_turn = |engine: &mut Engine, message: &str, cmid: &str| -> String {
-        let chat_resp = dispatch(
-            engine,
-            post(
-                "/api/chat",
-                serde_json::json!({
-                    "message": message,
-                    "sessionId": sid,
-                    "clientMessageId": cmid,
-                }),
-            ),
-        );
-        assert_eq!(chat_resp["status"], 200, "chat {cmid}: {chat_resp}");
-        let events = collect_events(&rx, 30, completed);
-        assembled_of(&events)
-    };
-
-    assert!(
-        run_turn(&mut engine, "search the pinned knowledge please", "pktools-001")
-            .contains("pinned-search-ok")
-    );
-    {
-        let requests = captured.lock().unwrap().clone();
-        let main_req = requests.join("\n---REQ---\n");
-        assert!(
-            main_req.contains("Found 1 pinned knowledge entries for")
-                && main_req.contains("codename Otter28"),
-            "wd-filtered search must find exactly 1 entry"
-        );
-        assert!(
-            main_req.contains("codename fact Badger28"),
-            "search preview missing"
-        );
-        assert!(
-            !main_req.contains("📁 Session: /sess/other.json"),
-            "other-project entry must be wd-filtered out of search results"
-        );
-    }
-    assert!(
-        run_turn(&mut engine, "load the pinned session please", "pktools-002")
-            .contains("pinned-load-ok")
-    );
-    {
-        let requests = captured.lock().unwrap().clone();
-        let main_req = requests.join("\n---REQ---\n");
-        assert!(
-            main_req.contains("📁 SESSION TRANSCRIPT:"),
-            "transcript header missing"
-        );
-        assert!(
-            main_req.contains("[USER]: TRANSCRIPT-MARKER-28 we shipped Otter28"),
-            "transcript user line missing"
-        );
-        assert!(
-            !main_req.contains("IGNORED-TOOL-28"),
-            "tool-role messages must be filtered from transcript"
-        );
-    }
-    assert!(
-        run_turn(&mut engine, "load the database session please", "pktools-003")
-            .contains("pinned-dbload-ok")
-    );
-    {
-        let requests = captured.lock().unwrap().clone();
-        let main_req = requests.join("\n---REQ---\n");
-        assert!(
-            main_req.contains("[USER]: first-a needle"),
-            "DB fallback transcript missing"
-        );
-    }
-    assert!(
-        run_turn(&mut engine, "search pinned without query please", "pktools-004")
-            .contains("pinned-empty-ok")
-    );
     unsubscribe_events(sub_id);
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -8807,7 +8653,7 @@ fn tool_evidence_flow() {
         formatted.contains(&format!("/compact tool {id} [offset] to inspect original")),
         "marker missing: {formatted}"
     );
-    assert!(formatted.contains("[truncated — structured tool result:"));
+    assert!(formatted.contains("[truncated â€” structured tool result:"));
     assert!(formatted.chars().count() < big_chars);
     let schema_text = "{\"name\":\"x\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}".repeat(30);
     assert_eq!(
@@ -8844,15 +8690,15 @@ fn tool_evidence_flow() {
     };
     assert_eq!(content_of(&msgs, 8), big_d, "newest cycle must stay intact");
     assert!(
-        content_of(&msgs, 6).contains("[truncated — structured tool result:"),
+        content_of(&msgs, 6).contains("[truncated â€” structured tool result:"),
         "routine cycle 2 back must compact"
     );
     assert!(
-        content_of(&msgs, 4).contains("[truncated — structured tool result:"),
+        content_of(&msgs, 4).contains("[truncated â€” structured tool result:"),
         "non-routine cycle 3 back must compact"
     );
     assert!(
-        content_of(&msgs, 2).contains("[truncated — structured tool result:"),
+        content_of(&msgs, 2).contains("[truncated â€” structured tool result:"),
         "oldest cycle must compact"
     );
     let c2_text = content_of(&msgs, 4);
@@ -10317,8 +10163,8 @@ fn workspace_chain_topology_notice_matches_ts_format() {
     assert!(notice.contains("  - n1: Primary (primary) [ACTIVE] [PRIMARY]"), "{notice}");
     assert!(notice.contains("    Description: Main workspace"), "{notice}");
     assert!(notice.contains("  - n2: Remote (worker) "), "{notice}");
-    assert!(notice.contains("    Type: ssh | Location: dev@example.test:2222/srv/app → depends: [n1]"), "{notice}");
-    assert!(notice.contains("- ACTIVE NODE: Primary (n1) — type=local, role=primary"), "{notice}");
+    assert!(notice.contains("    Type: ssh | Location: dev@example.test:2222/srv/app â†’ depends: [n1]"), "{notice}");
+    assert!(notice.contains("- ACTIVE NODE: Primary (n1) â€” type=local, role=primary"), "{notice}");
     assert!(notice.contains("- **Execution**: If targeting the ACTIVE node"), "{notice}");
     assert!(crate::rune_natives::sa_workspace_chain_notice("/no/such/workspace").is_empty());
     let _ = std::fs::remove_dir_all(&dir);
@@ -10476,7 +10322,7 @@ fn model_config_materializes_defaults_and_repairs_legacy_schema() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// ─── U91/U94: team worker lifecycle and enforced task scope ──────────────────
+// â”€â”€â”€ U91/U94: team worker lifecycle and enforced task scope â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 #[test]
 fn subagent_concurrency_cap_blocks_fifth_running_worker() {
@@ -10851,22 +10697,22 @@ fn team_file_scope_and_settlement_units() {
     let none: Vec<String> = Vec::new();
     let task_scope = vec!["src/core".to_string()];
     let spawn_scope = vec!["src/core/team".to_string()];
-    // task only → the board contract is authoritative
+    // task only â†’ the board contract is authoritative
     assert_eq!(narrow_file_scope(&none, &task_scope).scope, task_scope);
-    // spawn only → nothing on the board to honour
+    // spawn only â†’ nothing on the board to honour
     assert_eq!(narrow_file_scope(&spawn_scope, &none).scope, spawn_scope);
-    // spawn narrower than the task → keep the explicit grant
+    // spawn narrower than the task â†’ keep the explicit grant
     assert_eq!(
         narrow_file_scope(&spawn_scope, &task_scope).scope,
         spawn_scope
     );
-    // spawn broader than the task → narrow it to the task
+    // spawn broader than the task â†’ narrow it to the task
     let broad = vec!["src".to_string()];
     let narrowed = narrow_file_scope(&broad, &task_scope);
     assert_eq!(narrowed.scope, task_scope);
     assert!(narrowed.narrowed);
     assert_eq!(narrowed.dropped, broad);
-    // disjoint → never widen the parent grant, so the explicit scope wins
+    // disjoint â†’ never widen the parent grant, so the explicit scope wins
     let disjoint = narrow_file_scope(&["docs".to_string()], &task_scope);
     assert_eq!(disjoint.scope, vec!["docs".to_string()]);
     assert!(!disjoint.narrowed);
@@ -11849,7 +11695,7 @@ fn plugin_flow() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// P2–P5 of the plugin runtime design: an armed plugin contributes a callable
+/// P2â€“P5 of the plugin runtime design: an armed plugin contributes a callable
 /// tool, a veto-capable event hook, and a prompt slot, and disabling it removes
 /// the tool again.
 #[test]
@@ -12228,7 +12074,7 @@ fn plugin_surfaces_flow() {
     ));
     crate::plugin_surfaces::channel_send_for(&ws, "plugchan", "u1", "hello")
         .expect("channel send must succeed");
-    // Inbound adapter contract: start → poll → normalize → queue.
+    // Inbound adapter contract: start â†’ poll â†’ normalize â†’ queue.
     crate::plugin_surfaces::channel_start(&ws, "plugchan").expect("channel start must succeed");
     let drained = crate::plugin_surfaces::channel_drain(&ws, "plugchan")
         .expect("channel drain must succeed");
@@ -12309,7 +12155,7 @@ fn plugin_surfaces_flow() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Items 2–3: an inbound plugin-channel message is normalized and routed into a
+/// Items 2â€“3: an inbound plugin-channel message is normalized and routed into a
 /// real gateway session turn, and the poller entry point drives enabled channels.
 #[test]
 fn plugin_gateway_route_flow() {
@@ -15089,22 +14935,6 @@ fn compaction_fidelity_unit() {
     assert_eq!(compute_threshold(128_000, 0), 102_400);
     assert_eq!(compute_threshold_full(0, 0, 1.0, false), 102_400);
 
-    // Heuristic summary enrichment (files + semantic key points).
-    let msgs = vec![
-        serde_json::json!({"role": "user", "content": "I need to add src/main.rs handling for the new parser"}),
-        serde_json::json!({"role": "assistant", "content": "We decided to use the architecture pattern from src/lib.rs. Error: failed to load config"}),
-        serde_json::json!({"role": "user", "content": "please create docs/guide.md with examples"}),
-    ];
-    let summary = heuristic_summary(&msgs);
-    assert!(summary.contains("Conversation had 3 messages (2 user, 1 assistant)."), "{summary}");
-    assert!(summary.contains("Files referenced:"), "{summary}");
-    assert!(summary.contains("src/main.rs"), "{summary}");
-    assert!(summary.contains("docs/guide.md"), "{summary}");
-    assert!(summary.contains("Key semantic points:"), "{summary}");
-    assert!(summary.contains("[REQUIREMENT]"), "{summary}");
-    assert!(summary.contains("[DECISION]"), "{summary}");
-    assert!(summary.ends_with("Key topics and actions were preserved in task files."), "{summary}");
-
     // Context checkpoint + preserve + validate (ContextContinuity port).
     let src = vec![
         serde_json::json!({"role": "user", "content": "Please implement the parser in src/parser.rs"}),
@@ -15575,7 +15405,7 @@ fn contextbuilder_notices_flow() {
     let after1 = captured.lock().unwrap().len();
     let joined1 = joined_since(0);
     assert!(
-        joined1.contains("📄 PROJECT SPECIFICATIONS (agents.md):"),
+        joined1.contains("ðŸ“„ PROJECT SPECIFICATIONS (agents.md):"),
         "TS overview label missing"
     );
     assert!(
@@ -15934,7 +15764,7 @@ fn builtin_subagent_roles_flow() {
         .lock()
         .unwrap()
         .iter()
-        .filter(|req| req.contains("Coder Subagent — Autonomous Code Executor"))
+        .filter(|req| req.contains("Coder Subagent â€” Autonomous Code Executor"))
         .cloned()
         .collect();
     assert_eq!(nested2.len(), 1, "expected one nested coder request");
@@ -16845,7 +16675,7 @@ fn subagent_runtime_flow() {
 
     let coder = requests
         .iter()
-        .find(|req| req.contains("Coder Subagent — Autonomous Code Executor"))
+        .find(|req| req.contains("Coder Subagent â€” Autonomous Code Executor"))
         .cloned()
         .unwrap_or_default();
     assert!(!coder.is_empty(), "coder nested request missing");

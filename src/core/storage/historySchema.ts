@@ -73,19 +73,10 @@ export function initDatabaseSchema(db: any): void {
       tokens_after INTEGER NOT NULL,
       summary TEXT,
       summary_tokens INTEGER,
-      pinned_messages TEXT,
       reason TEXT NOT NULL
     );
 
     CREATE INDEX IF NOT EXISTS idx_compaction_timestamp ON compaction_events(timestamp DESC);
-
-    CREATE TABLE IF NOT EXISTS pinned_messages (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      session_id TEXT NOT NULL,
-      message_data TEXT NOT NULL,
-      created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000),
-      FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
-    );
 
     CREATE TABLE IF NOT EXISTS checkpoints (
       id TEXT PRIMARY KEY,
@@ -146,26 +137,6 @@ export function initDatabaseSchema(db: any): void {
       tokens_remaining INTEGER NOT NULL,
       last_updated INTEGER NOT NULL
     );
-
-    CREATE TABLE IF NOT EXISTS pinned_knowledge (
-      id TEXT PRIMARY KEY,
-      content TEXT NOT NULL,
-      role TEXT NOT NULL,
-      agent_tag TEXT,
-      tag TEXT,
-      source_session_path TEXT NOT NULL,
-      working_directory TEXT NOT NULL,
-      pinned_at INTEGER NOT NULL,
-      timestamp INTEGER NOT NULL,
-      preview TEXT NOT NULL,
-      tool_calls TEXT,
-      tool_results TEXT,
-      workspace_id TEXT,
-      FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE SET NULL
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_pinned_knowledge_wd ON pinned_knowledge(working_directory);
-    CREATE INDEX IF NOT EXISTS idx_pinned_knowledge_tag ON pinned_knowledge(tag);
 
     CREATE TABLE IF NOT EXISTS file_lock_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -232,9 +203,8 @@ export function initDatabaseSchema(db: any): void {
     CREATE INDEX IF NOT EXISTS idx_daemon_runs_status ON daemon_runs(status, started_at DESC);
     CREATE INDEX IF NOT EXISTS idx_daemon_runs_project ON daemon_runs(project_id, started_at DESC);
 
-    -- Unified memory store (r-rewrite Phase D-3): shared-memory entries and
-    -- pinned knowledge as kinds in one table. Legacy sources
-    -- (shared-memory.json, pinned_knowledge) are imported idempotently by
+    -- Unified memory store (r-rewrite Phase D-3): shared-memory entries in one table.
+    -- Legacy shared-memory.json is imported idempotently by
     -- memoryRepo.ensureMemoryRepoMigrated() on first use.
     CREATE TABLE IF NOT EXISTS memory_records (
       id TEXT PRIMARY KEY,
@@ -262,6 +232,19 @@ export function initDatabaseSchema(db: any): void {
     );
     CREATE INDEX IF NOT EXISTS idx_memory_kind_seq ON memory_records(kind, seq);
     CREATE INDEX IF NOT EXISTS idx_memory_kind_ts ON memory_records(kind, entry_timestamp DESC);
+
+    CREATE TABLE IF NOT EXISTS memory_snippets (
+      id TEXT PRIMARY KEY,
+      content TEXT NOT NULL,
+      preview TEXT NOT NULL DEFAULT '',
+      tag TEXT NOT NULL DEFAULT 'general',
+      working_directory TEXT,
+      workspace_id TEXT,
+      entry_timestamp INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000),
+      updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000)
+    );
+    CREATE INDEX IF NOT EXISTS idx_memory_snippets_ts ON memory_snippets(entry_timestamp DESC);
   `);
 
   // Schema migrations for missing columns in existing databases
@@ -289,17 +272,6 @@ export function initDatabaseSchema(db: any): void {
     for (const col of checkpointCols) {
       try {
         db.exec(`ALTER TABLE checkpoints ADD COLUMN ${col.name} ${col.type};`);
-      } catch {}
-    }
-  } catch {}
-
-  try {
-    const pinnedCols = [
-      { name: "workspace_id", type: "TEXT" },
-    ];
-    for (const col of pinnedCols) {
-      try {
-        db.exec(`ALTER TABLE pinned_knowledge ADD COLUMN ${col.name} ${col.type};`);
       } catch {}
     }
   } catch {}

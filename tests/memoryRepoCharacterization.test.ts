@@ -4,9 +4,9 @@ import path from "path";
 import os from "os";
 
 /**
- * Phase D-3 characterization: MemoryRepo unifies shared-memory JSON and the
- * pinned_knowledge table into memory_records (kinds), importing both legacy
- * sources idempotently on first use. Pins migration + kind round-trips.
+ * Phase D-3 characterization: MemoryRepo stores shared-memory entries and MCP
+ * memory snippets in memory_records, importing legacy shared-memory.json
+ * idempotently on first use.
  */
 describe("MemoryRepo characterization (D-3)", () => {
   let tempDir: string;
@@ -50,34 +50,16 @@ describe("MemoryRepo characterization (D-3)", () => {
     expect(second.map((e) => e.key)).toEqual(["g1", "p1", "legacy"]);
   });
 
-  it("imports legacy pinned_knowledge rows and writes new pins to the repo", async () => {
-    const { getHistoryDb } = await import("../src/core/storage/historyCore.js");
-    const db = getHistoryDb();
-    db.prepare(`
-      INSERT INTO pinned_knowledge (
-        id, content, role, source_session_path, working_directory,
-        pinned_at, timestamp, preview
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run("pk-legacy-1", "legacy pinned content", "user", "/sess.json", "/proj", 111, 111, "legacy pinned content");
-
-    const { getAllPinnedKnowledgeFromDb, savePinnedKnowledgeToDb } = await import("../src/core/storage/historyPinnedKnowledge.js");
-    const imported = getAllPinnedKnowledgeFromDb();
-    expect(imported).toHaveLength(1);
-    expect(imported[0].id).toBe("pk-legacy-1");
-    expect(imported[0].content).toBe("legacy pinned content");
-
-    savePinnedKnowledgeToDb({
-      id: "pk-new-1", content: "fresh pin", role: "assistant",
-      sourceSessionPath: "/sess2.json", workingDirectory: "/proj",
-      pinnedAt: 222, timestamp: 222, preview: "fresh pin",
+  it("round-trips MCP memory snippets in memory_records", async () => {
+    const { saveMemorySnippet, listMemorySnippets } = await import("../src/core/storage/memoryRepo.js");
+    saveMemorySnippet({
+      id: "mem-1", content: "snippet content", preview: "snippet content",
+      tag: "arch", timestamp: 222, workingDirectory: "/proj",
     });
-    const all = getAllPinnedKnowledgeFromDb();
-    expect(all.map((e: any) => e.id)).toEqual(expect.arrayContaining(["pk-legacy-1", "pk-new-1"]));
-
-    // New writes land in memory_records; the legacy table is untouched after import.
-    const repoCount = Number((db.prepare("SELECT COUNT(*) AS c FROM memory_records WHERE kind = 'pinned'").get() as any)?.c || 0);
-    const legacyCount = Number((db.prepare("SELECT COUNT(*) AS c FROM pinned_knowledge").get() as any)?.c || 0);
-    expect(repoCount).toBe(2);
-    expect(legacyCount).toBe(1);
+    const all = listMemorySnippets();
+    expect(all).toHaveLength(1);
+    expect(all[0].id).toBe("mem-1");
+    expect(all[0].content).toBe("snippet content");
+    expect(all[0].tag).toBe("arch");
   });
 });

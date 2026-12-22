@@ -36,8 +36,7 @@ pub(crate) use crate::misc_tools::{
 pub(crate) use crate::proc_helpers::execute_free_port;
 pub(crate) use crate::http_schedule::execute_schedule;
 use crate::history_tools::{
-    execute_inspect_session, execute_load_pinned_session, execute_search_history,
-    execute_search_pinned_knowledge,
+    execute_inspect_session, execute_search_history,
 };
 use crate::subagent_tools::{
     execute_define_subagent, execute_invoke_subagent, execute_manage_subagents, execute_send_message,
@@ -265,8 +264,6 @@ fn execute_tool_inner(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, descr
                 "find_process",
                 "inspect_session",
                 "search_history",
-                "search_pinned_knowledge",
-                "load_pinned_session",
                 "remember_recall",
                 "remember_recall_multi_hop",
                 "remember_list",
@@ -395,8 +392,6 @@ fn execute_tool_inner(req: &TurnRequest, tc: &ToolCallAccum, args: &Value, descr
         "list_mcp_tools" => execute_list_mcp_tools(args),
         "call_mcp_tool" => execute_call_mcp_tool(req, tc, args, description),
         "search_history" => execute_search_history(req, args),
-        "search_pinned_knowledge" => execute_search_pinned_knowledge(req, args),
-        "load_pinned_session" => execute_load_pinned_session(args),
         "get_skills" => execute_get_skills(req, args),
         "use_skill" => execute_use_skill(req, args),
         "switch_mode" => execute_switch_mode(req, args),

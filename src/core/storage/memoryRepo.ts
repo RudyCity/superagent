@@ -12,13 +12,10 @@ import type { SharedMemoryEntry } from "../tools/sharedMemoryTools.js";
  *  - `shared`: former shared-memory.json entries (key/value/scope/project/
  *    team/source/timestamp), same-key upsert by deterministic record id,
  *    same 7-day TTL + 30-entry prune as the JSON store had.
- *  - `pinned`: former pinned_knowledge rows (full KnowledgeEntry shape).
+ *  - `memory`: MCP memory snippets (`superagent_memory_save` / `superagent_memory_search`).
  *
- * Legacy sources are imported idempotently on first use
- * (ensureMemoryRepoMigrated): `shared-memory.json` rows are copied in and
- * the file renamed to `.migrated`; `pinned_knowledge` rows are copied when
- * the repo has no pinned kind yet. The legacy stores are left intact as
- * the rollback path. Writes go to this table only.
+ * Legacy `shared-memory.json` rows are imported idempotently on first use
+ * (ensureMemoryRepoMigrated) and renamed to `.migrated`. Writes go to this table only.
  */
 
 const SHARED_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -109,23 +106,6 @@ function pruneShared(db: Db): void {
 export function ensureMemoryRepoMigrated(): void {
   try {
     const db = getHistoryDb();
-    const pinnedCount = Number(
-      (db.prepare("SELECT COUNT(*) AS c FROM memory_records WHERE kind = 'pinned'").get() as any)?.c || 0,
-    );
-    if (pinnedCount === 0) {
-      db.exec(`
-        INSERT OR IGNORE INTO memory_records (
-          id, kind, content, source_session_path, working_directory, role,
-          agent_tag, tag, preview, tool_calls, tool_results, workspace_id,
-          entry_timestamp, pinned_at, seq
-        )
-        SELECT id, 'pinned', content, source_session_path, working_directory, role,
-          agent_tag, tag, preview, tool_calls, tool_results, workspace_id,
-          timestamp, pinned_at, 0
-        FROM pinned_knowledge;
-      `);
-    }
-
     const sharedPath = path.join(getRootConfigDir(), "shared-memory.json");
     if (fs.existsSync(sharedPath)) {
       try {
@@ -187,141 +167,59 @@ export function saveSharedEntry(entry: SharedMemoryEntry): void {
   }
 }
 
-// ─── Pinned kind ─────────────────────────────────────────────────────────────
+// ─── Memory snippets (MCP superagent_memory_save / search) ──────────────────
 
-export function savePinnedKnowledgeRecord(entry: any): void {
-  try {
-    ensureMemoryRepoMigrated();
-    const db = getHistoryDb();
-    const workspaceId = entry.workingDirectory ? getWorkspaceId(entry.workingDirectory) : null;
-    if (workspaceId && entry.workingDirectory) {
-      try {
-        const resolvedPath = (entry.workingDirectory.startsWith("ssh:") || entry.workingDirectory.startsWith("ssh://") || entry.workingDirectory.startsWith("chain:"))
-          ? entry.workingDirectory
-          : path.resolve(entry.workingDirectory);
-        db.prepare(`
-          INSERT INTO workspaces (id, path, name, is_trusted)
-          VALUES (?, ?, ?, 0)
-          ON CONFLICT(id) DO NOTHING
-        `).run(workspaceId, resolvedPath, path.basename(resolvedPath));
-      } catch {}
-    }
-
-    const existing = db.prepare("SELECT seq FROM memory_records WHERE id = ?").get(entry.id) as any;
-    const seq = existing ? Number(existing.seq || 0) : nextSeq(db, "pinned");
-    db.prepare(`
-      INSERT INTO memory_records (
-        id, kind, content, role, agent_tag, tag, source_session_path, working_directory,
-        pinned_at, entry_timestamp, preview, tool_calls, tool_results, workspace_id, seq, updated_at
-      ) VALUES (?, 'pinned', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        content = excluded.content,
-        role = excluded.role,
-        agent_tag = excluded.agent_tag,
-        tag = excluded.tag,
-        source_session_path = excluded.source_session_path,
-        working_directory = excluded.working_directory,
-        pinned_at = excluded.pinned_at,
-        entry_timestamp = excluded.entry_timestamp,
-        preview = excluded.preview,
-        tool_calls = excluded.tool_calls,
-        tool_results = excluded.tool_results,
-        workspace_id = excluded.workspace_id,
-        updated_at = excluded.updated_at
-    `).run(
-      entry.id,
-      entry.content,
-      entry.role,
-      entry.agentTag ? JSON.stringify(entry.agentTag) : null,
-      entry.tag || null,
-      entry.sourceSessionPath,
-      entry.workingDirectory,
-      entry.pinnedAt,
-      entry.timestamp,
-      entry.preview,
-      entry.toolCalls ? JSON.stringify(entry.toolCalls) : null,
-      entry.toolResults ? JSON.stringify(entry.toolResults) : null,
-      workspaceId,
-      seq,
-      Date.now(),
-    );
-  } catch {}
+export interface MemorySnippet {
+  id: string;
+  content: string;
+  preview: string;
+  tag: string;
+  timestamp: number;
+  workingDirectory?: string;
 }
 
-export function deletePinnedKnowledgeRecord(id: string): void {
-  try {
-    ensureMemoryRepoMigrated();
-    getHistoryDb().prepare("DELETE FROM memory_records WHERE kind = 'pinned' AND id = ?").run(id);
-  } catch {}
+export function saveMemorySnippet(entry: MemorySnippet): void {
+  ensureMemoryRepoMigrated();
+  const db = getHistoryDb();
+  const workspaceId = entry.workingDirectory ? getWorkspaceId(entry.workingDirectory) : null;
+  db.prepare(`
+    INSERT INTO memory_snippets (
+      id, content, preview, tag, working_directory, workspace_id, entry_timestamp, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      content = excluded.content,
+      preview = excluded.preview,
+      tag = excluded.tag,
+      working_directory = excluded.working_directory,
+      workspace_id = excluded.workspace_id,
+      entry_timestamp = excluded.entry_timestamp,
+      updated_at = excluded.updated_at
+  `).run(
+    entry.id,
+    entry.content,
+    entry.preview,
+    entry.tag || "general",
+    entry.workingDirectory || null,
+    workspaceId,
+    entry.timestamp,
+    Date.now(),
+  );
 }
 
-export function deletePinnedKnowledgeByPinRecord(sourceSessionPath: string, contentPreview: string): void {
-  try {
-    ensureMemoryRepoMigrated();
-    const preview = contentPreview.substring(0, 200);
-    getHistoryDb().prepare("DELETE FROM memory_records WHERE kind = 'pinned' AND source_session_path = ? AND preview = ?").run(sourceSessionPath, preview);
-  } catch {}
-}
-
-export function updatePinnedKnowledgeTagRecord(sourceSessionPath: string, contentPreview: string, tag: string): void {
-  try {
-    ensureMemoryRepoMigrated();
-    const preview = contentPreview.substring(0, 200);
-    getHistoryDb().prepare("UPDATE memory_records SET tag = ?, updated_at = ? WHERE kind = 'pinned' AND source_session_path = ? AND preview = ?").run(tag || null, Date.now(), sourceSessionPath, preview);
-  } catch {}
-}
-
-export function deletePinnedKnowledgeBySessionRecord(sourceSessionPath: string): number {
-  try {
-    ensureMemoryRepoMigrated();
-    const info = getHistoryDb().prepare("DELETE FROM memory_records WHERE kind = 'pinned' AND source_session_path = ?").run(sourceSessionPath);
-    return info.changes || 0;
-  } catch {
-    return 0;
-  }
-}
-
-export function getAllPinnedKnowledgeRecords(): any[] {
-  try {
-    ensureMemoryRepoMigrated();
-    const rows = getHistoryDb().prepare("SELECT * FROM memory_records WHERE kind = 'pinned' ORDER BY seq ASC").all() || [];
-    return rows.map((row: any) => ({
-      id: row.id,
-      content: row.content,
-      role: row.role,
-      agentTag: row.agent_tag ? JSON.parse(row.agent_tag) : undefined,
-      tag: row.tag || undefined,
-      sourceSessionPath: row.source_session_path,
-      workingDirectory: row.working_directory,
-      pinnedAt: row.pinned_at,
-      timestamp: row.entry_timestamp,
-      preview: row.preview,
-      toolCalls: row.tool_calls ? JSON.parse(row.tool_calls) : undefined,
-      toolResults: row.tool_results ? JSON.parse(row.tool_results) : undefined,
-      workspaceId: row.workspace_id || undefined,
-    }));
-  } catch {
-    return [];
-  }
-}
-
-export function countPinnedEntries(): number {
-  try {
-    ensureMemoryRepoMigrated();
-    const row = getHistoryDb().prepare("SELECT COUNT(*) AS c FROM memory_records WHERE kind = 'pinned'").get() as any;
-    return Number(row?.c || 0);
-  } catch {
-    return 0;
-  }
-}
-
-export function listOldestPinnedEntryIds(limit: number): string[] {
+export function listMemorySnippets(): MemorySnippet[] {
   try {
     ensureMemoryRepoMigrated();
     const rows = getHistoryDb().prepare(
-      "SELECT id FROM memory_records WHERE kind = 'pinned' ORDER BY pinned_at ASC LIMIT ?",
-    ).all(limit) || [];
-    return rows.map((r: any) => String(r.id));
+      "SELECT id, content, tag, preview, working_directory, entry_timestamp FROM memory_snippets ORDER BY entry_timestamp DESC, rowid DESC",
+    ).all() || [];
+    return rows.map((row: any) => ({
+      id: row.id,
+      content: row.content,
+      preview: row.preview || "",
+      tag: row.tag || "general",
+      timestamp: Number(row.entry_timestamp || 0),
+      workingDirectory: row.working_directory || undefined,
+    }));
   } catch {
     return [];
   }

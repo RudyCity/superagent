@@ -62,17 +62,22 @@ function readCoreToken(target: CoreTarget): string {
   return "";
 }
 
-export async function waitForCoreReady(timeoutMs = 15000, port?: number): Promise<boolean> {
+export async function waitForCoreReady(timeoutMs = 15000, port?: number, perProbeTimeoutMs = 1500): Promise<boolean> {
   const target = resolveCoreTarget();
   const base = `http://127.0.0.1:${port ?? target.port}`;
   const deadline = Date.now() + Math.max(0, timeoutMs);
   do {
+    const remaining = deadline - Date.now();
+    const probeMs = Math.max(100, Math.min(perProbeTimeoutMs, remaining > 0 ? remaining : perProbeTimeoutMs));
     try {
-      const res = await fetch(`${base}/api/ping`, { method: "GET" });
+      const res = await fetch(`${base}/api/ping`, {
+        method: "GET",
+        signal: AbortSignal.timeout(probeMs),
+      });
       if (res.ok) return true;
     } catch {}
     if (Date.now() >= deadline) break;
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await new Promise((resolve) => setTimeout(resolve, Math.min(150, Math.max(1, deadline - Date.now()))));
   } while (Date.now() < deadline);
   return false;
 }
@@ -186,12 +191,6 @@ class RemoteCompatContextManager {
     // provider already billed.
     return { total: Math.max(total, this.lastReportedPromptTokens), byMessage: per };
   }
-  getPinnedMessages(): Map<string, string> { return new Map(); }
-  getPinnedMessagesFull(): Map<string, { content: Message; tag?: string }> { return new Map(); }
-  getPinnedMessage(_id: string): undefined { return undefined; }
-  addPinnedMessage(_id: string, _data: unknown): void {}
-  removePinnedMessage(_id: string): void {}
-  setPinnedMessageTag(_id: string, _label: string): boolean { return false; }
   on(_event: string, _handler: (...args: unknown[]) => void): void {}
   off(_event: string, _handler: (...args: unknown[]) => void): void {}
   dispose(): void {}

@@ -247,13 +247,11 @@ describe("Hermes Phase 5 OAuth over loopback HTTP/MCP", () => {
     const listReader = await post(reader, rpc(31, "resources/list"), readerSession);
     expect(listReader.status).toBe(200);
     expect(listReader.body).toContain("superagent://instructions/agentic-mcp");
-    expect(listReader.body).not.toContain("superagent://memory/pinned");
     expect(listReader.body).not.toContain("superagent://history/sessions");
     const direct = await post(reader, rpc(32, "resources/read", {
-      uri: "superagent://memory/pinned",
+      uri: "superagent://history/sessions",
     }), readerSession);
     expect(direct.body).toContain("mcp:tools:admin");
-    expect(direct.body).not.toContain("pinnedKnowledge");
     // Stateless MCP requests are subject to the same server-side guard.
     const stateless = await post(reader, rpc(33, "resources/read", {
       uri: "superagent://config/current",
@@ -262,7 +260,7 @@ describe("Hermes Phase 5 OAuth over loopback HTTP/MCP", () => {
 
     const adminList = await post(admin, rpc(34, "resources/list"), adminSession);
     expect(adminList.status).toBe(200);
-    expect(adminList.body).toContain("superagent://memory/pinned");
+    expect(adminList.body).toContain("superagent://history/sessions");
     const prompts = await post(reader, rpc(35, "prompts/list"), readerSession);
     expect(prompts.status).toBe(200);
     expect(prompts.body).toContain("superagent_debug");

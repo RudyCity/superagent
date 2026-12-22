@@ -8,7 +8,6 @@ import {
   isCompactionSummaryText,
 } from "../CompactionStrategy.js";
 import { Message, contentToString } from "../../conversation.js";
-import { SemanticAnalyzer } from "../SemanticAnalyzer.js";
 import { TokenTracker } from "../TokenTracker.js";
 import { selectRecentKeepCount } from "../messageRetention.js";
 import { summarizeMessagesChunked, type ChunkedSummaryResult } from "./summarizeChunked.js";
@@ -114,28 +113,17 @@ export class SummarizationStrategy implements CompactionStrategy {
     }
 
     let summary: string;
-    let usedFallback = false;
     let summaryChunks = 0;
     let summaryMs = 0;
     if (toSummarize.length === 0) {
       summary = "No earlier messages needed summarization.";
     } else if (this.config?.model) {
-      try {
-        const generated = await this.generateLLMSummary(toSummarize, abortSignal);
-        summary = generated.summary;
-        summaryChunks = generated.chunkCount;
-        summaryMs = generated.durationMs;
-      } catch (error) {
-        if (abortSignal?.aborted || (error instanceof Error && error.name === "AbortError")) throw error;
-        summary = this.createHeuristicSummary(toSummarize);
-        usedFallback = true;
-      }
+      const generated = await this.generateLLMSummary(toSummarize, abortSignal);
+      summary = generated.summary;
+      summaryChunks = generated.chunkCount;
+      summaryMs = generated.durationMs;
     } else {
-      // No LLM available — fall back to heuristic so compaction still proceeds.
-      // The metadata flag below makes this silent degradation visible to the
-      // UI/event listeners.
-      summary = this.createHeuristicSummary(toSummarize);
-      usedFallback = true;
+      throw new Error("LLM model is required for context compaction summarization.");
     }
 
     const summaryMessage: Message = {
@@ -154,11 +142,8 @@ export class SummarizationStrategy implements CompactionStrategy {
         messagesAfter: result.length,
         summary,
         summaryTokens: Math.ceil(summary.length / 4),
-        // Indicates compaction ran via heuristic fallback (no LLM). Lets
-        // UI/dashboards surface "low-quality compaction" warnings to the user
-        // instead of silently degrading.
-        usedFallback,
-        usedLLM: !usedFallback,
+        usedFallback: false,
+        usedLLM: true,
         summaryChunks,
         summaryMs,
       },
@@ -203,54 +188,5 @@ export class SummarizationStrategy implements CompactionStrategy {
         (typeof this.config?.model === "string" ? this.config?.model : undefined),
       label: "SummarizationStrategy:summarizeMessages",
     });
-  }
-
-  private createHeuristicSummary(messages: Message[]): string {
-    const userMessages = messages.filter((m) => m.role === "user");
-    const assistantMessages = messages.filter((m) => m.role === "assistant");
-    const errorMessages = messages.filter((m) =>
-      /error|failed|exception/i.test(contentToString(m.content))
-    );
-
-    const fileMatches = messages
-      .flatMap((m) => contentToString(m.content).match(/[\w.-]+(?:\/|\\)[\w.-]+(?:\.\w+)?/g) || [])
-      .filter((v, i, a) => a.indexOf(v) === i)
-      .slice(0, 10);
-
-    const parts: string[] = [
-      `Conversation had ${messages.length} messages (${userMessages.length} user, ${assistantMessages.length} assistant).`,
-    ];
-    const previous = messages.filter((m) => isCompactionSummaryText(contentToString(m.content)));
-    if (previous.length) {
-      parts.push("Earlier compacted context: " +
-        previous.slice(-2).map((m) => contentToString(m.content).slice(0, 1000)).join(" | "));
-    }
-    const actualRequests = userMessages.filter((m) => !isCompactionSummaryText(contentToString(m.content)));
-    if (actualRequests.length) {
-      parts.push("Last user request: " + contentToString(actualRequests[actualRequests.length - 1].content).slice(0, 600));
-    }
-
-    if (fileMatches.length > 0) {
-      parts.push(`Files referenced: ${fileMatches.join(", ")}.`);
-    }
-
-    if (errorMessages.length > 0) {
-      parts.push(`${errorMessages.length} error-related messages encountered.`);
-    }
-
-    try {
-      const analyzer = new SemanticAnalyzer();
-      const keyPoints = analyzer.extractKeyPoints(messages);
-      if (keyPoints.length > 0) {
-        const kps = keyPoints.map(kp => `[${kp.type.toUpperCase()}] ${kp.content}`).slice(0, 5).join(" | ");
-        parts.push(`Key semantic points: ${kps}.`);
-      }
-    } catch {
-      // Ignored fallback
-    }
-
-    parts.push("Key topics and actions were preserved in task files.");
-
-    return parts.join(" ");
   }
 }

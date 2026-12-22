@@ -18,6 +18,12 @@
 - **Never junction `node_modules` into a disposable worktree**: `git worktree remove --force` (and any recursive delete) follows Windows junctions, so a `node_modules` junction from a worktree into the primary checkout deletes the primary's dependency tree (incident 2026-12-09). For isolated runs, copy dependencies or give the worktree its own `TMPDIR`/`node_modules` instead; after any such cleanup verify `git status` is clean, `bun.lock` is unchanged, and restore with `bun install --frozen-lockfile` if dependencies were lost.
 - **Partial `.git` salvage archive**: the 2026-12-09 NTFS recovery (config, refs, 1,585 valid objects) is kept outside the repository at `C:\Users\USER\superagent-git-undelete-20261209`; do not delete it until the incident review closes.
 
+## Language Policy (English Mandatory for Repo)
+
+- **English is mandatory** for all repository content and public deliverables: source code, comments, documentation (`AGENTS.md`, `README.md`, guides, plans), commit messages, pull requests, issues, and release notes.
+- Do not write new repository text in another language unless the operator explicitly asks for it.
+- **Direct chat replies**: Match the user's language (Indonesian is fine when the user chats in Indonesian).
+
 ## Response Formatting
 
 - **Readable & Structured Markdown Formatting**: Use clean GitHub-flavored markdown formatting (including headings `##`/`###`, bold highlights `**text**`, bullet points, code blocks, and tables where appropriate) to make responses well-structured, clear, and easy to read. Avoid plain, unformatted walls of text.
@@ -64,6 +70,22 @@ T-Line implements the other side in `backend/src/superAgentRuntimeTarget.ts`,
 `backend/src/superAgentCoreOwnership.ts` and
 `docs/guides/single-superagent-runtime-target.md` in its own repository.
 
+## Daemon Manager Registration Contract (Mandatory for Future Features)
+
+**Every new SuperAgent daemon, background service, host, transport, companion binary, watcher, scheduler, or MCP/ACP server MUST be registered in the Tray Daemon Manager as part of its definition of done:**
+
+1. **Detection (`apps/superagent-tray/src-tauri/src/runtime_detection.rs`)**:
+   - Register exact executable basenames in `classify_companion_binary()` (for native/companion binaries such as `remember.exe`, `tline-backend-rs.exe`, `superagent-mcp.exe`, `superagent-acp.exe`, `superagent-daemon.exe`) or add an authenticated loopback probe in `detect_runtime()` / `remote_service_detection.rs`.
+   - Never expose bearer tokens, secrets, or raw process command lines to the WebView.
+   - Always verify process birth identity (`born_ms > 0` and matching OS start time) — never treat `start_time() == 0` or a recycled OS PID as a live owner.
+2. **UI Display & Controls (`apps/superagent-tray/ui/daemon-manager.js`)**:
+   - Map the new `kind` in `humanKind()` and `groupForKind()` so it appears in the unified **Daemon Manager** page (`#daemons`) with real PID, port (if listening), status pill, filter chip classification, and `Inspect` navigation target.
+   - Deduplicate by PID/port so a single process is never listed twice across `preview`, `cores`, `remoteServices`, `processes`, and `companionDaemons`.
+   - Keep `Shutdown Manager` retired — do not re-introduce a separate modal or tray menu item; any new safe stop/clean-stale action belongs inside `shutdown_manager.rs` (backend) and `Daemon Manager` (UI).
+3. **Stale Cleanup & Verification**:
+   - If the new feature writes ephemeral PID/port/lock JSON files under `~/.superagent-r/`, register its filename pattern in `is_stale_daemon_filename()` inside `shutdown_manager.rs` so **`Clean Stale`** can safely archive dead files (without touching live owners or canonical state).
+   - Add unit tests covering binary/registry classification, non-matching system processes (e.g. `WUDFHost.exe`), and UI rendering/deduplication before completing the feature.
+
 ## Mandatory Release Incident Knowledge (2026-11-13)
 
 **All release, installer, packaging, CI, and Chrome extension agents MUST read `docs/guides/release-incident-playbook.md` before diagnosing, changing, or publishing build artifacts.** This is the canonical incident ledger for the verified unified [`v1.14.83-rc.2`](https://github.com/RudyCity/superagent/releases/tag/v1.14.83-rc.2) prerelease (Windows x64, Linux x64 DEB/AppImage, macOS ARM64, Chrome extensions and LAN previews, 12 assets); verify current repository state before using historical versions or commands.
@@ -100,9 +122,7 @@ Superagent  (primary agent: session loop, implementation, verification)
 - `src/core/context/ContextManager.ts` — Central orchestrator for context window management (state machine, strategy selection, recovery)
 - `src/core/context/TokenTracker.ts` — Model-specific token counting via tiktoken (includes tool calls/results)
 - `src/core/context/CompactionStrategy.ts` — Pluggable strategy interface for compaction algorithms
-- `src/core/context/strategies/SummarizationStrategy.ts` — LLM-based summarization (with heuristic fallback)
-- `src/core/context/strategies/PruningStrategy.ts` — Emergency pruning with summary preservation (never silent context loss)
-- `src/core/context/strategies/PinningStrategy.ts` — Preserve critical pinned messages during compaction
+- `src/core/context/strategies/SummarizationStrategy.ts` — LLM-only summarization (no heuristic fallback, pinning, or pruning strategies)
 - `src/core/context/SemanticAnalyzer.ts` — Topic boundary detection, importance scoring, key point extraction
 - `src/core/context/compactionThreshold.ts` — Pure compaction threshold math: 80% of the window below 500k, a 300k working set above
 - `src/core/context/messageRetention.ts` — Budget-based recent-message retention during compaction

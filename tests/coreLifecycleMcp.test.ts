@@ -138,4 +138,41 @@ describe("Core MCP control: independent auth, gateway, supervisor guard",()=>{
         .rejects.toThrow();
     } finally {await server.close();}
   });
+  it("read-only status reports direct authenticated native Core when supervisor is absent",async()=>{
+    const http=await import("node:http");
+    const {once}=await import("node:events");
+    const token="a".repeat(48);
+    const srv=http.createServer((req,res)=>{
+      if(req.url==="/api/ping")return res.end(JSON.stringify({status:"ok",version:"1.0.0"}));
+      if(req.url==="/api/config"||req.url==="/api/status"){
+        if(req.headers.authorization!==`Bearer ${token}`){res.statusCode=401;return res.end("{}");}
+        return res.end(JSON.stringify({status:"online",version:"1.0.0",pid:12345}));
+      }
+      res.statusCode=404;res.end("{}");
+    });
+    srv.listen(0,"127.0.0.1");
+    await once(srv,"listening");
+    const port=(srv.address() as any).port;
+    fs.writeFileSync(path.join(tempConfigDir!,`server-info-${port}.json`),JSON.stringify({port,pid:12345,startedAt:1700000000000,authToken:token}));
+    setYoloMode(false);
+    const ws=path.join(tempConfigDir!,"ws-native");
+    fs.mkdirSync(ws,{recursive:true});
+    registerProject({id:"core-lifecycle-native",name:"Core Lifecycle Native",type:"local",root:ws});
+    grantProjectAccess(operator,"core-lifecycle-native",["read"]);
+    const {server,call}=handlers({toolExposure:"gateway",workspace:ws,
+      getIdentity:()=>({...operator,scopes:["mcp:tools"]})});
+    try {
+      const result=await call({method:"tools/call",params:{name:names[0],arguments:{port}}});
+      expect(result.isError).not.toBe(true);
+      const parsed=JSON.parse(result.content[0].text);
+      expect(parsed.mode).toBe("native-direct");
+      expect(parsed.supervised).toBe(false);
+      expect(parsed.verified).toBe(true);
+      expect(parsed.activePid).toBe(12345);
+      expect(parsed.port).toBe(port);
+    } finally {
+      await server.close();
+      srv.close();srv.closeAllConnections();
+    }
+  });
 });

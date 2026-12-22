@@ -729,11 +729,9 @@
     $("op-lifecycle-prepare")?.addEventListener("click",()=>{void prepare();});
     $("op-lifecycle-execute")?.addEventListener("click",()=>{void execute();});
     $("op-shutdown-open")?.addEventListener("click",()=>{
-      const dialog=$("shutdown-manager-dialog");
-      if(typeof window.__superagentShutdownManagerOpen==="function" && dialog) {
-        void Promise.resolve().then(()=>window.__superagentShutdownManagerOpen())
-          .catch(err=>notify("Cannot open Shutdown Manager: "+String(err?.message||err),"error"));
-      } else notify("Shutdown review is not installed in this Tray build; use the native tray Exit App menu.","error");
+      if(typeof window.navigateToPage==="function") {
+        window.navigateToPage("daemons");
+      } else notify("Daemon Manager is unavailable in this Tray build.","error");
     });
     window.addEventListener("superagent-core-selected",()=>{
       invalidatePlan();state.history=[];void refresh();

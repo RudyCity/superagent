@@ -63,7 +63,11 @@ fn owner_live(system: &System, pid: u32, record_ms: Option<u64>) -> bool {
         return false;
     };
     let born_ms = p.start_time().saturating_mul(1000);
-    // Reject a reused PID created after the original registered owner.
+    if born_ms == 0 {
+        return false;
+    }
+    // Reject unknown birth timestamps (e.g. protected system processes where
+    // Windows returns 0) and reused PIDs created after the original owner.
     record_ms.map_or(false, |registered| {
         born_ms <= registered.saturating_add(5000)
             && registered <= millisecond_now().saturating_add(60_000)
@@ -610,12 +614,19 @@ mod tests {
         assert!(!serde_json::to_string(muse[0])
             .unwrap()
             .contains("must-not-leak"));
-        let mut stale = value;
+        let mut stale = value.clone();
         stale["updatedAt"] = serde_json::json!(1);
         fs::write(&filename, stale.to_string()).unwrap();
         let old = scan(&root).await;
         let stale_muse = old.iter().find(|service| service.kind == "muse-watch").unwrap();
         assert_eq!(stale_muse.state, "unverified");
+        let mut recycled = value;
+        recycled["processStartedAt"] = serde_json::json!(1);
+        recycled["updatedAt"] = serde_json::json!(stamp);
+        fs::write(&filename, recycled.to_string()).unwrap();
+        let recycled_scan = scan(&root).await;
+        let recycled_muse = recycled_scan.iter().find(|service| service.kind == "muse-watch").unwrap();
+        assert_eq!(recycled_muse.state, "stale");
         fs::remove_dir_all(root).unwrap();
     }
 

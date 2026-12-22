@@ -1026,6 +1026,9 @@ pub fn run_acp_http(script: &str, config: AcpConfig, port: u16, host: String) ->
         loop {
             match listener.accept() {
                 Ok((stream, _)) => {
+                    // On Windows, accepted sockets inherit the listener's non-blocking
+                    // mode and fail immediately with WSAEWOULDBLOCK on read.
+                    let _ = stream.set_nonblocking(false);
                     let inner = http_inner.clone();
                     let tx = http_tx.clone();
                     std::thread::spawn(move || {
@@ -1058,6 +1061,7 @@ fn handle_http_connection(
     inner: Arc<Mutex<AcpInner>>,
     tx: mpsc::Sender<Input>,
 ) {
+    let _ = stream.set_nonblocking(false);
     stream.set_read_timeout(Some(Duration::from_secs(30))).ok();
     let (head_text, prefix) = match crate::mcp_anchor::read_until_head(&mut stream, 64 * 1024) {
         Ok(v) => v,

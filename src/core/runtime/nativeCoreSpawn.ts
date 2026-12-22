@@ -233,8 +233,8 @@ async function selectExistingCore(configDir: string, desired: number, explicit: 
     return verified[0].port;
   }
   const blocked = states.filter(({ state }) => state === "unverified");
-  if (blocked.length) {
-    throw new Error(`Native Core listener ownership is unverified on port(s) ${blocked.map(({ port }) => port).join(", ")}; refusing to start another Core.`);
+  if (blocked.some(({ port }) => port === desired)) {
+    throw new Error(`Native Core listener ownership is unverified on port(s) ${blocked.filter(({ port }) => port === desired).map(({ port }) => port).join(", ")}; refusing to start another Core.`);
   }
   return null;
 }

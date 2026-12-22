@@ -140,6 +140,10 @@ function validatePresetSingle(input: unknown): ValidationResult<JSONModelPreset<
   if (input.rememberLLMConsolidation !== undefined && !isBoolean(input.rememberLLMConsolidation)) {
     errors.push("preset.rememberLLMConsolidation: boolean required");
   }
+  if (input.rememberLLMConsolidationModel !== undefined) {
+    const r = validateTierModelConfig(input.rememberLLMConsolidationModel, "preset.rememberLLMConsolidationModel");
+    if (!r.ok) for (const e of r.errors) errors.push(e);
+  }
   if (input.tierModels !== undefined) {
     if (!isObject(input.tierModels)) {
       errors.push("preset.tierModels: object or undefined");

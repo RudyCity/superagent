@@ -217,7 +217,9 @@
     }
 
     update();
-    delegateState.countdownTimer = setInterval(update, 1000);
+    delegateState.countdownTimer = setInterval(() => {
+      if (!document.hidden) update();
+    }, 1000);
   }
 
   function renderPairingCodeBox() {
@@ -531,6 +533,7 @@
   function startPolling() {
     if (delegateState.pollTimer) clearInterval(delegateState.pollTimer);
     delegateState.pollTimer = setInterval(() => {
+      if (document.hidden) return;
       const pageDelegate = $("page-delegate");
       if (pageDelegate && !pageDelegate.hidden) {
         fetchDelegateStatus();

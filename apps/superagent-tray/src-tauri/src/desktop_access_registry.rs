@@ -493,9 +493,15 @@ Get-StartApps -ErrorAction SilentlyContinue | ForEach-Object {
 }
 $list | ConvertTo-Json -Compress
 "#;
-        if let Ok(output) = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", ps_script])
-            .output()
+        let mut ps_cmd = std::process::Command::new("powershell.exe");
+        ps_cmd.args(["-NoProfile", "-NonInteractive", "-Command", ps_script]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            ps_cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        if let Ok(output) = ps_cmd.output()
         {
             if output.status.success() {
                 if let Ok(text) = String::from_utf8(output.stdout) {

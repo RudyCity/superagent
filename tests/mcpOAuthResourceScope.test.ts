@@ -42,7 +42,7 @@ describe("Hermes Phase 5 OAuth resource/prompt scope boundary", () => {
     const listed = await list(req("resources/list"), {});
     expect(listed.resources.map((r: any) => r.uri)).toContain("superagent://instructions/agentic-mcp");
     for (const uri of ["superagent://status/live", "superagent://config/current",
-      "superagent://history/sessions", "superagent://memory/pinned"]) {
+      "superagent://history/sessions"]) {
       expect(listed.resources.map((r: any) => r.uri)).not.toContain(uri);
       await expect(read(req("resources/read", { uri }), {})).rejects.toThrow(/mcp:tools:admin/);
     }
@@ -64,11 +64,11 @@ describe("Hermes Phase 5 OAuth resource/prompt scope boundary", () => {
     const list = handlers.get(ListResourcesRequestSchema.shape.method.value);
     const read = handlers.get(ReadResourceRequestSchema.shape.method.value);
     const allowed = await list(req("resources/list"), {});
-    expect(allowed.resources.map((r: any) => r.uri)).toContain("superagent://memory/pinned");
+    expect(allowed.resources.map((r: any) => r.uri)).toContain("superagent://history/sessions");
     scopes = ["mcp:tools", "mcp:tools:write"];
     const revoked = await list(req("resources/list"), {});
-    expect(revoked.resources.map((r: any) => r.uri)).not.toContain("superagent://memory/pinned");
-    await expect(read(req("resources/read", { uri: "superagent://memory/pinned" }), {}))
+    expect(revoked.resources.map((r: any) => r.uri)).not.toContain("superagent://history/sessions");
+    await expect(read(req("resources/read", { uri: "superagent://history/sessions" }), {}))
       .rejects.toThrow(/mcp:tools:admin/);
     await server.close();
   });

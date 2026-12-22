@@ -12,6 +12,7 @@ pub mod cli_bridge_tools;
 pub mod compaction;
 pub mod daemon_exec;
 pub mod daemon_jobs;
+pub mod desktop_api;
 pub mod desktop_tools;
 pub mod dispatch;
 pub mod document_tools;
