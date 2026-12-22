@@ -100,3 +100,9 @@ native/desktop-live-windows-input/*.sha256
 # Local ML model cache (133 MB Xenova/bge-small) and runtime data locks.
 /.fastembed_cache/
 /data/
+
+# Runtime artifacts written next to the Rust Core crate during local test runs
+# (canonical config lives in ~/.superagent-r/model-config.json, never in-tree).
+/apps/superagent-core/crates/sa-core/model-config.json
+/apps/superagent-core/crates/sa-core/plugins/gateway-inbound.jsonl
+/apps/superagent-core/crates/sa-core/plugins/gateway-cursors.json
