@@ -2,7 +2,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { PDFParse } from "pdf-parse";
 import { bytesFromPdf, hash, pdfDoc, PdfOperationError, rootDir } from "./pdfEngine.js";
@@ -61,6 +61,12 @@ async function runWorker(engine: Exclude<Tier, "auto">, language: Lang,
     if (!await fs.stat(file).then(s => s.isFile()).catch(() => false)) {
       deny("ocr_backend_unavailable", "Pinned offline OCR worker is not installed.");
     }
+  }
+  // A stale venv trampoline passes the existence check but cannot spawn its
+  // interpreter; surface that as backend-unavailable instead of a worker crash.
+  const probe = spawnSync(pythonExe, ["--version"], { windowsHide: true, timeout: 10_000, stdio: "ignore" });
+  if (probe.error || probe.status !== 0) {
+    deny("ocr_backend_unavailable", "Pinned offline OCR Python environment is not runnable.");
   }
   const request = JSON.stringify({ engine, language, images, maxChars });
   if (request.length > 32_000) deny("invalid_input", "OCR request exceeds worker limit.");

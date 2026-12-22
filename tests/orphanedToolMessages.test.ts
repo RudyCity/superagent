@@ -133,7 +133,8 @@ describe("Orphaned Tool Messages & Error Handling", () => {
     ];
 
     it("SummarizationStrategy should not start kept slice with a tool message", async () => {
-      const strategy = new SummarizationStrategy();
+      vi.mocked(generateText).mockResolvedValue({ text: "Summary of earlier conversation." } as any);
+      const strategy = new SummarizationStrategy({ model: { modelId: "stub-summary-model" } });
       const messages = createMessages();
 
       const result = await strategy.execute(messages, { preserveRecent: 2 });

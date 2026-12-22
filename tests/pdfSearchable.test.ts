@@ -1,4 +1,5 @@
 import { beforeAll, afterAll, describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import fsSync from "node:fs";
 import os from "node:os";
@@ -9,7 +10,14 @@ import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { inspectPdf, extractPdf } from "../src/core/pdf/pdfEngine.js";
 import { createSearchablePdf, loadVerifiedUnicodeOcrFont } from "../src/core/pdf/pdfSearchable.js";
 
-const enabled = fsSync.existsSync(path.join(os.homedir(), ".superagent-r", "models", "pdf-ocr-v6", "small", "PP-OCRv6_rec_small.onnx"));
+const ocrPython = path.join(os.homedir(), ".superagent-r", "venvs", "pdf-ocr-rapid",
+  process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
+const ocrPythonRunnable = (() => {
+  try {
+    return execFileSync(ocrPython, ["--version"], { stdio: "ignore", timeout: 10000 }) !== undefined;
+  } catch { return false; }
+})();
+const enabled = ocrPythonRunnable && fsSync.existsSync(path.join(os.homedir(), ".superagent-r", "models", "pdf-ocr-v6", "small", "PP-OCRv6_rec_small.onnx"));
 const unicodeEnabled = fsSync.existsSync(path.join(os.homedir(), ".superagent-r", "models", "pdf-ocr-v6", "fonts", "NotoSans-Regular.ttf"));
 let dir = "";
 let original: Buffer;

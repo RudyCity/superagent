@@ -5,12 +5,31 @@ import path from "node:path";
 import { HistoryManager } from "../src/core/agent/HistoryManager.js";
 import { inspectBrainSession, writeBrainFile, readBrainFile } from "../src/core/brain/brainWorkspace.js";
 import type { Agent } from "../src/core/agent.js";
+import { closeHistoryDb } from "../src/core/storage/historyCore.js";
 
 const roots: string[] = [];
 afterEach(() => {
   delete process.env.SUPERAGENT_CONFIG_DIR;
   delete process.env.SUPERAGENT_SESSION_PATH;
-  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+  // Release the cached SQLite handle before removing the temp profile;
+  // Windows otherwise reports EBUSY on the history database file.
+  try { closeHistoryDb(); } catch {}
+  for (const root of roots.splice(0)) {
+    // Windows: transient locks (WAL/async flush) can outlive closeHistoryDb;
+    // retry briefly, then rename aside so cleanup never fails the suite.
+    let removed = false;
+    for (let attempt = 0; attempt < 20 && !removed; attempt++) {
+      try {
+        fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        removed = true;
+      } catch {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150);
+      }
+    }
+    if (!removed) {
+      try { fs.renameSync(root, `${root}-stale-${process.pid}-${Date.now()}`); } catch {}
+    }
+  }
 });
 
 function mockAgent(): Agent {

@@ -39,12 +39,12 @@ describe("vision daemon boot policy", () => {
     expect(shouldEagerStartVisionProcess({ SUPERAGENT_VISION_EAGER: " on " })).toBe(true);
   });
 
-  it("gates the boot spawn behind the policy check in server.ts", () => {
-    const source = read("src", "server.ts");
-    expect(source).toContain("shouldEagerStartVisionProcess()");
-    expect(source).toMatch(/SUPERAGENT_CORE_WORKER !== "1" && shouldEagerStartVisionProcess\(\)/);
-    // The spawn must remain the only execa call for the vision script.
-    expect(source).toContain("scripts\", \"vision_server.py\"");
+  it("never spawns the vision daemon on the boot path", () => {
+    // The TS server.ts boot spawn is gone with the native Core flip:
+    // neither coreBoot nor the --server entry may reference the vision
+    // script at boot; consumers wake it lazily via ensureVisionDaemon().
+    expect(read("src", "core", "runtime", "coreBoot.ts")).not.toContain("vision_server.py");
+    expect(read("src", "cli.tsx")).not.toContain("vision_server.py");
   });
 });
 

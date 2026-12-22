@@ -14,6 +14,7 @@ import { MAX_TEXT_ONLY_CONTINUATIONS } from "../src/core/agent/loop/EndClassifie
 import { replayChatEvents } from "../src/core/utils/chatRuntimeLedger.js";
 import * as aiModule from "ai";
 import * as configModule from "../src/core/config.js";
+import * as jsonConfigModule from "../src/core/config/jsonConfig.js";
 
 function mockTextStream(text: string) {
   return {
@@ -171,6 +172,10 @@ describe("TurnLoop incident pattern (sess_1796936899044_n0ecrv)", () => {
     const onQuestion = vi.fn().mockResolvedValue("No, stop here");
     const agent = new Agent(vi.fn(), vi.fn(), onQuestion);
     vi.spyOn(configModule, "getSettings").mockReturnValue({ maxIterations: 1, enableAdvisor: false } as any);
+    // TurnLoop imports getSettings from jsonConfig directly; without this
+    // spy the real (unlimited) setting makes the mocked never-breaking
+    // iteration loop spin until OOM.
+    vi.spyOn(jsonConfigModule, "getSettings").mockReturnValue({ maxIterations: 1, enableAdvisor: false } as any);
     vi.spyOn(TurnLoop, "processIteration").mockResolvedValue({ shouldBreak: false } as any);
 
     const result = await (agent as any).runAgentLoop();
@@ -187,6 +192,7 @@ describe("TurnLoop incident pattern (sess_1796936899044_n0ecrv)", () => {
     agent.goalMode = "finish the loop work";
     agent.goalMaxIterations = 1;
     vi.spyOn(configModule, "getSettings").mockReturnValue({ maxIterations: 0, enableAdvisor: false } as any);
+    vi.spyOn(jsonConfigModule, "getSettings").mockReturnValue({ maxIterations: 0, enableAdvisor: false } as any);
     vi.spyOn(TurnLoop, "processIteration")
       .mockResolvedValueOnce({ shouldBreak: false } as any)
       .mockResolvedValue({ shouldBreak: true, goalStatus: "complete" } as any);

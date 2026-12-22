@@ -72,7 +72,7 @@ describe("chromeAdvancedTools", () => {
 
   test("getBrowserNetworkLogsTool returns dom/network info from handler", async () => {
     setBrowserControlHandler(async (action: string) => {
-      if (action === "dom_info") {
+      if (action === "network_logs") {
         return "Network requests: 12 XHR/Fetch items. 200 OK";
       }
       return "";

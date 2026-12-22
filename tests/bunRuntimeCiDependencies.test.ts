@@ -30,7 +30,7 @@ describe("Ubuntu media/browser CI dependency bootstrap", () => {
   });
 
   it("uses only Vitest options supported by the pinned version", () => {
-    expect(workflow).toContain("bun --bun x vitest run --maxWorkers=2 --reporter=dot");
+    expect(workflow).toContain("bun --bun x vitest run --shard=${{ matrix.shard }}/8 --maxWorkers=2 --reporter=dot");
     expect(workflow).not.toContain("--poolOptions.");
   });
 });

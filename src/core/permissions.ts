@@ -929,19 +929,63 @@ export function isToolCallWithinYoloScope(
   );
 }
 
+/**
+ * Resolve an existing ancestor chain through symlinks/junctions manually.
+ * `realpathSync.native` is unreliable for junctions/symlinks under Bun
+ * (returns the unresolved path or throws UNKNOWN), which would silently
+ * turn an escaping alias into an in-scope path. Walking lstat/readlink
+ * segments is deterministic across Node and Bun on every platform.
+ */
+function resolveExistingPath(absolute: string): string | null {
+  let current = absolute;
+  // lstat-based existence: Bun's existsSync follows junctions unreliably
+  // (reports valid junctions missing), which would stop the ancestor walk
+  // above the alias and resume inside the root.
+  const lexists = (p: string): boolean => {
+    try { fs.lstatSync(p); return true; } catch { return false; }
+  };
+  for (let depth = 0; depth < 40; depth++) {
+    let existing = current;
+    while (!lexists(existing)) {
+      const parent = path.dirname(existing);
+      if (parent === existing) return null;
+      existing = parent;
+    }
+    const suffix = path.relative(existing, current);
+    const rootPart = path.parse(existing).root;
+    const segments = existing.slice(rootPart.length).split(path.sep).filter(Boolean);
+    let built = rootPart;
+    let restarted = false;
+    for (const segment of segments) {
+      built = path.join(built, segment);
+      let stat: fs.Stats;
+      try { stat = fs.lstatSync(built); } catch { return null; }
+      // Bun's lstat does not flag Windows junctions as symlinks; a
+      // successful readlink is the portable link test (EINVAL otherwise).
+      let linkTarget: string | null = null;
+      if (stat.isSymbolicLink()) {
+        try { linkTarget = fs.readlinkSync(built); } catch { return null; }
+      } else {
+        try { linkTarget = fs.readlinkSync(built); } catch { linkTarget = null; }
+      }
+      if (linkTarget !== null && linkTarget !== "") {
+        const target = linkTarget.startsWith("\\\\?\\") ? linkTarget.slice(4) : linkTarget;
+        const dest = path.resolve(path.dirname(built), target);
+        const rest = path.relative(built, existing);
+        current = path.resolve(dest, rest, suffix);
+        restarted = true;
+        break;
+      }
+    }
+    if (!restarted) return path.resolve(existing, suffix);
+  }
+  return null;
+}
+
 /** Realpath-check existing files and parents of yet-to-be-created MCP paths. */
 function realMcpPath(raw: string): string | null {
-  const absolute = path.resolve(raw);
   try {
-    if (fs.existsSync(absolute)) return fs.realpathSync.native(absolute);
-    let ancestor = absolute;
-    while (!fs.existsSync(ancestor)) {
-      const next = path.dirname(ancestor);
-      if (next === ancestor) return null;
-      ancestor = next;
-    }
-    const realAncestor = fs.realpathSync.native(ancestor);
-    return path.resolve(realAncestor, path.relative(ancestor, absolute));
+    return resolveExistingPath(path.resolve(raw));
   } catch { return null; }
 }
 
