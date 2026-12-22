@@ -112,7 +112,7 @@ function verifyVenv(): boolean {
   }
   return run(
     venvPython,
-    ["-c", "import torch, transformers, rfdetr, huggingface_hub, PIL, numpy; print('vision deps OK, torch', torch.__version__)"],
+    ["-c", "import torch, torchvision.ops, transformers, rfdetr, huggingface_hub, PIL, numpy; print('vision deps OK, torch', torch.__version__, 'torchvision', torchvision.__version__); assert hasattr(torch.ops, 'torchvision')"],
     "verify vision dependencies"
   );
 }
@@ -165,7 +165,10 @@ if (!uv && !run(venvPython, ["-m", "pip", "install", "--upgrade", "pip"], "upgra
 if (!uv) console.log("[vision-setup] uv not found; falling back to pip (slower)");
 
 const torchArgs = process.platform === "darwin" ? [] : ["--index-url", "https://download.pytorch.org/whl/cpu"];
-if (!installPackages(["torch"], torchArgs, "install PyTorch (CPU)")) process.exit(1);
+// torch + torchvision must come from the same index in one transaction:
+// torchvision from PyPI is built against a different torch ABI and its C++
+// ops (e.g. torchvision::nms used by rfdetr) fail to register.
+if (!installPackages(["torch", "torchvision"], torchArgs, "install PyTorch + torchvision (CPU)")) process.exit(1);
 if (!installPackages(["transformers", "rfdetr", "huggingface_hub", "pillow", "numpy"], [], "install vision model dependencies")) process.exit(1);
 
 if (args.has("--download-model")) {
