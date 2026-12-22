@@ -40,9 +40,13 @@ from huggingface_hub import hf_hub_download
 
 # Register torchvision C++ operators (e.g. torchvision::nms used by rfdetr
 # post-processing) before importing rfdetr; some versions only register them
-# lazily and fail at first predict with "operator does not exist".
-import torchvision
-import torchvision.ops  # noqa: F401
+# lazily and fail at first predict with "operator does not exist". Tolerate
+# a missing torchvision here: the rfdetr import below surfaces the real error.
+try:
+    import torchvision
+    import torchvision.ops  # noqa: F401
+except ImportError:
+    pass
 
 from rfdetr.detr import RFDETRMedium
 
