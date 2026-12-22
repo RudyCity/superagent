@@ -71,7 +71,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test -n "$(find .hf-cache/hub/models--racineai--UI-DETR-1 -name model.pth -size +400M -print -quit)"
+          test -n "$(find -L .hf-cache/hub/models--racineai--UI-DETR-1 -name model.pth -size +400M -print -quit)"
           test -x .superagent-vision-venv/bin/python
       - name: Run the real load/unload/reload proof
         run: bun --bun x vitest run tests/visionIdleModelUnload.test.ts --maxWorkers=1 --reporter=dot
