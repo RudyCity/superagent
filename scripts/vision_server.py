@@ -37,6 +37,13 @@ if not hasattr(transformers, "BackboneConfigMixin"):
         pass
 
 from huggingface_hub import hf_hub_download
+
+# Register torchvision C++ operators (e.g. torchvision::nms used by rfdetr
+# post-processing) before importing rfdetr; some versions only register them
+# lazily and fail at first predict with "operator does not exist".
+import torchvision
+import torchvision.ops  # noqa: F401
+
 from rfdetr.detr import RFDETRMedium
 
 # Global model container (lazy-loaded)
