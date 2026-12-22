@@ -36,16 +36,13 @@ describe("Release Named MCP launcher bundle (SHA-256 and version gates)",()=>{
     }
     expect(bundle).toMatchObject({
       schemaVersion:3,package:"superagent",target:"native",
-      scripts:{
-        "mcp-tunnel-anchor.exe":expect.stringMatching(/^[a-f0-9]{64}$/),
-        "mcp-named-owner.exe":expect.stringMatching(/^[a-f0-9]{64}$/),
-      },
+      scripts:Object.fromEntries(BUNDLES.map((name)=>[name,expect.stringMatching(/^[a-f0-9]{64}$/)])),
     });
   });
   it("rejects one tampered launcher without running it",()=>{
     const root=copyFixture();
     try{
-      fs.appendFileSync(path.join(root,"dist/scripts/mcp-named-owner.exe"),"//tampered\n");
+      fs.appendFileSync(path.join(root,"dist/scripts",BUNDLES[1]),"//tampered\n");
       expect(()=>verifyMcpNamedLauncherArtifacts(root),
         "dist/scripts named-launcher bundles are stale: run `bun run build` first, otherwise the manifest version gate fires before the SHA-256 mismatch this case is testing"
       ).toThrow(
@@ -77,7 +74,7 @@ describe("Release Named MCP launcher bundle (SHA-256 and version gates)",()=>{
   it("rejects a missing bundled file",()=>{
     const root=copyFixture();
     try{
-      fs.rmSync(path.join(root,"dist/scripts/mcp-tunnel-anchor.exe"));
+      fs.rmSync(path.join(root,"dist/scripts",BUNDLES[0]));
       expect(()=>verifyMcpNamedLauncherArtifacts(root)).toThrow();
     }finally{fs.rmSync(root,{recursive:true,force:true});}
   });

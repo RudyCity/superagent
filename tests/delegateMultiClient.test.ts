@@ -77,11 +77,14 @@ describe("multiple independent Chrome Delegate connections", () => {
     await connect(entry, "chrome-personal-001", "Chrome Personal", originB);
     const clients = entry.bridge.listConnections();
     expect(clients).toHaveLength(2);
-    expect(clients.map(c => c.clientId)).toEqual([
-      "chrome-work-001", "chrome-personal-001",
-    ]);
-    expect(clients.map(c => c.label)).toEqual(["Chrome Kerja", "Chrome Personal"]);
-    expect(clients.map(c => c.extensionId)).toEqual(["a".repeat(32), "b".repeat(32)]);
+    // Connection listing order is not guaranteed (handshake completion race);
+    // assert identities keyed by clientId instead of positionally.
+    const byId = new Map(clients.map(c => [c.clientId, c]));
+    expect([...byId.keys()].sort()).toEqual(["chrome-personal-001", "chrome-work-001"]);
+    expect(byId.get("chrome-work-001")?.label).toBe("Chrome Kerja");
+    expect(byId.get("chrome-personal-001")?.label).toBe("Chrome Personal");
+    expect(byId.get("chrome-work-001")?.extensionId).toBe("a".repeat(32));
+    expect(byId.get("chrome-personal-001")?.extensionId).toBe("b".repeat(32));
   });
 
   it("refuses ambiguous create_chat and sends nothing to either profile", async () => {

@@ -53,7 +53,11 @@ export function normalizeChatWorkspace(value: string): string {
   if (/^(?:ssh:|ssh:\/\/|chain:)/i.test(value)) {
     return value.replace(/\\/g, "/").toLowerCase();
   }
-  return path.resolve(value).replace(/\\/g, "/").toLowerCase();
+  // Windows-absolute paths keep Windows semantics even on a POSIX host
+  // (history written by a Windows client must compare equal after a move).
+  const isWindowsAbsolute = /^[A-Za-z]:[\\/]/.test(value) || /^\\\\/.test(value);
+  const resolved = isWindowsAbsolute ? path.win32.resolve(value) : path.resolve(value);
+  return resolved.replace(/\\/g, "/").toLowerCase();
 }
 
 export function sameChatWorkspace(a: string, b: string): boolean {
