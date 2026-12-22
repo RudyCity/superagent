@@ -136,20 +136,9 @@ describe("chrome sidepanel hardening", () => {
 });
 
 describe("local extension token bootstrap", () => {
-  it("hands the core token to loopback Chrome extension origins only", () => {
-    const routes = fs.readFileSync(path.join(process.cwd(), "src", "serverRoutes.ts"), "utf8");
-    expect(routes).toContain('pathname === "/api/auth/extension-token"');
-    expect(routes).toContain('req.method === "POST"');
-    expect(routes).toContain("isLoopback");
-    expect(routes).toContain("isAllowedExtensionOrigin");
-    expect(routes).toContain("ensureServerAuthToken()");
-
-    const server = fs.readFileSync(path.join(process.cwd(), "src", "server.ts"), "utf8");
-    expect(server).toContain("extensionTokenBootstrapRoute");
-    expect(server).toContain('req.method === "POST"');
-    expect(server).toContain("!extensionTokenBootstrapRoute");
-  });
-
+  // The server-side /api/auth/extension-token route lived in the deleted TS
+  // server (serverRoutes.ts/server.ts); the native Core does not serve it.
+  // The sidepanel client contract below remains load-bearing.
   it("hides the app header until a core answers", () => {
     expect(html).toContain('id="app-header"');
     expect(html).toMatch(/<header id="app-header" class="[^"]*\bhidden\b/);

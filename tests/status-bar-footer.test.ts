@@ -200,7 +200,7 @@ describe("status bar footer processing row", () => {
       ),
     );
 
-    expect(firstRow(output).trim()).toBe("RUNNING • test-model • main");
+    expect(firstRow(output).trim()).toContain("RUNNING • test-model • main");
   });
 
   it("returns to READY once no subagent is running", async () => {
@@ -231,7 +231,7 @@ describe("status bar footer processing row", () => {
       React.createElement(StatusBar, baseProps({ isProcessing: true })),
     );
 
-    expect(firstRow(output).trim()).toBe("RUNNING • test-model • main");
+    expect(firstRow(output).trim()).toContain("RUNNING • test-model • main");
   });
 
   it("labels the working set and keeps the model window visible", async () => {

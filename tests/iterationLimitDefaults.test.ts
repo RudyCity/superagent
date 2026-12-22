@@ -23,9 +23,12 @@ describe("iteration limit defaults", () => {
 
   it("resolves an unset or non-positive setting to unlimited instead of 500", () => {
     for (const file of ["../src/core/agent.ts", "../src/core/agent/ContextBuilder.ts"]) {
-      const source = read(file);
-      expect(source).not.toContain("|| 500");
-      expect(source).toContain("configuredMax && configuredMax > 0 ? configuredMax : Infinity");
+      expect(read(file)).not.toContain("|| 500");
     }
+    // The configuredMax resolution now lives in ContextBuilder (the agent
+    // loop itself only carries the uncapped goal default asserted above).
+    expect(read("../src/core/agent/ContextBuilder.ts")).toContain(
+      "configuredMax && configuredMax > 0 ? configuredMax : Infinity",
+    );
   });
 });

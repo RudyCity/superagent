@@ -5,8 +5,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import os from "os";
 import path from "path";
-import * as execaModule from "execa";
+import { execa } from "execa";
 import * as androidSetup from "../src/core/androidSetup.js";
+
+vi.mock("execa", () => ({
+  execa: vi.fn(),
+}));
 import { ripgrepSearchTool } from "../src/core/tools/fileReadTools.js";
 import { workspaceChainManager } from "../src/core/workspace/WorkspaceChainManager.js";
 
@@ -14,7 +18,7 @@ type Call = { cmd: string; args: string[] };
 
 const setup = (respond: (call: Call) => { exitCode: number; stdout?: string; stderr?: string }) => {
   const calls: Call[] = [];
-  vi.spyOn(execaModule, "execa").mockImplementation(((cmd: string, args: string[]) => {
+  vi.mocked(execa).mockImplementation(((cmd: string, args: string[]) => {
     const call = { cmd, args: args ?? [] };
     calls.push(call);
     return Promise.resolve({ exitCode: 0, stdout: "", stderr: "", ...respond(call) });
