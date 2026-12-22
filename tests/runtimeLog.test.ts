@@ -152,22 +152,26 @@ describe("SUPERAGENT_RUNTIME_LOG_ECHO escape hatch", () => {
 });
 
 describe("server wiring guards", () => {
-  const serverSource = readFileSync(path.join(repoRoot, "src", "server.ts"), "utf8");
+  // src/server.ts (runServer) was replaced by the native Core; the runtime-log
+  // wiring it owned now lives in the core supervisor host.
+  const supervisorSource = readFileSync(
+    path.join(repoRoot, "src", "core", "runtime", "coreSupervisor.ts"),
+    "utf8",
+  );
+  const runtimeLogSource = readFileSync(
+    path.join(repoRoot, "src", "core", "utils", "runtimeLog.ts"),
+    "utf8",
+  );
 
-  it("derives terminal echo from the silent host flag in runServer", () => {
-    expect(serverSource).toMatch(/setRuntimeLogTerminalEcho\(\s*!silent,/);
-  });
-
-  it("routes runtime chatter through the policy logger instead of console", () => {
-    expect(serverSource).toContain('serverRuntimeLog("warn", "[chat] event journal unavailable');
-    expect(serverSource).toContain('serverRuntimeLog("warn", "[chat] turn recovery unavailable:"');
-    expect(serverSource).not.toContain('console.warn("[chat] event journal unavailable');
-    expect(serverSource).not.toContain('console.error("[SERVER ERROR]", err)');
+  it("derives terminal echo from the host TTY flag in the core supervisor", () => {
+    expect(supervisorSource).toMatch(
+      /setRuntimeLogTerminalEcho\(hasTty, coreSupervisorTerminalEchoReason\(hasTty\)\)/,
+    );
   });
 
   it("keeps one durable sink definition for the Tray log", () => {
-    expect(serverSource).not.toContain("function logToSuperAgentServerFile");
-    expect(serverSource).toMatch(/export \{ logToSuperAgentServerFile/);
+    expect(supervisorSource).not.toContain("function logToSuperAgentServerFile");
+    expect(runtimeLogSource).toMatch(/export function logToSuperAgentServerFile/);
   });
 });
 

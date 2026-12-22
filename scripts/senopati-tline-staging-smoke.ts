@@ -53,7 +53,7 @@ try{
       const info=JSON.parse(await fs.readFile(
         path.join(config,"server-info-"+port+".json"),"utf8"));
       if(info.port===port && typeof info.authToken==="string" &&
-        /^[a-f0-9]{48}$/i.test(info.authToken)){token=info.authToken;break;}
+        /^(?:[a-f0-9]{48}|[a-f0-9]{64})$/i.test(info.authToken)){token=info.authToken;break;}
     }catch{/* startup not yet complete */}
     await Bun.sleep(150);
   }

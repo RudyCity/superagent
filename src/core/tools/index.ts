@@ -84,6 +84,7 @@ import {
   controlBrowserMacroRunTool
 } from "./otherTools.js";
 
+import { presentPlanTool } from "./planTools.js";
 import { searchJournalTool } from "./academicSearchTools.js";
 import { readDocumentTool } from "./documentReadTools.js";
 import { pdfInspectTool, pdfExtractTool, pdfOcrTool, pdfOcrSearchableTool, pdfRenderTool, pdfEditTool, pdfSplitTool, pdfVerifyTool, pdfRedactRasterTool, pdfEditVectorExactTool, pdfSignTool, pdfVerifySignatureTool } from "./pdfTools.js";
@@ -309,6 +310,7 @@ export const allTools: Tool[] = [
   manageServicesTool,
   controlSuperagentTrayTool,
   // Declared in toolsets.ts as well: the registry must resolve every exposed name.
+  presentPlanTool,
   ...teamTools,
 ];
 

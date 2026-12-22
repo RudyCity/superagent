@@ -148,21 +148,23 @@ describe("ToolExecutor parallel dispatch", () => {
     ]);
   });
 
+  // The advertised schema requires the batch field and never exposes the
+  // singular fields. Singular shapes passed straight to execute() are
+  // rescued into the batch at execute time (see editToolSingularRescue and
+  // readBatchNormalization suites), so only the schema contract lives here.
   it.each([
-    { name: "read", tool: readTool, args: { filePath: "src/example.ts" }, required: "filePaths" },
-    { name: "write_to_file", tool: writeToFileTool, args: { filePath: "src/example.ts", content: "x" }, required: "files" },
-    { name: "replace_file_content", tool: replaceFileContentTool, args: { filePath: "src/example.ts", targetContent: "x", replacementContent: "y", startLine: 1, endLine: 1 }, required: "edits" },
-    { name: "multi_replace_file_content", tool: multiReplaceFileContentTool, args: { filePath: "src/example.ts", chunks: [] }, required: "files" },
-    { name: "apply_patch", tool: applyPatchTool, args: { filePath: "src/example.ts", patchContent: "" }, required: "patches" },
-  ])("rejects single-file invocation of $name and requires $required batch input", async ({ tool, args, required }) => {
+    { name: "read", tool: readTool, required: "filePaths" },
+    { name: "write_to_file", tool: writeToFileTool, required: "files" },
+    { name: "replace_file_content", tool: replaceFileContentTool, required: "edits" },
+    { name: "multi_replace_file_content", tool: multiReplaceFileContentTool, required: "files" },
+    { name: "apply_patch", tool: applyPatchTool, required: "patches" },
+  ])("exposes only batch input in the schema of $name (requires $required)", async ({ tool, required }) => {
     expect((tool.parameters as any).required).toContain(required);
     const exposedProperties = Object.keys((tool.parameters as any).properties || {});
     expect(exposedProperties).not.toContain("filePath");
     expect(exposedProperties).not.toContain("patchContent");
     expect(exposedProperties).not.toContain("targetContent");
     expect(exposedProperties).not.toContain("replacementContent");
-    const result = await (tool as any).execute(args, process.cwd());
-    expect(String(result)).toContain("disabled");
   });
 
   it("overlaps background delegation starts in one model turn", () => {

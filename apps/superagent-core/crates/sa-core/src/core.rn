@@ -2188,7 +2188,16 @@ pub fn handle_request(req) {
         if !authorized(req) {
             return resp(401, "{\"error\":\"Unauthorized\"}");
         }
-        return resp(200, "{\"status\":\"online\",\"version\":" + jstr(sa_version()) + ",\"port\":" + format!("{}", sa_port()) + ",\"pid\":" + format!("{}", sa_pid()) + ",\"timestamp\":" + format!("{}", sa_now_ms()) + "}");
+        // Session echo is the T-Line reconnect contract: only a session
+        // actually bound in this worker (via /api/init) is reported, so an
+        // unknown or stale sessionId never verifies as connected.
+        let requested_sid = js(jget(jget(req, "query"), "sessionId"));
+        if requested_sid == "" {
+            requested_sid = js(jget(jget(req, "headers"), "x-session-id"));
+        }
+        let bound = resolve_session_rune(req, "");
+        let session_field = if bound.found && requested_sid != "" && bound.session_id == requested_sid { ",\"sessionId\":" + jstr(bound.session_id) } else { "" };
+        return resp(200, "{\"status\":\"online\",\"version\":" + jstr(sa_version()) + ",\"port\":" + format!("{}", sa_port()) + ",\"pid\":" + format!("{}", sa_pid()) + ",\"timestamp\":" + format!("{}", sa_now_ms()) + session_field + "}");
     }
     if method == "GET" && path == "/api/daemon/status" {
         if !authorized(req) {

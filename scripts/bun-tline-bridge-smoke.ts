@@ -35,7 +35,7 @@ try{
   if(proc.exitCode!==null)break;
   try{
    const raw=JSON.parse(await fs.readFile(path.join(config,'server-info-'+port+'.json'),'utf8'));
-   if(raw.port===port&&typeof raw.authToken==='string'&&/^[0-9a-f]{48}$/i.test(raw.authToken)){
+   if(raw.port===port&&typeof raw.authToken==='string'&&/^(?:[0-9a-f]{48}|[0-9a-f]{64})$/i.test(raw.authToken)){
     token=raw.authToken;break;
    }
   }catch{}

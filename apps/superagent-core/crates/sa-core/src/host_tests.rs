@@ -3669,6 +3669,45 @@ fn ping_and_sessions_match_typescript_contract() {
     assert_eq!(status_body["version"], "1.30.0");
     assert!(status_body["pid"].as_i64().unwrap() > 0);
     assert!(status_body["timestamp"].as_i64().unwrap() > 0);
+    assert!(status_body.get("sessionId").is_none());
+
+    // C1c: status echoes sessionId only for a session bound via /api/init
+    // (T-Line reconnect contract); unknown ids never verify as connected.
+    let unknown_status = dispatch(
+        &mut engine,
+        req(
+            "GET",
+            "/api/status",
+            serde_json::json!({"sessionId": "sess_unknown"}),
+            auth_headers(serde_json::json!({})),
+        ),
+    );
+    assert_eq!(unknown_status["status"], 200);
+    assert!(body_of(&unknown_status).get("sessionId").is_none());
+
+    let init = dispatch(
+        &mut engine,
+        serde_json::json!({
+            "method": "POST",
+            "path": "/api/init",
+            "query": {},
+            "headers": auth_headers(serde_json::json!({})),
+            "body": serde_json::json!({"workspace": "D:\\work"}).to_string(),
+        }),
+    );
+    assert_eq!(init["status"], 200, "init: {init}");
+    let bound_sid = body_of(&init)["sessionId"].as_str().unwrap().to_string();
+    let bound_status = dispatch(
+        &mut engine,
+        req(
+            "GET",
+            "/api/status",
+            serde_json::json!({"sessionId": bound_sid.clone()}),
+            auth_headers(serde_json::json!({})),
+        ),
+    );
+    assert_eq!(bound_status["status"], 200);
+    assert_eq!(body_of(&bound_status)["sessionId"], bound_sid.as_str());
 
     // Auth gate.
     let denied = dispatch(&mut engine, sessions_req(serde_json::json!({}), false));

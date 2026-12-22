@@ -58,7 +58,7 @@ try {
   }
   if (!status) throw new Error('Bun server did not listen on isolated port. ' + output);
   const discovery = JSON.parse(await fs.readFile(path.join(home, 'config', 'server-info-' + port + '.json'), 'utf8'));
-  if (discovery.port !== port || !/^[0-9a-f]{48}$/i.test(discovery.authToken)) {
+  if (discovery.port !== port || !/^(?:[0-9a-f]{48}|[0-9a-f]{64})$/i.test(discovery.authToken)) {
     throw new Error('Expected isolated server credentials in per-port discovery file');
   }
   const authorized = await fetch('http://127.0.0.1:' + port + '/api/ping', {
