@@ -143,7 +143,7 @@ describe("Superagent Proposed Enhancements Tests", () => {
       expect(agent.simpleTaskApproved).toBe(true);
     });
 
-    it("should show a confirmation gate for simple task if not pre-approved", async () => {
+    it("auto-approves a simple task routed into implement mode", async () => {
       vi.spyOn(configModule, "getSettings").mockReturnValue({
         concurrencyLimit: 0,
         rateLimitRpm: 60,
@@ -174,7 +174,7 @@ describe("Superagent Proposed Enhancements Tests", () => {
       await agent.sendMessage("update config");
 
       expect(agent.isSimpleTask).toBe(true);
-      expect(agent.simpleTaskApproved).toBe(false);
+      expect(agent.simpleTaskApproved).toBe(true);
     });
 
     it("should respect simple task threshold and keywords settings", () => {

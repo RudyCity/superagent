@@ -505,12 +505,11 @@ export class Agent {
     // between almost every pair of loop iterations (one model call alone
     // takes longer), forcing a full catalog rebuild per iteration.
     const registryVersion = getToolRegistryVersion();
-    if (this._activeToolsCache && this._activeToolsCache.registryVersion !== registryVersion) {
-      // Dynamic hooks may replace a tool without changing its name. Discovery is
-      // reset on the registry generation, while schema exposure always uses the
-      // current authorized tool definition below.
-      this.toolDiscoveryState.reset();
-    }
+    // A registry generation change rebuilds the cached catalog below, but
+    // does not reset discovery wholesale: ToolDiscoveryState prunes only
+    // tools that were removed or whose schema changed (synchronizeCatalog),
+    // so unrelated registry churn (e.g. first catalog import mid-turn, MCP
+    // connect/disconnect) cannot wipe schemas the model already has.
     const turnKey = this.currentTurnKey();
     if (this._activeToolsCache
       && this._activeToolsCache.registryVersion === registryVersion

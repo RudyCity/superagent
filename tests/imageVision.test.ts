@@ -84,11 +84,14 @@ describe("Image Vision and FastPath Integration", () => {
       const callArgs = vi.mocked(streamText).mock.calls[0][0];
       const messages = callArgs.messages;
 
-      // FastPath delivers user input message
+      // FastPath delivers user input message (a volatile time-context
+      // user message is appended after it, so find by content).
       expect(messages.length).toBeGreaterThanOrEqual(1);
-      const lastMessage = messages[messages.length - 1];
+      const lastMessage = messages.find((m: any) =>
+        m.role === "user" && JSON.stringify(m.content).includes("Check this image"));
+      expect(lastMessage).toBeTruthy();
       expect(lastMessage.role).toBe("user");
-      
+
       const content = lastMessage.content;
       expect(Array.isArray(content)).toBe(true);
       expect(content[0]).toEqual({ type: "text", text: "Check this image" });
@@ -127,7 +130,9 @@ describe("Image Vision and FastPath Integration", () => {
       const messages = callArgs.messages;
 
       expect(messages.length).toBeGreaterThanOrEqual(1);
-      const lastMessage = messages[messages.length - 1];
+      const lastMessage = messages.find((m: any) =>
+        m.role === "user" && JSON.stringify(m.content).includes("Check this image"));
+      expect(lastMessage).toBeTruthy();
       expect(lastMessage.role).toBe("user");
       // Image should be replaced by [image] placeholder in plain text
       expect(typeof lastMessage.content).toBe("string");

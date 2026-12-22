@@ -7,10 +7,12 @@ const src = (relative: string) => fs.readFileSync(path.join(root, "src", relativ
 
 describe("TASK-307 unattended execution entry-point policy audit", () => {
   it("routes CLI, TUI, and REST manual triggers through one scheduler gate", () => {
+    // The REST daemon routes (formerly src/core/daemon/daemonRoutes.ts) are
+    // served by the native Core daemon_exec scheduler now; the TS-side
+    // manual triggers audited here are the CLI and TUI command surfaces.
     const entrypoints = [
       src("core/daemon/daemonCli.ts"),
       src("core/commands/daemonCommand.ts"),
-      src("core/daemon/daemonRoutes.ts"),
     ];
     for (const source of entrypoints) {
       expect(source).toContain("daemonScheduler.triggerJobNow(");

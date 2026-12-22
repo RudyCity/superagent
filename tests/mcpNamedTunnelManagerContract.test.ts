@@ -62,7 +62,7 @@ describe("Named Tunnel native IPC orchestrator contract", () => {
     expect(stack).toContain('cmd.env("SUPERAGENT_CONFIG_DIR", dir)');
     expect(stack).toContain("fs::canonicalize(pinned_bun)");
     expect(stack).toContain("let Ok(launcher) = native_runner()");
-    expect(stack).toContain("valid_manifest(&root)");
+    expect(stack).toContain("manifest_native(&root)");
     expect(stack).toContain("Sha256::digest(contents)");
     expect(stack).toContain("if !port_unused(s.anchor_port)");
     expect(stack).toContain("child.try_wait()");

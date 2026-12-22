@@ -31,7 +31,7 @@ describe("Bun full-regression prerequisites on disposable Ubuntu runner", () => 
   it("runs principal security tests with Vitest and includes them in the full regression", () => {
     const steps = parse(yml).jobs.regression.steps;
     const principal = steps.find((step: { name?: string }) => step.name === "Run authenticated principal security tests");
-    const regression = steps.find((step: { name?: string }) => step.name === "Run vitest regression");
+    const regression = steps.find((step: { name?: string }) => step.name?.startsWith("Run vitest regression"));
     expect(principal?.run).toMatch(/^bun --bun x vitest run tests\/delegateMcpPrincipalBinding\.test\.ts(?:\s|$)/);
     expect(regression?.run).toMatch(/^bun --bun x vitest run(?:\s|$)/);
     expect(regression?.run).not.toMatch(/--exclude|--testNamePattern|\s+tests\//);

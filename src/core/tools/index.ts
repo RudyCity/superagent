@@ -384,7 +384,7 @@ function resolvePluginToolset(name: string): Tool[] | null {
 }
 
 export function refreshDynamicHooks(): void {
-  bumpToolRegistryVersion();
+  const previousDynamicTools = [...loadedDynamicTools];
   // 1. Remove previous dynamic tools from all sets
   if (loadedDynamicTools.length > 0) {
     const toRemoveNames = new Set(loadedDynamicTools.map(t => t.name));
@@ -448,6 +448,15 @@ export function refreshDynamicHooks(): void {
   } catch (err: any) {
     console.error("[Dynamic Hooks Loader Error]", err.message);
   }
+
+  // Only publish a new registry generation when the dynamic catalog really
+  // changed. This module runs refreshDynamicHooks() at import time; bumping
+  // unconditionally there wiped per-agent discovery state whenever the tool
+  // catalog happened to be first imported mid-turn.
+  const dynamicChanged =
+    previousDynamicTools.length !== loadedDynamicTools.length ||
+    previousDynamicTools.some((tool, index) => tool !== loadedDynamicTools[index]);
+  if (dynamicChanged) bumpToolRegistryVersion();
 
   // 3. Setup file watcher for hot-reloading (skip in Vitest to avoid open handle warnings)
   if (watchers.length === 0 && !process.env.VITEST) {

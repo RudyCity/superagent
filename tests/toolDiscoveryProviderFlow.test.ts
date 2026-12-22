@@ -8,6 +8,7 @@ import { listToolsTool, describeToolTool } from "../src/core/tools/toolDiscovery
 import { setYoloMode, setFullYoloMode } from "../src/core/permissions.js";
 import type { Tool } from "../src/core/tools/types.js";
 import * as configModule from "../src/core/config.js";
+import * as jsonConfigModule from "../src/core/config/jsonConfig.js";
 
 function makeFixtureTool(execute: ReturnType<typeof vi.fn>): Tool {
   return {
@@ -50,6 +51,15 @@ describe.each([
       systemPrompt: "Integration test system prompt",
     } as any);
     vi.spyOn(configModule, "getSettings").mockReturnValue({
+      ...originalSettings,
+      forcePromptBasedToolCalling: promptBased,
+      concurrencyLimit: 2,
+      enableAdvisor: false,
+      maxIterations: 5,
+    } as any);
+    // ContextBuilder reads getSettings from jsonConfig directly; spy there
+    // too so forcePromptBasedToolCalling actually takes effect.
+    vi.spyOn(jsonConfigModule, "getSettings").mockReturnValue({
       ...originalSettings,
       forcePromptBasedToolCalling: promptBased,
       concurrencyLimit: 2,
@@ -112,8 +122,8 @@ describe.each([
         expect(promptSystems[1]).toContain("inspect_fixture");
       } else {
         expect(nativeSchemas).toHaveLength(2);
-        expect(nativeSchemas[0]).toEqual(["list_tools", "describe_tool"]);
-        expect(nativeSchemas[1]).toEqual(["list_tools", "describe_tool", "inspect_fixture"]);
+        expect(nativeSchemas[0]).toEqual(["describe_tool", "list_tools"]);
+        expect(nativeSchemas[1]).toEqual(["describe_tool", "inspect_fixture", "list_tools"]);
       }
 
       expect(agent.isToolDiscovered("inspect_fixture")).toBe(true);
@@ -141,6 +151,15 @@ describe("discovery lifecycle across Agent tasks", () => {
       systemPrompt: "Task lifecycle test system prompt",
     } as any);
     vi.spyOn(configModule, "getSettings").mockReturnValue({
+      ...originalSettings,
+      forcePromptBasedToolCalling: false,
+      concurrencyLimit: 2,
+      enableAdvisor: false,
+      maxIterations,
+    } as any);
+    // TurnLoop/ToolPhase/ContextBuilder import getSettings from jsonConfig
+    // directly; the barrel spy alone does not reach them.
+    vi.spyOn(jsonConfigModule, "getSettings").mockReturnValue({
       ...originalSettings,
       forcePromptBasedToolCalling: false,
       concurrencyLimit: 2,
@@ -185,7 +204,7 @@ describe("discovery lifecycle across Agent tasks", () => {
     return { agent, schemaCalls };
   }
 
-  it("hides previously discovered schemas when a new independent task starts", async () => {
+  it("keeps discovered schemas visible across independent tasks in the same session", async () => {
     const { agent, schemaCalls } = await configureAgent(() => "Independent question");
     try {
       const tools = await agent.getActiveTools();
@@ -197,9 +216,11 @@ describe("discovery lifecycle across Agent tasks", () => {
 
       await agent.sendMessage("What is the status?");
 
+      // Per-session persistence (21280198e): discovered schemas stay visible
+      // until dispose, registry change, or mode change — no per-turn reset.
       expect(schemaCalls).toHaveLength(1);
-      expect(schemaCalls[0]).toEqual(["list_tools", "describe_tool"]);
-      expect(agent.isToolDiscovered("inspect_fixture")).toBe(false);
+      expect(schemaCalls[0]).toContain("inspect_fixture");
+      expect(agent.isToolDiscovered("inspect_fixture")).toBe(true);
     } finally {
       agent.dispose();
     }

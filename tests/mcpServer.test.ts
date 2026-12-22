@@ -597,7 +597,9 @@ describe("Superagent Complete 3-Pillar MCP Server Suite (tool registry, resource
       method: "tools/call",
       params: { name: "superagent_compact_context", arguments: { strategy: "summarization", maxTokens: 8000 } },
     });
-    expect(compactRes.content[0].text).toContain("Context Compaction");
+    // Native Core has no manual compaction route yet; the tool honestly
+    // reports automatic in-loop compaction instead of faking success.
+    expect(compactRes.content[0].text).toContain("Context compaction");
 
     // Server health
     const healthRes = await callHandler({
