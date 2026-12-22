@@ -1614,6 +1614,88 @@ fn decide_resume(receipt, sid, target, client_mode, has_saved, hist_lm, hist_cou
     "allow"
 }
 
+fn switch_route(req) {
+    // Port of the TS serverRoutes /api/switch-workspace handler: trust the
+    // target workspace, then either return the already-bound session or
+    // create a fresh binding (with the durable supervised receipt).
+    let body_text = js(jget(req, "body"));
+    let parsed = jparse_any(body_text);
+    if js(jget(parsed, "ok")) != "true" {
+        return resp(400, "{\"error\":\"Invalid chat request body\"}");
+    }
+    let body = js(jget(parsed, "json"));
+    let workspace_raw = js(jget(body, "workspace"));
+    if workspace_raw == "" {
+        return resp(400, "{\"error\":\"workspace path is required\"}");
+    }
+    let target = resolved_target_workspace(workspace_raw);
+    if !s_starts_with(target, "ssh:") && !s_starts_with(target, "chain:") {
+        let is_root = target == "/" || s_len(target) == 2 && s_slice(target, 1, 2) == ":" || s_len(target) == 3 && s_slice(target, 1, 2) == ":" && s_byte(target, 2) == 92;
+        if is_root {
+            return resp(400, "{\"error\":\"A filesystem root cannot be trusted as a workspace.\"}");
+        }
+    }
+    sa_trust_workspace(target);
+    // Native SSH workspace: mirror init_route canonicalization.
+    if is_ssh(target) || s_starts_with(target, "ssh:") {
+        let ssh_err = sa_ssh_configure(target);
+        if ssh_err != "" {
+            return resp(400, "{\"error\":" + jstr(ssh_err) + "}");
+        }
+        target = sa_ssh_canonical_workspace(target);
+    }
+    let client_mode = resolve_client_mode(req, body);
+    let req_sid = js(jget(body, "sessionId"));
+    if req_sid == "" {
+        req_sid = js(jget(body, "id"));
+    }
+    if req_sid == "" {
+        req_sid = js(jget(jget(req, "query"), "sessionId"));
+    }
+
+    if req_sid != "" {
+        let existing = session_obj_from(sa_session_lookup(req_sid, client_mode, ""), req_sid);
+        if existing.found {
+            if !same_workspace(existing.workspace, target) || existing.mode != "single" {
+                return resp(409, "{\"error\":\"Chat session belongs to another workspace or mode.\"}");
+            }
+            return resp(200, "{\"success\":true,\"sessionId\":" + jstr(existing.session_id) + ",\"workspace\":" + jstr(existing.workspace) + ",\"mode\":" + jstr(existing.mode) + ",\"clientMode\":" + jstr(existing.client_mode) + "}");
+        }
+    }
+
+    let stored_wd = "";
+    if req_sid != "" {
+        let env = db_query("SELECT working_directory as workingDirectory FROM sessions WHERE id = ?", "[" + jstr(req_sid) + "]");
+        if jget(env, "ok") == "true" && jlen(jget(env, "rows")) > 0 {
+            stored_wd = js(jget(jat(jget(env, "rows"), 0), "workingDirectory"));
+        }
+        if stored_wd != "" && !same_workspace(stored_wd, target) {
+            return resp(409, "{\"error\":\"Chat history belongs to a different workspace.\"}");
+        }
+    }
+
+    let sid = req_sid;
+    if sid == "" {
+        sid = sa_random_session_id();
+    }
+    if sa_supervised() {
+        let rd = sa_receipt_read(sid);
+        let rd_status = js(jget(rd, "status"));
+        if rd_status == "corrupt" {
+            return resp(503, "{\"error\":\"Session receipt integrity check failed\"}");
+        }
+        if rd_status == "ok" || stored_wd != "" {
+            return resp(409, "{\"error\":\"Existing session requires explicit /api/init resume with verified history\"}");
+        }
+        let w = sa_receipt_write(sid, target, client_mode, "single");
+        if js(jget(w, "ok")) != "true" {
+            return resp(503, "{\"error\":\"Durable session registration failed\"}");
+        }
+    }
+    sa_session_bind(sid, target, client_mode, "single", "");
+    resp(200, "{\"success\":true,\"sessionId\":" + jstr(sid) + ",\"workspace\":" + jstr(target) + ",\"mode\":\"single\",\"clientMode\":" + jstr(client_mode) + "}")
+}
+
 fn init_route(req) {
     let body_text = js(jget(req, "body"));
     let parsed = jparse_any(body_text);
@@ -2396,6 +2478,12 @@ pub fn handle_request(req) {
             return resp(401, "{\"error\":\"Unauthorized\"}");
         }
         return init_route(req);
+    }
+    if method == "POST" && path == "/api/switch-workspace" {
+        if !authorized(req) {
+            return resp(401, "{\"error\":\"Unauthorized\"}");
+        }
+        return switch_route(req);
     }
     if method == "POST" && path == "/api/chat" {
         if !authorized(req) {

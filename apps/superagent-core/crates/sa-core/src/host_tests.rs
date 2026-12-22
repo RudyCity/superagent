@@ -3709,6 +3709,53 @@ fn ping_and_sessions_match_typescript_contract() {
     assert_eq!(bound_status["status"], 200);
     assert_eq!(body_of(&bound_status)["sessionId"], bound_sid.as_str());
 
+    // C1c2: switch-workspace binds a fresh session like init, rejects a
+    // missing workspace, and refuses to rebind across workspaces.
+    let switch_missing = dispatch(
+        &mut engine,
+        serde_json::json!({
+            "method": "POST",
+            "path": "/api/switch-workspace",
+            "query": {},
+            "headers": auth_headers(serde_json::json!({})),
+            "body": serde_json::json!({}).to_string(),
+        }),
+    );
+    assert_eq!(switch_missing["status"], 400);
+    let switched = dispatch(
+        &mut engine,
+        serde_json::json!({
+            "method": "POST",
+            "path": "/api/switch-workspace",
+            "query": {},
+            "headers": auth_headers(serde_json::json!({})),
+            "body": serde_json::json!({"workspace": "D:\\work", "sessionId": "sess_switch_probe"}).to_string(),
+        }),
+    );
+    assert_eq!(switched["status"], 200, "switch: {switched}");
+    assert_eq!(body_of(&switched)["sessionId"], "sess_switch_probe");
+    let switch_echo = dispatch(
+        &mut engine,
+        req(
+            "GET",
+            "/api/status",
+            serde_json::json!({"sessionId": "sess_switch_probe"}),
+            auth_headers(serde_json::json!({})),
+        ),
+    );
+    assert_eq!(body_of(&switch_echo)["sessionId"], "sess_switch_probe");
+    let switch_conflict = dispatch(
+        &mut engine,
+        serde_json::json!({
+            "method": "POST",
+            "path": "/api/switch-workspace",
+            "query": {},
+            "headers": auth_headers(serde_json::json!({})),
+            "body": serde_json::json!({"workspace": "D:\\other", "sessionId": "sess_switch_probe"}).to_string(),
+        }),
+    );
+    assert_eq!(switch_conflict["status"], 409);
+
     // C1d: supervised-worker drain report (crash-recovery adoption gate).
     // Identity comes from the supervisor-provided env; the endpoint fails
     // closed without the inspect token.
