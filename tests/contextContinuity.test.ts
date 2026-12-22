@@ -9,6 +9,10 @@ import {
 } from "../src/core/context/ContextContinuity.js";
 import { ContextManager } from "../src/core/context/ContextManager.js";
 
+vi.mock("ai", () => ({
+  generateText: vi.fn(async () => ({ text: "LLM summary of earlier conversation." })),
+}));
+
 const user = (content: string, timestamp: number): Message => ({ role: "user", content, timestamp });
 const assistant = (content: string, timestamp: number): Message => ({ role: "assistant", content, timestamp });
 const data: Message[] = [
@@ -119,7 +123,7 @@ describe("ContextContinuityStore", () => {
   });
 
   it("captures metrics on real ContextManager compaction with a quality gate", async () => {
-    const cm = new ContextManager({ model: "test", contextWindowLimit: 10000 });
+    const cm = new ContextManager({ model: "test", llmModel: { modelId: "stub-summary-model" }, contextWindowLimit: 10000 });
     const messages = [
       user("Original task", 1),
       ...Array.from({ length: 25 }, (_, i) => assistant("status " + i, i + 2)),

@@ -10,7 +10,7 @@ const state = vi.hoisted(() => ({
   subagentInstances: new Map(),
   backgroundTasks: new Map(),
 }));
-vi.mock("../src/core/tools.js", () => ({ ...state, isTaskInWorkspace: () => true }));
+vi.mock("../src/core/tools/state.js", () => ({ ...state, isTaskInWorkspace: () => true }));
 
 import { ActiveAgentsList } from "../src/components/active-agents-list.js";
 
@@ -43,7 +43,11 @@ async function output(element: React.ReactElement, columns = 240) {
     stdin.destroy();
     stderr.destroy();
   });
-  await vi.waitFor(() => expect(text).toContain("SUBAGENTS"));
+  // The header can flush before the rows; wait for row content too.
+  await vi.waitFor(() => {
+    expect(text).toContain("SUBAGENTS");
+    if (state.subagentInstances.size > 0) expect(text).toContain("Inspect labels");
+  }, { timeout: 5000, interval: 50 });
   return text.replace(/\x1b\[[0-9;]*m/g, "");
 }
 

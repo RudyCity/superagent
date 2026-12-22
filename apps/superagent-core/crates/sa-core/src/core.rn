@@ -2287,7 +2287,7 @@ pub fn handle_request(req) {
         }
         let jobs = daemon_jobs_json();
         let total = jlen(jobs);
-        return resp(200, "{\"success\":true,\"running\":" + (if sa_daemon_running() { "true" } else { "false" }) + ",\"pid\":" + format!("{}", sa_pid()) + ",\"activeJobsCount\":" + format!("{}", sa_daemon_active_jobs()) + ",\"totalJobsCount\":" + format!("{}", total) + ",\"mode\":\"native-core\",\"timestamp\":" + format!("{}", sa_now_ms()) + "}");
+        return resp(200, "{\"success\":true,\"running\":" + (if sa_daemon_running() { "true" } else { "false" }) + ",\"pid\":" + format!("{}", sa_worker_pid()) + ",\"activeJobsCount\":" + format!("{}", sa_daemon_active_jobs()) + ",\"totalJobsCount\":" + format!("{}", total) + ",\"mode\":\"native-core\",\"timestamp\":" + format!("{}", sa_now_ms()) + "}");
     }
     if method == "GET" && path == "/api/daemon/jobs" {
         if !authorized(req) {
@@ -2364,14 +2364,14 @@ pub fn handle_request(req) {
         let jobs = daemon_jobs_json();
         let total = jlen(jobs);
         let code = if ok { 200 } else { 500 };
-        return resp(code, "{\"success\":" + (if ok { "true" } else { "false" }) + ",\"running\":" + (if running { "true" } else { "false" }) + ",\"pid\":" + format!("{}", sa_pid()) + ",\"activeJobsCount\":" + format!("{}", sa_daemon_active_jobs()) + ",\"totalJobsCount\":" + format!("{}", total) + ",\"mode\":\"native-core\",\"timestamp\":" + format!("{}", sa_now_ms()) + "}");
+        return resp(code, "{\"success\":" + (if ok { "true" } else { "false" }) + ",\"running\":" + (if running { "true" } else { "false" }) + ",\"pid\":" + format!("{}", sa_worker_pid()) + ",\"activeJobsCount\":" + format!("{}", sa_daemon_active_jobs()) + ",\"totalJobsCount\":" + format!("{}", total) + ",\"mode\":\"native-core\",\"timestamp\":" + format!("{}", sa_now_ms()) + "}");
     }
     if method == "POST" && path == "/api/daemon/stop" {
         if !authorized(req) { return resp(401, "{\"error\":\"Unauthorized\"}"); }
         let _was_running = sa_daemon_stop();
         let jobs = daemon_jobs_json();
         let total = jlen(jobs);
-        return resp(200, "{\"success\":true,\"running\":false,\"pid\":" + format!("{}", sa_pid()) + ",\"activeJobsCount\":" + format!("{}", sa_daemon_active_jobs()) + ",\"totalJobsCount\":" + format!("{}", total) + ",\"mode\":\"native-core\",\"timestamp\":" + format!("{}", sa_now_ms()) + "}");
+        return resp(200, "{\"success\":true,\"running\":false,\"pid\":" + format!("{}", sa_worker_pid()) + ",\"activeJobsCount\":" + format!("{}", sa_daemon_active_jobs()) + ",\"totalJobsCount\":" + format!("{}", total) + ",\"mode\":\"native-core\",\"timestamp\":" + format!("{}", sa_now_ms()) + "}");
     }
     if method == "POST" && path == "/api/daemon/jobs/run" {
         if !authorized(req) { return resp(401, "{\"error\":\"Unauthorized\"}"); }

@@ -1,4 +1,10 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+
+vi.mock("ai", () => ({
+  generateText: vi.fn(async () => ({ text: "LLM summary of earlier conversation." })),
+}));
+
+const STUB_LLM_MODEL = { modelId: "stub-summary-model" };
 import { ContextManager } from "../../src/core/context/ContextManager.js";
 import { Conversation, Message } from "../../src/core/conversation.js";
 import { CompactionHistory } from "../../src/core/context/CompactionHistory.js";
@@ -12,6 +18,7 @@ describe("ContextManager Integration", () => {
   it("should handle long conversation (1000+ messages)", async () => {
     const manager = new ContextManager({
       model: "claude-3-5-sonnet-20241022",
+      llmModel: STUB_LLM_MODEL,
       contextWindowLimit: 10000,
     });
 
@@ -35,6 +42,7 @@ describe("ContextManager Integration", () => {
   it("should preserve context across multiple compactions", async () => {
     const manager = new ContextManager({
       model: "claude-3-5-sonnet-20241022",
+      llmModel: STUB_LLM_MODEL,
       contextWindowLimit: 10000,
     });
 
@@ -77,6 +85,7 @@ describe("ContextManager Integration", () => {
     const conv = new Conversation();
     await conv.initContextManager({
       model: "claude-3-5-sonnet-20241022",
+      llmModel: STUB_LLM_MODEL,
       contextWindowLimit: 100000,
     });
 
@@ -88,6 +97,7 @@ describe("ContextManager Integration", () => {
     const convWithManager = new Conversation();
     await convWithManager.initContextManager({
       model: "claude-3-5-sonnet-20241022",
+      llmModel: STUB_LLM_MODEL,
       contextWindowLimit: 100000,
     });
 
@@ -150,6 +160,7 @@ describe("ContextManager Integration", () => {
   it("should track tokens saved across compaction history", async () => {
     const manager = new ContextManager({
       model: "claude-3-5-sonnet-20241022",
+      llmModel: STUB_LLM_MODEL,
       contextWindowLimit: 10000,
     });
 
@@ -181,6 +192,7 @@ describe("ContextManager Integration", () => {
   it("should maintain state machine transitions", async () => {
     const manager = new ContextManager({
       model: "claude-3-5-sonnet-20241022",
+      llmModel: STUB_LLM_MODEL,
       contextWindowLimit: 10000,
     });
 
@@ -202,6 +214,7 @@ describe("ContextManager Integration", () => {
   it("should handle strategy switching based on context", async () => {
     const manager = new ContextManager({
       model: "claude-3-5-sonnet-20241022",
+      llmModel: STUB_LLM_MODEL,
       contextWindowLimit: 100000,
     });
 
@@ -217,6 +230,7 @@ describe("ContextManager Integration", () => {
     // Large conversation - should trigger compaction (use low limit manager)
     const largeManager = new ContextManager({
       model: "claude-3-5-sonnet-20241022",
+      llmModel: STUB_LLM_MODEL,
       contextWindowLimit: 10000,
     });
 
@@ -237,6 +251,7 @@ describe("ContextManager Integration", () => {
   it("should never lose all context (always preserve some messages)", async () => {
     const manager = new ContextManager({
       model: "claude-3-5-sonnet-20241022",
+      llmModel: STUB_LLM_MODEL,
       contextWindowLimit: 10000,
     });
 
@@ -261,6 +276,7 @@ describe("ContextManager Integration", () => {
   it("should handle concurrent compaction requests gracefully", async () => {
     const manager = new ContextManager({
       model: "claude-3-5-sonnet-20241022",
+      llmModel: STUB_LLM_MODEL,
       contextWindowLimit: 10000,
     });
 
@@ -288,11 +304,12 @@ describe("ContextManager Integration", () => {
   });
 
   it("should work with summarization strategy", async () => {
-    const strategies = [new SummarizationStrategy()];
+    const strategies = [new SummarizationStrategy({ model: STUB_LLM_MODEL })];
 
     for (const strategy of strategies) {
       const manager = new ContextManager({
         model: "claude-3-5-sonnet-20241022",
+      llmModel: STUB_LLM_MODEL,
         contextWindowLimit: 10000,
       });
 

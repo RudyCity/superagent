@@ -60,6 +60,19 @@ pub(crate) fn sa_pid() -> i64 {
     std::process::id() as i64
 }
 
+/// Pid the supervisor recorded for this worker generation (the TS parent
+/// process that spawned this binary via nativeCoreSpawn). Supervised daemon
+/// lifecycle verification compares it against the checkpoint worker pid;
+/// standalone launches fall back to this process's own pid.
+#[rune::function(keep)]
+pub(crate) fn sa_worker_pid() -> i64 {
+    std::env::var("SUPERAGENT_CORE_WORKER_PID")
+        .ok()
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|p| *p > 0)
+        .unwrap_or_else(|| i64::from(std::process::id()))
+}
+
 #[rune::function(keep)]
 pub(crate) fn sa_server_auth_token() -> String {
     std::env::var("SUPERAGENT_SERVER_AUTH_TOKEN").unwrap_or_default()
@@ -3090,6 +3103,7 @@ pub fn module() -> Result<Module, rune::ContextError> {
     m.function_meta(sa_version__meta)?;
     m.function_meta(sa_port__meta)?;
     m.function_meta(sa_pid__meta)?;
+    m.function_meta(sa_worker_pid__meta)?;
     m.function_meta(sa_server_auth_token__meta)?;
     m.function_meta(sa_config_dir__meta)?;
     m.function_meta(sa_daemon_running__meta)?;

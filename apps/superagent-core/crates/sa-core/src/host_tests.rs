@@ -3805,6 +3805,20 @@ fn ping_and_sessions_match_typescript_contract() {
         Some(report["blockers"].as_array().unwrap().is_empty())
     );
 
+    // Daemon lifecycle verification compares status.pid against the
+    // supervisor-recorded worker pid, so it comes from the same env.
+    let daemon_status = dispatch(
+        &mut engine,
+        req(
+            "GET",
+            "/api/daemon/status",
+            serde_json::json!({}),
+            auth_headers(serde_json::json!({})),
+        ),
+    );
+    assert_eq!(daemon_status["status"], 200, "daemon: {daemon_status}");
+    assert_eq!(body_of(&daemon_status)["pid"], 424242);
+
     for (key, old) in saved_env {
         match old {
             Some(value) => std::env::set_var(&key, value),

@@ -3,6 +3,12 @@ import path from "path";
 import os from "os";
 import fs from "fs";
 
+// detect_ui wakes the real vision daemon before fetching; the unit test
+// stubs that wake-up and exercises only the fetch/format path.
+vi.mock("../src/core/runtime/visionDaemonWake.js", () => ({
+  ensureVisionDaemon: vi.fn(async () => ({})),
+}));
+
 // ─── Unit tests for UI-DETR-1 detect_ui integration ──────────────────────────
 
 const tmpDir = path.join(os.tmpdir(), `superagent-test-detr-${Date.now()}`);

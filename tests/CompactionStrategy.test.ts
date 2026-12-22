@@ -1,4 +1,10 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+
+vi.mock("ai", () => ({
+  generateText: vi.fn(async () => ({ text: "LLM summary of earlier conversation." })),
+}));
+
+const STUB_LLM_MODEL = { modelId: "stub-summary-model" };
 import {
   CompactionStrategy,
   CompactionContext,
@@ -23,7 +29,7 @@ describe("CompactionStrategy", () => {
   });
 
   it("should execute summarization strategy", async () => {
-    const strategy = new SummarizationStrategy();
+    const strategy = new SummarizationStrategy({ model: STUB_LLM_MODEL });
     const messages: Message[] = [];
     for (let i = 0; i < 30; i++) {
       messages.push({
@@ -42,13 +48,13 @@ describe("CompactionStrategy", () => {
   });
 
   it("summarization should handle small contexts", () => {
-    const strategy = new SummarizationStrategy();
+    const strategy = new SummarizationStrategy({ model: STUB_LLM_MODEL });
     const smallContext = contextWith([{ role: "user", content: "Hi", timestamp: 1 }]);
     expect(strategy.canHandle(smallContext)).toBe(true);
   });
 
   it("should prevent starting kept slice with tool message after token budget pruning", async () => {
-    const strategy = new SummarizationStrategy();
+    const strategy = new SummarizationStrategy({ model: STUB_LLM_MODEL });
     const messages: Message[] = [
       { role: "user", content: "User 1", timestamp: 1 },
       { role: "assistant", content: "a".repeat(800), timestamp: 2 },

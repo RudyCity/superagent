@@ -262,7 +262,7 @@ describe("Desktop Delegate UI Controller", () => {
     expect(mounted.invokeCalls.some(call => call.action === "start")).toBe(true);
     expect(mounted.getOrCreateElement("delegate-status-text").textContent).toBe("Listener Active");
     expect(mounted.getOrCreateElement("delegate-listener-toggle").textContent).toBe("Stop Listener");
-    expect(mounted.getOrCreateElement("delegate-listener-feedback").textContent).toContain("Listener aktif");
+    expect(mounted.getOrCreateElement("delegate-listener-feedback").textContent).toContain("Listener active on port 17341");
     expect(mounted.getOrCreateElement("delegate-listener-toggle").disabled).toBe(false);
   });
 
@@ -272,7 +272,7 @@ describe("Desktop Delegate UI Controller", () => {
     }, { startError: "Core HTTP 400: DELEGATE_BRIDGE_BIND_FAILED: EADDRINUSE port 17341" });
     await mounted.windowMock.__superagentDelegateRefresh();
     await mounted.listeners.get("delegate-listener-toggle:click")!({});
-    expect(mounted.getOrCreateElement("delegate-listener-feedback").textContent).toContain("worker Core lama");
+    expect(mounted.getOrCreateElement("delegate-listener-feedback").textContent).toContain("old Core worker");
     expect(mounted.getOrCreateElement("delegate-status-text").textContent).toBe("Listener Stopped");
     expect(mounted.getOrCreateElement("delegate-listener-toggle").disabled).toBe(false);
     expect(mounted.windowMock.alert).not.toHaveBeenCalled();
@@ -284,7 +284,7 @@ describe("Desktop Delegate UI Controller", () => {
     expect(mounted.getOrCreateElement("delegate-status-text").textContent).toBe("Core Unreachable");
     await mounted.listeners.get("delegate-listener-toggle:click")!({});
     expect(mounted.invokeCalls.some(call => call.action === "start")).toBe(false);
-    expect(mounted.getOrCreateElement("delegate-listener-feedback").textContent).toContain("Core tidak terjangkau");
+    expect(mounted.getOrCreateElement("delegate-listener-feedback").textContent).toContain("Core is unreachable");
   });
 
   it("disables Renew Pairing Code while listener is stopped", async () => {
@@ -297,7 +297,7 @@ describe("Desktop Delegate UI Controller", () => {
     expect(mounted.getOrCreateElement("delegate-pair-renew").disabled).toBe(true);
     await mounted.listeners.get("delegate-pair-renew:click")!({});
     expect(mounted.invokeCalls.filter(call => call.action === "renew-code")).toHaveLength(0);
-    expect(mounted.getOrCreateElement("delegate-listener-feedback").textContent).toContain("Start Listener dahulu");
+    expect(mounted.getOrCreateElement("delegate-listener-feedback").textContent).toContain("Start the listener before creating a pairing code");
   });
 
   it("disconnects an active client when disconnect button is clicked", async () => {
