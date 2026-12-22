@@ -107,8 +107,14 @@ try {
     check("initial_session_created_"+sid.slice(0,8),
       result.status===200 && result.body.sessionId===sid);
     const receipt=readCoreAgentSessionReceipt(sid);
+    // Native Core receipts store the canonical forward-slash workspace;
+    // compare separator/case-insensitively on Windows.
+    const slash = (value: string) => value.replaceAll("\\", "/");
+    const sameWorkspace = process.platform === "win32"
+      ? slash(receipt?.workspace ?? "").toLowerCase() === slash(workspace).toLowerCase()
+      : receipt?.workspace === workspace;
     check("fresh_session_receipt_"+sid.slice(0,8),
-      receipt?.sessionId===sid && receipt.workspace===workspace);
+      receipt?.sessionId===sid && sameWorkspace);
   }
   const switched="switch_"+crypto.randomBytes(6).toString("hex");
   const switchResult=await api(p,token,"/api/switch-workspace",{
