@@ -520,9 +520,13 @@ export async function runCoreSupervisor(
           process.env.SUPERAGENT_CORE_STAGING !== "1" &&
           readDelegateListenerPreference();
         if (restoreAfterCrash) {
-          const restored = await callCoreWorkerDelegateBridge(candidate.port, "start",
+          const candidateStatus = await callCoreWorkerDelegateBridge(candidate.port, "status",
             serverToken, { transient: true, inspectToken });
-          if (!restored.running) throw new Error("CORE_DELEGATE_CRASH_RECOVERY_NOT_READY");
+          if (candidateStatus.mode !== "native-core") {
+            const restored = await callCoreWorkerDelegateBridge(candidate.port, "start",
+              serverToken, { transient: true, inspectToken });
+            if (!restored.running) throw new Error("CORE_DELEGATE_CRASH_RECOVERY_NOT_READY");
+          }
         }
         // Preserve all live sessions on the former active generation.
         const previousRetained = [...retained];
@@ -589,9 +593,13 @@ export async function runCoreSupervisor(
           await handoverCoreDelegateBridge(previous.port, candidate.port, serverToken,
             undefined, { inspectToken });
         } else if (bridgeMode === "start-after-verified-exit") {
-          const started = await callCoreWorkerDelegateBridge(candidate.port, "start",
+          const candidateStatus = await callCoreWorkerDelegateBridge(candidate.port, "status",
             serverToken, { transient: true, inspectToken });
-          if (!started.running) throw new Error("CORE_DEAD_WORKER_DELEGATE_NOT_READY");
+          if (candidateStatus.mode !== "native-core") {
+            const started = await callCoreWorkerDelegateBridge(candidate.port, "start",
+              serverToken, { transient: true, inspectToken });
+            if (!started.running) throw new Error("CORE_DEAD_WORKER_DELEGATE_NOT_READY");
+          }
         }
       } catch (error) {
         // The previous generation stays authoritative. Kill only this

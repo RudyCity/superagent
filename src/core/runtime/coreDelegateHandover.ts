@@ -10,6 +10,10 @@ export interface DelegateWorkerBridgeStatus {
   openSockets: number;
   pendingRequests?: number;
   activeProfiles: Array<{ clientId: string }>;
+  /** Native Core workers report "native-core": the 17341 listener is owned
+   * outside the worker generations (agent host / bridge process), so there
+   * is nothing for a generation handover to stop or start. */
+  mode?: string;
 }
 
 import { readDelegateListenerPreference } from "../delegate/delegateListenerPreference.js";
@@ -86,6 +90,7 @@ export async function handoverCoreDelegateBridge(
   const transient = options.inspectToken
     ? { transient: true, inspectToken: options.inspectToken } : {};
   const old = await call(previousWorkerPort, "status", serverToken);
+  if (old.mode === "native-core") return;
   assertHandoverSafe(old);
   const stopped = old.running
     ? await call(previousWorkerPort, "stop", serverToken, transient)
