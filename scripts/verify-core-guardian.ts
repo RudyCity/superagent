@@ -255,8 +255,18 @@ try {
     fs.existsSync(path.join(config, "core-session-receipts")));
   // A whole-machine reboot has NO surviving workers and an unresolved turn.
   // Such a checkpoint must never authorize replay or cold reset.
+  // The supervised worker is a TS parent process fronting the native Core
+  // binary; killing only the parent leaves the native listener orphaned and
+  // adoptable, so resolve and kill the native pid reported by the worker too.
+  const nativeWorker = await api(bootRecovered.active.port, initialBearer, "/api/status")
+    .catch(() => null);
+  const nativePid = nativeWorker?.data?.pid;
   killOwned(bootProcess.pid);
   killOwned(first.active.pid);
+  if (Number.isSafeInteger(nativePid) && nativePid > 0 && nativePid !== first.active.pid) {
+    ownedPids.add(nativePid);
+    killOwned(nativePid);
+  }
   const deniedColdBoot = spawnSync(process.execPath, [cli, "core", "boot",
     "--port", String(port)], { cwd: workspace, env, stdio: "pipe",
       timeout: 12_000, encoding: "utf8", windowsHide: true });

@@ -72,6 +72,7 @@ export class ContextManager {
   /** Live override set by /setting-context-working; 0 falls back to config. */
   private workingLimitOverride = 0;
   private lastCompactionInfo: CompactionTelemetry | null = null;
+  private llmModel?: any;
   /**
    * Raw-size fingerprint (live + stripped, calibrated) of the transcript
    * right after the last successful compaction. Prevents re-fire loops when
@@ -88,6 +89,7 @@ export class ContextManager {
     this.history = new CompactionHistory();
     this.eventEmitter = new EventEmitter();
 
+    this.llmModel = config.llmModel;
     const summarizationStrategy = new SummarizationStrategy({
       model: config.llmModel,
       abortSignal: config.abortSignal,
@@ -135,10 +137,16 @@ export class ContextManager {
   }
 
   setLLMModel(model: any, abortSignal?: AbortSignal): void {
+    this.llmModel = model;
     const strategy = this.strategies.find((item) => item.name === "summarization");
     if (strategy && typeof (strategy as any).setConfig === "function") {
       (strategy as SummarizationStrategy).setConfig({ model, abortSignal });
     }
+  }
+
+  /** Current LLM model handed to the summarization strategy (if any). */
+  getLLMModel(): any {
+    return this.llmModel;
   }
 
   shouldCompact(messages: Message[]): CompactionDecision {

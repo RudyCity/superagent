@@ -1,4 +1,10 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+
+vi.mock("ai", () => ({
+  generateText: vi.fn(async () => ({ text: "LLM summary of earlier conversation." })),
+}));
+
+const STUB_LLM_MODEL = { modelId: "stub-summary-model" };
 import { ContextManager } from "../src/core/context/ContextManager.js";
 import { Message } from "../src/core/conversation.js";
 
@@ -16,7 +22,7 @@ function buildMessages(count = 100): Message[] {
 
 describe("ContextManager post-compaction re-fire guard", () => {
   it("reports post-compaction-unchanged immediately after a compaction", async () => {
-    const manager = new ContextManager({ model: "test-model", contextWindowLimit: 20_000 });
+    const manager = new ContextManager({ model: "test-model", llmModel: STUB_LLM_MODEL, contextWindowLimit: 20_000 });
     const messages = buildMessages();
     expect(manager.shouldCompact(messages).shouldCompact).toBe(true);
 
@@ -28,7 +34,7 @@ describe("ContextManager post-compaction re-fire guard", () => {
   });
 
   it("fires again once the conversation materially grows in message count", async () => {
-    const manager = new ContextManager({ model: "test-model", contextWindowLimit: 20_000 });
+    const manager = new ContextManager({ model: "test-model", llmModel: STUB_LLM_MODEL, contextWindowLimit: 20_000 });
     const result = await manager.compact(buildMessages());
 
     const grown: Message[] = [...result.messages];
@@ -40,7 +46,7 @@ describe("ContextManager post-compaction re-fire guard", () => {
   });
 
   it("releases the guard when raw size grows past the fingerprint despite few new messages", async () => {
-    const manager = new ContextManager({ model: "test-model", contextWindowLimit: 20_000 });
+    const manager = new ContextManager({ model: "test-model", llmModel: STUB_LLM_MODEL, contextWindowLimit: 20_000 });
     const result = await manager.compact(buildMessages());
 
     const grown: Message[] = [

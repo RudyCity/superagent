@@ -123,9 +123,9 @@ export const compactCommand: SlashCommand = {
     }
     if (action === "benchmark") {
       if (messages.length < 2) { add("Not enough messages to benchmark.", true); return; }
-      // Non-mutating dry-run over a cloned source. Without an LLM model the
-      // summarization strategy uses its deterministic heuristic summary.
-      const after = await new SummarizationStrategy().execute(structuredClone(messages), {
+      // Non-mutating dry-run over a cloned source, summarized with the same
+      // LLM model the live compaction path is configured with.
+      const after = await new SummarizationStrategy({ model: cm.getLLMModel() }).execute(structuredClone(messages), {
         tokenBudget: Math.max(1000, Math.floor(cm.getAdaptiveThreshold() * 0.5)),
         preserveRecent: 8,
       });

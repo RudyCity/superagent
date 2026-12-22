@@ -1,4 +1,8 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
+
+vi.mock("ai", () => ({
+  generateText: vi.fn(async () => ({ text: "LLM summary of earlier conversation." })),
+}));
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -83,7 +87,7 @@ describe("SummarizationStrategy raw-aware retention", () => {
       messages.push({ role: "assistant", content: `step ${i} done`, timestamp: 2000 + i });
     }
 
-    const strategy = new SummarizationStrategy({});
+    const strategy = new SummarizationStrategy({ model: { modelId: "stub-summary-model" } });
     const result = await strategy.execute(messages, {
       tokenBudget: 14_000,
       preserveRecent: 20,

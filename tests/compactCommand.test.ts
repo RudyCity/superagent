@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+
+vi.mock("ai", () => ({
+  generateText: vi.fn(async () => ({ text: "LLM summary of earlier conversation." })),
+}));
 import type { Message } from "../src/core/conversation.js";
 import { ContextManager } from "../src/core/context/ContextManager.js";
 import { compactCommand } from "../src/core/commands/compactCommand.js";
@@ -13,7 +17,7 @@ function fixture() {
     })),
     { role: "user", content: "Finish webhook validation", timestamp: 99 },
   ];
-  const cm = new ContextManager({ model: "test", contextWindowLimit: 10000 });
+  const cm = new ContextManager({ model: "test", llmModel: { modelId: "stub-summary-model" }, contextWindowLimit: 10000 });
   let locked = false;
   const conversation = {
     getMessages: () => messages,
