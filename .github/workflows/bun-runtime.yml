@@ -107,6 +107,16 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      # All shards build the same APK; cache Gradle deps so parallel shards
+      # stop hammering Maven Central simultaneously (429 rate limits).
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('apps/superagent-lan-android/**/*.gradle*', 'apps/superagent-lan-android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
       - name: Build real Android debug APK for download-ticket integration
         shell: bash
         run: |

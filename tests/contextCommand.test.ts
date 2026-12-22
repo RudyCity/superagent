@@ -1,4 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("ai", () => ({
+  generateText: vi.fn(async () => ({ text: "LLM summary of earlier conversation." })),
+}));
 import { ContextManager } from "../src/core/context/ContextManager.js";
 import { contextCommand } from "../src/core/commands/contextCommand.js";
 import type { Message } from "../src/core/conversation.js";
@@ -47,7 +51,7 @@ describe("/context telemetry", () => {
 
 describe("compaction telemetry recording", () => {
   it("records duration and token movement for the last compaction", async () => {
-    const cm = new ContextManager({ model: "gpt-4o", contextWindowLimit: 10_000 });
+    const cm = new ContextManager({ model: "gpt-4o", llmModel: { modelId: "stub-summary-model" }, contextWindowLimit: 10_000 });
     const messages: Message[] = [];
     for (let i = 0; i < 50; i++) {
       messages.push({
