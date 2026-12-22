@@ -1048,6 +1048,73 @@ fn handle_desktop_lifecycle(dir: &std::path::Path, body: &Value) -> (u16, String
     if service != "all" && !LIFECYCLE_ALLOWLIST.contains(&service) {
         return (409, json!({"success": false, "error": "DESKTOP_LIFECYCLE_SERVICE_NOT_ALLOWLISTED"}).to_string());
     }
+    // Owner-bound Core operations delegate to the supervisor control
+    // channel (same verified path as the manage_core MCP tool).
+    let public_port = std::env::var("SUPERAGENT_CORE_PUBLIC_PORT")
+        .ok()
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|p| *p > 0)
+        .or_else(|| body.get("port").and_then(Value::as_i64))
+        .unwrap_or_else(|| crate::host::current_config().port);
+    if action == "plan" && service == "core" {
+        let target = body.get("targetAction").and_then(Value::as_str).unwrap_or("");
+        if !matches!(target, "restart" | "rollback" | "drain") {
+            return (409, json!({"success": false, "error": "DESKTOP_LIFECYCLE_PLAN_TARGET_UNSUPPORTED"}).to_string());
+        }
+        return match crate::lifecycle_tools::core_prepare_lifecycle(target, public_port) {
+            Ok(plan) => finish(200, json!({"success": true, "data": plan})),
+            Err(error) => (409, json!({"success": false, "error": error}).to_string()),
+        };
+    }
+    if service == "core" && matches!(action, "restart" | "rollback" | "drain") {
+        if body.get("confirm") != Some(&Value::Bool(true)) {
+            return (409, json!({"success": false, "error": "CORE_CONTROL_CONFIRM_REQUIRED"}).to_string());
+        }
+        let operation_id = body.get("operationId").and_then(Value::as_str).map(String::from);
+        let digest = body.get("expectedBuildDigest").and_then(Value::as_str).map(String::from);
+        return match crate::lifecycle_tools::core_control_lifecycle(
+            action, public_port, true, operation_id.as_deref(), digest.as_deref(),
+        ) {
+            Ok(result) => finish(200, json!({"success": true, "data": result})),
+            Err(error) => (409, json!({"success": false, "error": error}).to_string()),
+        };
+    }
+    // The embedded scheduler lives in this worker, so daemon start/stop is
+    // executed in-process (same state the /api/daemon/* routes mutate).
+    if service == "daemon" && matches!(action, "start" | "stop" | "restart") {
+        if body.get("confirm") != Some(&Value::Bool(true)) {
+            return (409, json!({"success": false, "error": "DAEMON_LIFECYCLE_CONFIRM_REQUIRED"}).to_string());
+        }
+        match action {
+            "start" => { crate::daemon_exec::scheduler_start(crate::rune_natives::core_daemon_cfg()); }
+            "stop" => { crate::daemon_exec::scheduler_stop(); }
+            _ => {
+                if crate::daemon_exec::scheduler_is_running() {
+                    crate::daemon_exec::scheduler_stop();
+                }
+                crate::daemon_exec::scheduler_start(crate::rune_natives::core_daemon_cfg());
+            }
+        }
+        let total_jobs = std::fs::read_to_string(dir.join("daemon-jobs.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|v| v.as_array().map(|a| a.len()))
+            .unwrap_or(0);
+        let data = json!({
+            "action": action,
+            "service": "daemon",
+            "changed": true,
+            "running": crate::daemon_exec::scheduler_is_running(),
+            "activeJobsCount": crate::daemon_exec::scheduler_active_jobs_count(),
+            "totalJobsCount": total_jobs,
+            "pid": std::env::var("SUPERAGENT_CORE_WORKER_PID")
+                .ok()
+                .and_then(|v| v.parse::<i64>().ok())
+                .filter(|p| *p > 0)
+                .unwrap_or_else(|| i64::from(std::process::id())),
+        });
+        return finish(200, json!({"success": true, "data": data}));
+    }
     if MUTATION_ACTIONS.contains(&action) || action == "plan" {
         return (409, json!({"success": false, "error": "DESKTOP_LIFECYCLE_MUTATION_UNSUPPORTED_IN_NATIVE_CORE", "message": "Lifecycle mutations are executed by the supervisor/agent host, not the native Core worker."}).to_string());
     }

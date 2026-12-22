@@ -2327,7 +2327,7 @@ pub fn extension_origin_allowed(origin: &str) -> bool {
     })
 }
 
-fn core_daemon_cfg() -> crate::daemon_exec::DaemonExecConfig {
+pub(crate) fn core_daemon_cfg() -> crate::daemon_exec::DaemonExecConfig {
     let token = sa_server_auth_token();
     let port = sa_port();
     crate::daemon_exec::DaemonExecConfig {

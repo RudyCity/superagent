@@ -653,6 +653,76 @@ fn stream_sse(stream: &mut TcpStream, sse: &Value) {
     sa_core::host::unsubscribe_events(sub_id);
 }
 
+/// Supervised-worker parent-death binding: when the TS worker process that
+/// spawned this binary dies, a supervised native Core must not outlive it as
+/// an orphan holding the worker port and the config DB. Unix uses
+/// PR_SET_PDEATHSIG; Windows polls the parent process handle. Only engaged
+/// for supervised workers (SUPERAGENT_CORE_WORKER=1); standalone and detached
+/// launches keep their current lifetime semantics. A supervisor crash does
+/// not trigger this (the TS worker parent survives it), so checkpoint
+/// adoption of the surviving worker is unaffected.
+fn bind_parent_death_watchdog() {
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn prctl(option: i32, ...) -> i32;
+            fn getppid() -> i32;
+        }
+        const PR_SET_PDEATHSIG: i32 = 1;
+        const SIGKILL: i32 = 9;
+        let expected_parent = std::env::var("SUPERAGENT_CORE_WORKER_PID")
+            .ok()
+            .and_then(|v| v.parse::<i32>().ok())
+            .filter(|p| *p > 0);
+        unsafe {
+            prctl(PR_SET_PDEATHSIG, SIGKILL);
+        }
+        if let Some(expected) = expected_parent {
+            if unsafe { getppid() } != expected {
+                std::process::exit(1);
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        let parent_pid: u32 = match std::env::var("SUPERAGENT_CORE_WORKER_PID")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|p| *p > 0)
+        {
+            Some(p) => p,
+            None => return,
+        };
+        std::thread::spawn(move || {
+            type Handle = *mut std::ffi::c_void;
+            extern "system" {
+                fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> Handle;
+                fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
+                fn CloseHandle(handle: Handle) -> i32;
+            }
+            const SYNCHRONIZE: u32 = 0x0010_0000;
+            const WAIT_OBJECT_0: u32 = 0;
+            const WAIT_TIMEOUT: u32 = 0x0000_0102;
+            unsafe {
+                let handle = OpenProcess(SYNCHRONIZE, 0, parent_pid);
+                if handle.is_null() {
+                    return;
+                }
+                loop {
+                    let rc = WaitForSingleObject(handle, 500);
+                    if rc == WAIT_OBJECT_0 {
+                        std::process::exit(1);
+                    }
+                    if rc != WAIT_TIMEOUT {
+                        break;
+                    }
+                }
+                CloseHandle(handle);
+            }
+        });
+    }
+}
+
 fn run() -> i32 {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let cli = parse_cli(&argv);
@@ -701,6 +771,9 @@ fn run() -> i32 {
     let is_worker = std::env::var("SUPERAGENT_CORE_WORKER")
         .map(|v| v == "1")
         .unwrap_or(false);
+    if is_worker {
+        bind_parent_death_watchdog();
+    }
     if !is_worker {
         if let Some(active_port) = find_authenticated_other_core(&config_dir, cli.port) {
             eprintln!(
