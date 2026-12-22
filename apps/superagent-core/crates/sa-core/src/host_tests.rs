@@ -3812,6 +3812,25 @@ fn ping_and_sessions_match_typescript_contract() {
         }
     }
 
+    // C1e: delegate status carries the supervisor handover contract fields
+    // (coreDelegateHandover.ts validator) even though the native worker
+    // does not own the 17341 listener.
+    let delegate_status = dispatch(
+        &mut engine,
+        req(
+            "GET",
+            "/api/desktop/delegate/status",
+            serde_json::json!({}),
+            auth_headers(serde_json::json!({})),
+        ),
+    );
+    assert_eq!(delegate_status["status"], 200, "delegate: {delegate_status}");
+    let delegate_body = body_of(&delegate_status);
+    assert_eq!(delegate_body["success"], true);
+    assert_eq!(delegate_body["port"], 17341);
+    assert_eq!(delegate_body["openSockets"], 0);
+    assert_eq!(delegate_body["activeProfiles"], serde_json::json!([]));
+
     // Auth gate.
     let denied = dispatch(&mut engine, sessions_req(serde_json::json!({}), false));
     assert_eq!(denied["status"], 401);

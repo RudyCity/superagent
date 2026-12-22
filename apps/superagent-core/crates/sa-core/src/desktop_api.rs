@@ -1053,6 +1053,12 @@ pub fn dispatch(method: &str, path: &str, query_raw: &str, body_text: &str) -> O
                 "desiredEnabled": paired,
                 "paired": paired,
                 "port": 17341,
+                // Supervisor handover contract (coreDelegateHandover.ts):
+                // the native worker does not own the 17341 listener (a
+                // separate bridge process does), so it reports no sockets
+                // of its own; lifecycle start/stop fail closed instead.
+                "openSockets": 0,
+                "activeProfiles": [],
                 "tabs": [],
                 "mode": "native-core",
             })))

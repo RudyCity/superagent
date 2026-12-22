@@ -2434,6 +2434,8 @@ fn sa_delegate_status_json() -> String {
         "running": running,
         "paired": paired,
         "port": 17341,
+        "openSockets": 0,
+        "activeProfiles": [],
         "tabs": [],
         "mode": "native-core",
     })
