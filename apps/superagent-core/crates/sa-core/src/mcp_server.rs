@@ -519,6 +519,58 @@ fn gateway_describe(args: &Value) -> (String, bool) {
     }
 }
 
+/// Maps the advertised Android MCP tool names onto the single `lan_support`
+/// entry point with a fixed action. Unknown suffixes stay unrouted.
+fn android_lan_adapted(name: &str, args: &Value) -> Option<(&'static str, Value)> {
+    let suffix = name
+        .strip_prefix("superagent_lan_android_")
+        .or_else(|| name.strip_prefix("superagent_device_android_"))?;
+    let mut out = serde_json::Map::new();
+    if let Some(device_id) = args.get("deviceId") {
+        out.insert("deviceId".to_string(), device_id.clone());
+    }
+    let action: &'static str = match suffix {
+        "input" => {
+            for key in ["kind", "x", "y", "endX", "endY", "durationMs", "text"] {
+                if let Some(value) = args.get(key) {
+                    out.insert(key.to_string(), value.clone());
+                }
+            }
+            "input"
+        }
+        "screen" => "screen",
+        "ui_schema" => {
+            if let Some(value) = args.get("knownRevision") {
+                out.insert("knownRevision".to_string(), value.clone());
+            }
+            "schema"
+        }
+        "ui_click" => {
+            for key in ["revision", "elementId"] {
+                if let Some(value) = args.get(key) {
+                    out.insert(key.to_string(), value.clone());
+                }
+            }
+            "element"
+        }
+        "diagnostic" => {
+            if let Some(value) = args.get("diagnostic") {
+                out.insert("command".to_string(), value.clone());
+            }
+            "exec"
+        }
+        "shell" => {
+            if let Some(value) = args.get("command") {
+                out.insert("command".to_string(), value.clone());
+            }
+            "android_shell"
+        }
+        _ => return None,
+    };
+    out.insert("action".to_string(), Value::String(action.to_string()));
+    Some(("lan_support", Value::Object(out)))
+}
+
 fn mcp_execute_inner(name: &str, args: &Value, depth: u32, workspace_hint: Option<&str>) -> (String, bool) {
     let workspace = resolve_workspace_from(args, workspace_hint);
 
@@ -984,6 +1036,32 @@ fn mcp_execute_inner(name: &str, args: &Value, depth: u32, workspace_hint: Optio
                 }
             }
             Some(("remember_add", a))
+        }
+        "superagent_lan_list_devices" => Some(("lan_support", json!({"action": "list"}))),
+        "superagent_lan_session_open" => Some((
+            "lan_support",
+            json!({"action": "open", "deviceId": args.get("deviceId").cloned().unwrap_or(Value::Null)}),
+        )),
+        "superagent_lan_session_close" => Some((
+            "lan_support",
+            json!({"action": "close", "deviceId": args.get("deviceId").cloned().unwrap_or(Value::Null)}),
+        )),
+        "superagent_lan_revoke_device" => Some((
+            "lan_support",
+            json!({"action": "revoke", "deviceId": args.get("deviceId").cloned().unwrap_or(Value::Null)}),
+        )),
+        "superagent_lan_pair" => {
+            let mut out = serde_json::Map::new();
+            out.insert("action".to_string(), json!("pair"));
+            for key in ["host", "port", "code", "fingerprint", "controller", "segment"] {
+                if let Some(value) = args.get(key) {
+                    out.insert(key.to_string(), value.clone());
+                }
+            }
+            Some(("lan_support", Value::Object(out)))
+        }
+        n if n.starts_with("superagent_lan_android_") || n.starts_with("superagent_device_android_") => {
+            android_lan_adapted(n, args)
         }
         _ => None,
     };
@@ -1460,4 +1538,50 @@ pub fn run_stdio_server(script: &str, workspace: String) -> i32 {
         }
     }
     0
+}
+
+#[cfg(test)]
+mod mcp_lan_routing_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn android_tool_names_map_to_bounded_lan_actions() {
+        let args = json!({
+            "deviceId": "123e4567-e89b-12d3-a456-426614174000",
+            "kind": "tap", "x": 0.5, "y": 0.25,
+            "revision": 2, "elementId": "0.1", "knownRevision": 1,
+            "diagnostic": "android.info", "command": "id"
+        });
+        for (name, action) in [
+            ("superagent_lan_android_input", "input"),
+            ("superagent_lan_android_screen", "screen"),
+            ("superagent_lan_android_ui_schema", "schema"),
+            ("superagent_lan_android_ui_click", "element"),
+            ("superagent_lan_android_diagnostic", "exec"),
+            ("superagent_lan_android_shell", "android_shell"),
+            ("superagent_device_android_input", "input"),
+        ] {
+            let (tool, mapped) = android_lan_adapted(name, &args).expect(name);
+            assert_eq!(tool, "lan_support");
+            assert_eq!(mapped.get("action").and_then(|v| v.as_str()), Some(action));
+            assert_eq!(
+                mapped.get("deviceId").and_then(|v| v.as_str()),
+                Some("123e4567-e89b-12d3-a456-426614174000")
+            );
+        }
+        assert!(android_lan_adapted("superagent_lan_android_unknown", &args).is_none());
+        assert!(android_lan_adapted("superagent_lan_list_devices", &args).is_none());
+
+        let (_, input) = android_lan_adapted("superagent_lan_android_input", &args).unwrap();
+        assert_eq!(input.get("kind").and_then(|v| v.as_str()), Some("tap"));
+        assert_eq!(input.get("x").and_then(|v| v.as_f64()), Some(0.5));
+
+        let (_, click) = android_lan_adapted("superagent_lan_android_ui_click", &args).unwrap();
+        assert_eq!(click.get("revision").and_then(|v| v.as_i64()), Some(2));
+        assert_eq!(click.get("elementId").and_then(|v| v.as_str()), Some("0.1"));
+
+        let (_, schema) = android_lan_adapted("superagent_lan_android_ui_schema", &args).unwrap();
+        assert_eq!(schema.get("knownRevision").and_then(|v| v.as_i64()), Some(1));
+    }
 }

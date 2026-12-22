@@ -357,7 +357,7 @@ pub(crate) fn execute_lan_support(args: &Value) -> (String, bool) {
         };
     }
     if action == "list" {
-        return ("[]".to_string(), false);
+        return (crate::lan_android::list(), false);
     }
     let exempt = matches!(
         action.as_str(),
@@ -399,7 +399,32 @@ pub(crate) fn execute_lan_support(args: &Value) -> (String, bool) {
                 }
                 let fingerprint = rm_arg_string(args, "fingerprint").to_lowercase();
                 lan_assert_host(&host, port, &fingerprint)?;
-                Err("Pairing failed.".to_string())
+                let controller = {
+                    let value = rm_arg_string(args, "controller");
+                    if value.trim().is_empty() {
+                        "SuperAgent".to_string()
+                    } else {
+                        value
+                    }
+                };
+                let segment_tag = match args.get("segment").and_then(|v| v.as_str()) {
+                    Some(raw) if !raw.trim().is_empty() => {
+                        let normalized = lan_normalize_segment(raw)?;
+                        Some(cdp_coord_sha_hex(&format!(
+                            "superagent-lan-segment-v1:{}",
+                            normalized
+                        )))
+                    }
+                    _ => None,
+                };
+                crate::lan_android::pair(
+                    &host,
+                    port as u16,
+                    &code,
+                    &fingerprint,
+                    &controller,
+                    segment_tag.as_deref(),
+                )
             }
             "exec" => {
                 let command = rm_arg_string(args, "command");
@@ -429,7 +454,30 @@ pub(crate) fn execute_lan_support(args: &Value) -> (String, bool) {
                 }
                 Err("Unknown LAN handle. Pair this laptop again.".to_string())
             }
-            "open" | "terminal_read" | "terminal_stop" | "close" | "revoke" => {
+            "open" => crate::lan_android::open_session(&rm_arg_string(args, "deviceId")),
+            "close" => crate::lan_android::close_session(&rm_arg_string(args, "deviceId")),
+            "revoke" => Ok(crate::lan_android::revoke(&rm_arg_string(args, "deviceId"))),
+            "screen" => crate::lan_android::screen(&rm_arg_string(args, "deviceId")),
+            "schema" => {
+                let known = args
+                    .get("knownRevision")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                crate::lan_android::schema(&rm_arg_string(args, "deviceId"), known)
+            }
+            "element" => {
+                let revision = args
+                    .get("revision")
+                    .and_then(|v| v.as_i64())
+                    .ok_or_else(|| "Invalid UI schema revision.".to_string())?;
+                crate::lan_android::element_click(
+                    &rm_arg_string(args, "deviceId"),
+                    revision,
+                    &rm_arg_string(args, "elementId"),
+                )
+            }
+            "input" => crate::lan_android::input(&rm_arg_string(args, "deviceId"), args),
+            "terminal_read" | "terminal_stop" => {
                 Err("Unknown LAN handle. Pair this laptop again.".to_string())
             }
             "terminal_fleet_open" | "terminal_fleet_close" | "terminal_fleet_start"
