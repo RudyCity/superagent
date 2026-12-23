@@ -662,7 +662,7 @@ fn stream_sse(stream: &mut TcpStream, sse: &Value) {
 /// not trigger this (the TS worker parent survives it), so checkpoint
 /// adoption of the surviving worker is unaffected.
 fn bind_parent_death_watchdog() {
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     {
         extern "C" {
             fn prctl(option: i32, ...) -> i32;
@@ -681,6 +681,27 @@ fn bind_parent_death_watchdog() {
             if unsafe { getppid() } != expected {
                 std::process::exit(1);
             }
+        }
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        // No prctl on macOS/BSD: poll getppid() instead. The parent pid to
+        // watch defaults to the spawner recorded at startup.
+        extern "C" {
+            fn getppid() -> i32;
+        }
+        let expected_parent = std::env::var("SUPERAGENT_CORE_WORKER_PID")
+            .ok()
+            .and_then(|v| v.parse::<i32>().ok())
+            .filter(|p| *p > 0)
+            .unwrap_or_else(|| unsafe { getppid() });
+        if expected_parent > 1 {
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                if unsafe { getppid() } != expected_parent {
+                    std::process::exit(1);
+                }
+            });
         }
     }
     #[cfg(windows)]
