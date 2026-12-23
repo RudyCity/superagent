@@ -42,7 +42,7 @@ afterAll(async()=>{
   fs.rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:250});
 });
 describe("native lifecycle dashboard via actual authenticated Core",()=>{
-  it("returns read-only profiles + dashboard and rejects unauthorized/remote/mutating requests",async()=>{
+  it("returns read-only profiles + dashboard, rejects unauthorized/remote/non-allowlisted requests, and forwards mutations to the supervisor",async()=>{
     const port=await randomPort();
     // The source CLI explicitly requires Bun; Node 24 cannot load .tsx entrypoints.
     supervisor=spawn(process.platform==="win32"?"bun.exe":"bun",[
@@ -92,8 +92,20 @@ describe("native lifecycle dashboard via actual authenticated Core",()=>{
     const bad=await call({action:"stop",service:"rest_tunnel",
       confirm:true,operationId:"native-stage-invalid"},auth);
     expect(bad.code).toBe(409);
-    const blocked=await call({action:"watchdog",confirm:true},auth);
-    expect(blocked.code).toBe(409);
+    expect(bad.data.error).toBe("DESKTOP_LIFECYCLE_SERVICE_NOT_ALLOWLISTED");
+    // Owner-bound mutations forward to the supervisor control channel:
+    // a vision stop without a prior plan is rejected by the supervisor's
+    // own manageServices gate, proving the request reached the owner.
+    const noPlan=await call({action:"stop",service:"vision",confirm:true},auth);
+    expect(noPlan.code).toBe(409);
+    expect(noPlan.data.error).toContain("SERVICE_VISION_PLAN_REQUIRED");
+    // Confirmed watchdog recovery executes in the supervisor (staging:
+    // nothing to recover, worker untouched) instead of the old blanket 409.
+    const watchdog=await call({action:"watchdog",confirm:true},auth);
+    expect(watchdog.code).toBe(200);
+    expect(watchdog.data.success).toBe(true);
+    expect(watchdog.data.data.readOnly).toBe(false);
+    expect(Array.isArray(watchdog.data.data.services)).toBe(true);
     expect((await requestCoreSupervisor("status",port)).active.pid).toBe(workerPid);
   },130000);
 });
