@@ -284,6 +284,11 @@ class VisionRequestHandler(BaseHTTPRequestHandler):
         finally:
             with request_lock:
                 active_requests -= 1
+                if active_requests == 0:
+                    # Idle time runs from the last completed request, not
+                    # its start: a long first inference (model load) must
+                    # not make the just-loaded model instantly unloadable.
+                    last_activity = time.monotonic()
 
     @torch.inference_mode()
     def do_POST_inference(self):
