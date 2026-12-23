@@ -859,9 +859,12 @@ fn collect_connection_logs(dir: &Path, limit: usize) -> Vec<Value> {
 
 // ---------------------------------------------------------------------------
 // Desktop lifecycle console (POST /api/desktop/lifecycle)
-// Read-only actions are served from live native probes; mutations fail
-// closed with 409 because service start/stop/restart is owned by the
-// supervisor/agent host, not by this worker. Profiles mirror the TS
+// Read-only actions are served from live native probes. Owner-bound Core
+// and in-process daemon mutations execute here; every other mutation is
+// forwarded over the supervisor control channel (discovery file + bearer)
+// to the TS supervisor, which runs the canonical manageServices owner
+// protocols. Without a reachable supervisor the forward fails closed
+// with 409 and nothing is mutated. Profiles mirror the TS
 // lifecycleProfiles defaults and honor the persisted profile file.
 // ---------------------------------------------------------------------------
 
@@ -1023,6 +1026,18 @@ fn lifecycle_service_state(name: &str, profiles: &[Value]) -> Value {
     state_obj
 }
 
+/// Public port of the supervised Core deployment this worker belongs to:
+/// supervisor-provided env wins, then the request body, then our own port
+/// (standalone mode, where supervisor discovery will simply miss).
+fn supervisor_public_port(body: &Value) -> i64 {
+    std::env::var("SUPERAGENT_CORE_PUBLIC_PORT")
+        .ok()
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|p| *p > 0)
+        .or_else(|| body.get("port").and_then(Value::as_i64))
+        .unwrap_or_else(|| crate::host::current_config().port)
+}
+
 fn handle_desktop_lifecycle(dir: &std::path::Path, body: &Value) -> (u16, String) {
     let started = Instant::now();
     let finish = |status: u16, mut payload: Value| -> (u16, String) {
@@ -1042,20 +1057,12 @@ fn handle_desktop_lifecycle(dir: &std::path::Path, body: &Value) -> (u16, String
     let service = body.get("service").and_then(Value::as_str).unwrap_or("all");
     const READ_ACTIONS: &[&str] = &["status", "inventory", "health", "doctor", "dashboard", "logs", "profile", "watchdog"];
     const MUTATION_ACTIONS: &[&str] = &["configure", "reconcile", "start", "stop", "restart", "upgrade", "rollback", "drain", "reload", "recycle"];
-    if action == "watchdog" && body.get("confirm") == Some(&Value::Bool(true)) {
-        return (409, json!({"success": false, "error": "Native Tray can inspect watchdog but cannot run recovery"}).to_string());
-    }
     if service != "all" && !LIFECYCLE_ALLOWLIST.contains(&service) {
         return (409, json!({"success": false, "error": "DESKTOP_LIFECYCLE_SERVICE_NOT_ALLOWLISTED"}).to_string());
     }
     // Owner-bound Core operations delegate to the supervisor control
     // channel (same verified path as the manage_core MCP tool).
-    let public_port = std::env::var("SUPERAGENT_CORE_PUBLIC_PORT")
-        .ok()
-        .and_then(|v| v.parse::<i64>().ok())
-        .filter(|p| *p > 0)
-        .or_else(|| body.get("port").and_then(Value::as_i64))
-        .unwrap_or_else(|| crate::host::current_config().port);
+    let public_port = supervisor_public_port(body);
     if action == "plan" && service == "core" {
         let target = body.get("targetAction").and_then(Value::as_str).unwrap_or("");
         if !matches!(target, "restart" | "rollback" | "drain") {
@@ -1115,8 +1122,24 @@ fn handle_desktop_lifecycle(dir: &std::path::Path, body: &Value) -> (u16, String
         });
         return finish(200, json!({"success": true, "data": data}));
     }
-    if MUTATION_ACTIONS.contains(&action) || action == "plan" {
-        return (409, json!({"success": false, "error": "DESKTOP_LIFECYCLE_MUTATION_UNSUPPORTED_IN_NATIVE_CORE", "message": "Lifecycle mutations are executed by the supervisor/agent host, not the native Core worker."}).to_string());
+    // Every remaining mutation (including non-Core plans and confirmed
+    // watchdog recovery) is owned by a TS-side protocol the supervisor
+    // runs: vision/tray spawns and attestation, sidecar and tunnel
+    // owners, MCP reload, profile configure, global recycle. Forward the
+    // validated-by-supervisor request over the control channel; without
+    // a reachable supervisor this fails closed with 409.
+    let watchdog_execute = action == "watchdog" && body.get("confirm") == Some(&Value::Bool(true));
+    if MUTATION_ACTIONS.contains(&action) || action == "plan" || watchdog_execute {
+        let mut forwarded = body.clone();
+        if forwarded.get("port").is_none() {
+            forwarded["port"] = json!(public_port);
+        }
+        return match crate::lifecycle_tools::supervisor_forward_json(
+            "/service-lifecycle", public_port, &forwarded, 120_000,
+        ) {
+            Ok(result) => finish(200, json!({"success": true, "data": result})),
+            Err(error) => (409, json!({"success": false, "error": error}).to_string()),
+        };
     }
     if !READ_ACTIONS.contains(&action) {
         return (400, json!({"success": false, "error": "DESKTOP_LIFECYCLE_ACTION_DENIED"}).to_string());
@@ -1474,7 +1497,8 @@ pub fn dispatch(method: &str, path: &str, query_raw: &str, body_text: &str) -> O
                 // Supervisor handover contract (coreDelegateHandover.ts):
                 // the native worker does not own the 17341 listener (a
                 // separate bridge process does), so it reports no sockets
-                // of its own; lifecycle start/stop fail closed instead.
+                // of its own; explicit lifecycle start/stop forwards to
+                // the supervisor control channel (below).
                 "openSockets": 0,
                 "activeProfiles": [],
                 "tabs": [],
@@ -1510,9 +1534,82 @@ pub fn dispatch(method: &str, path: &str, query_raw: &str, body_text: &str) -> O
             "workers": [],
             "mode": "native-core",
         }))),
-        ("POST", "/api/desktop/delegate/lifecycle")
-        | ("POST", "/api/desktop/delegate/orchestrator") => {
-            Some(not_supported("Chrome Delegate multi-tab orchestrator/lifecycle"))
+        ("POST", "/api/desktop/delegate/lifecycle") => {
+            let action = body.get("action").and_then(Value::as_str).unwrap_or("");
+            if !matches!(action, "start" | "stop" | "status") {
+                return Some(err_resp(
+                    400,
+                    "DELEGATE_LIFECYCLE_INVALID_ACTION",
+                    "expected start, stop or status",
+                ));
+            }
+            // Ground truth first: whichever process owns 17341 (agent host
+            // or supervisor), an already-satisfied start/stop is an
+            // idempotent success and must not disturb the other owner.
+            let port_open = tcp_loopback_open(17341);
+            let local_status = |running: bool| {
+                ok_resp(json!({
+                    "success": true,
+                    "running": running,
+                    "port": 17341,
+                    "openSockets": 0,
+                    "activeProfiles": [],
+                    "mode": "native-core",
+                }))
+            };
+            if (action == "start" && port_open) || (action == "stop" && !port_open) {
+                return Some(local_status(port_open));
+            }
+            // Explicit operator start/stop runs in the supervisor process
+            // (headless deployments with no agent-host bridge owner) over
+            // the control channel. Supervisor handovers never use this
+            // route: they are skipped for native workers (mode above).
+            let forwarded = json!({ "action": action });
+            match crate::lifecycle_tools::supervisor_forward_json(
+                "/delegate-lifecycle",
+                supervisor_public_port(&body),
+                &forwarded,
+                10_000,
+            ) {
+                Ok(st) => {
+                    let still_open = tcp_loopback_open(17341);
+                    if action == "start" && !still_open {
+                        return Some(err_resp(
+                            409,
+                            "DELEGATE_LISTENER_NOT_READY",
+                            "supervisor reported success but 17341 is not listening",
+                        ));
+                    }
+                    if action == "stop" && still_open {
+                        return Some(err_resp(
+                            409,
+                            "DELEGATE_LISTENER_OWNED_ELSEWHERE",
+                            "17341 is still listening in another process (agent host)",
+                        ));
+                    }
+                    Some(ok_resp(json!({
+                        "success": true,
+                        "running": still_open,
+                        "port": 17341,
+                        "openSockets": st.get("openSockets").and_then(Value::as_i64).unwrap_or(0),
+                        "pendingRequests": st.get("pendingRequests").and_then(Value::as_i64).unwrap_or(0),
+                        "activeProfiles": st.get("activeProfiles").cloned().unwrap_or(json!([])),
+                        "mode": "native-core",
+                    })))
+                }
+                Err(error) => {
+                    // Status stays honest without a supervisor: the probe
+                    // above already reflects whoever owns the listener.
+                    if action == "status" {
+                        Some(local_status(port_open))
+                    } else {
+                        Some(err_resp(409, "DELEGATE_LIFECYCLE_FORWARD_FAILED", error))
+                    }
+                }
+            }
+        }
+        ("POST", "/api/desktop/delegate/orchestrator") => {
+            Some(not_supported("Chrome Delegate multi-tab orchestrator"))
         }
 
         // --- CDP ---

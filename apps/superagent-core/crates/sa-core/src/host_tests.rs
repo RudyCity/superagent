@@ -3845,6 +3845,41 @@ fn ping_and_sessions_match_typescript_contract() {
     assert_eq!(delegate_body["openSockets"], 0);
     assert_eq!(delegate_body["activeProfiles"], serde_json::json!([]));
 
+    // C1e2: delegate lifecycle start/stop/status forwards to the
+    // supervisor over the control channel; with no supervisor registered
+    // for the public port it fails closed (409), while already-satisfied
+    // states succeed from the 17341 probe alone. Pin the public port to
+    // an unregistered one so the result is environment-independent.
+    let saved_public_port = std::env::var("SUPERAGENT_CORE_PUBLIC_PORT").ok();
+    std::env::set_var("SUPERAGENT_CORE_PUBLIC_PORT", "17991");
+    let delegate_port_open = std::net::TcpStream::connect("127.0.0.1:17341").is_ok();
+    let mut delegate_lifecycle = |body: Value| {
+        dispatch(
+            &mut engine,
+            serde_json::json!({
+                "method": "POST",
+                "path": "/api/desktop/delegate/lifecycle",
+                "query": {},
+                "headers": auth_headers(serde_json::json!({})),
+                "body": body.to_string(),
+            }),
+        )
+    };
+    let bogus = delegate_lifecycle(serde_json::json!({"action": "bogus"}));
+    assert_eq!(bogus["status"], 400, "bogus delegate action: {bogus}");
+    let start = delegate_lifecycle(serde_json::json!({"action": "start"}));
+    if delegate_port_open {
+        assert_eq!(start["status"], 200, "delegate start (already owned): {start}");
+        assert_eq!(body_of(&start)["running"], true);
+    } else {
+        assert_eq!(start["status"], 409, "delegate start (no supervisor): {start}");
+        assert_eq!(body_of(&start)["code"], "DELEGATE_LIFECYCLE_FORWARD_FAILED");
+    }
+    let delegate_status_post =
+        delegate_lifecycle(serde_json::json!({"action": "status"}));
+    assert_eq!(delegate_status_post["status"], 200, "delegate status POST: {delegate_status_post}");
+    assert_eq!(body_of(&delegate_status_post)["running"], delegate_port_open);
+
     // C1f: desktop lifecycle console (Tray bridge contract): read-only
     // profile/dashboard, remote-ingress and mutation rejection.
     let mut lifecycle = |body: Value, headers: Value| {
@@ -3890,7 +3925,29 @@ fn ping_and_sessions_match_typescript_contract() {
         serde_json::json!({"action": "watchdog", "confirm": true}),
         auth_headers(serde_json::json!({})),
     );
-    assert_eq!(watchdog["status"], 409);
+    assert_eq!(watchdog["status"], 409, "watchdog: {watchdog}");
+    let watchdog_err = body_of(&watchdog)["error"].as_str().unwrap_or("").to_string();
+    assert!(
+        watchdog_err.contains("No supervised core is registered on port 17991"),
+        "watchdog_err={watchdog_err}"
+    );
+    // Non-owner-bound mutations forward to the supervisor; without a
+    // registration they fail closed (409) naming the missing supervisor
+    // instead of the old blanket unsupported error.
+    let vision_stop = lifecycle(
+        serde_json::json!({"action": "stop", "service": "vision", "confirm": true}),
+        auth_headers(serde_json::json!({})),
+    );
+    assert_eq!(vision_stop["status"], 409, "vision_stop: {vision_stop}");
+    let vision_err = body_of(&vision_stop)["error"].as_str().unwrap_or("").to_string();
+    assert!(
+        vision_err.contains("No supervised core is registered on port 17991"),
+        "vision_err={vision_err}"
+    );
+    match saved_public_port {
+        Some(value) => std::env::set_var("SUPERAGENT_CORE_PUBLIC_PORT", value),
+        None => std::env::remove_var("SUPERAGENT_CORE_PUBLIC_PORT"),
+    }
 
     // C1g: manual compaction route — small fixture sessions need no
     // summarization (changed:false), unknown sessions are rejected.

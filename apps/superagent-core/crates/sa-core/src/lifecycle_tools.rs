@@ -750,6 +750,100 @@ pub(crate) fn core_supervisor_request(
     Ok(parsed)
 }
 
+/// Forward a JSON body to a supervisor control extension route
+/// (`/service-lifecycle`, `/delegate-lifecycle`) using the same discovery
+/// file + bearer token as `core_supervisor_request`. The supervisor
+/// executes owner-scoped protocols this worker does not own; this worker
+/// only relays the already route-authenticated desktop request.
+/// Fail-closed: any discovery/transport/protocol problem is an Err and
+/// the caller reports 409 without having mutated anything locally.
+pub(crate) fn supervisor_forward_json(
+    path: &str,
+    port: i64,
+    body: &Value,
+    timeout_ms: i64,
+) -> Result<Value, String> {
+    let (control_port, token) = core_read_discovery(port)?;
+    let payload = body.to_string();
+    if payload.len() > 32768 {
+        return Err("SERVICE_FORWARD_BODY_TOO_LARGE".to_string());
+    }
+    use std::io::Write as _;
+    let addr = format!("127.0.0.1:{}", control_port);
+    let socket_addr: std::net::SocketAddr = match addr.parse() {
+        Ok(a) => a,
+        Err(_) => {
+            return Err(format!(
+                "Supervisor is unreachable or stale on port {}; no processes were stopped (invalid control port)",
+                port
+            ))
+        }
+    };
+    let mut stream = match std::net::TcpStream::connect_timeout(
+        &socket_addr,
+        std::time::Duration::from_millis(timeout_ms.max(1) as u64),
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            let cause = match e.kind() {
+                std::io::ErrorKind::ConnectionRefused => "ECONNREFUSED".to_string(),
+                std::io::ErrorKind::TimedOut => {
+                    return Err(format!(
+                        "Core control request timed out after {}ms on port {}; nothing was changed",
+                        timeout_ms, port
+                    ))
+                }
+                _ => e.to_string(),
+            };
+            return Err(format!(
+                "Supervisor is unreachable or stale on port {}; nothing was changed ({})",
+                port, cause
+            ));
+        }
+    };
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(timeout_ms.max(1) as u64)));
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(timeout_ms.max(1) as u64)));
+    let request = format!(
+        "POST {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        path,
+        control_port,
+        token,
+        payload.len(),
+        payload
+    );
+    if stream.write_all(request.as_bytes()).is_err() {
+        return Err(format!(
+            "Supervisor is unreachable or stale on port {}; nothing was changed (transport error)",
+            port
+        ));
+    }
+    let (status, response_body) = match core_http_read_response(&mut stream, timeout_ms) {
+        Ok(pair) => pair,
+        Err(e) if e == "TIMEOUT" => {
+            return Err(format!(
+                "Core control request timed out after {}ms on port {}; nothing was changed",
+                timeout_ms, port
+            ))
+        }
+        Err(e) => {
+            return Err(format!(
+                "Supervisor is unreachable or stale on port {}; nothing was changed ({})",
+                port, e
+            ))
+        }
+    };
+    let parsed: Value = serde_json::from_str(&response_body)
+        .map_err(|_| "Core supervisor rejected request".to_string())?;
+    if status != 200 {
+        let msg = parsed
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Core supervisor rejected request");
+        return Err(msg.to_string());
+    }
+    Ok(parsed)
+}
+
 fn core_verify_status(s: &Value, port: i64, owner: Option<i64>) -> Result<(), String> {
     let bad = || "CORE_CONTROL_OWNER_CHANGED_OR_UNVERIFIED".to_string();
     if s.get("publicPort").and_then(|v| v.as_i64()) != Some(port) {

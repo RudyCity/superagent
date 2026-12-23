@@ -205,6 +205,28 @@ export async function requestCoreSupervisor(
   });
 }
 
+/** Bounded JSON body for control-channel extension routes (mutations only). */
+function readControlJsonBody(req: http.IncomingMessage, maxBytes = 32768): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    req.on("data", chunk => {
+      total += (chunk as Buffer).length;
+      if (total > maxBytes) {
+        req.destroy();
+        reject(new Error("CORE_CONTROL_BODY_TOO_LARGE"));
+        return;
+      }
+      chunks.push(chunk as Buffer);
+    });
+    req.once("end", () => {
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString("utf8"))); }
+      catch { reject(new Error("CORE_CONTROL_BODY_INVALID_JSON")); }
+    });
+    req.once("error", () => reject(new Error("CORE_CONTROL_BODY_READ_FAILED")));
+  });
+}
+
 export async function runCoreSupervisor(
   port = 7888, clientMode: "tline" | "chrome-extension" = "tline",
   recover = false,
@@ -999,7 +1021,7 @@ export async function runCoreSupervisor(
       res.writeHead(401); res.end(); return;
     }
     try {
-      let result: CoreRuntimeStatus | null = null;
+      let result: unknown = null;
       const action = req.method === "POST" && req.url === "/restart" ? "restart"
         : req.method === "POST" && req.url === "/rollback" ? "rollback"
         : req.method === "POST" && req.url === "/drain" ? "drain" : null;
@@ -1049,6 +1071,26 @@ export async function runCoreSupervisor(
             throw error;
           }
         }
+      } else if (req.method === "POST" && req.url === "/service-lifecycle") {
+        // Owner-scoped service mutations (vision, tray, sidecars, configure,
+        // plans, watchdog recovery) executed by the supervisor on behalf of
+        // the native Core worker, which owns none of those protocols. Same
+        // controlToken gate as restart/rollback/drain above;
+        // manageServices validates every argument and fails closed.
+        const body = await readControlJsonBody(req);
+        const { manageServices } = await import("./serviceManager.js");
+        result = await manageServices(body);
+      } else if (req.method === "POST" && req.url === "/delegate-lifecycle") {
+        // Explicit Delegate listener start/stop/status in the supervisor
+        // process (headless deployments where no agent host owns 17341).
+        // Supervisor handovers never pass through here: they target the
+        // worker bridge routes with the inspect capability instead.
+        const body = await readControlJsonBody(req, 4096) as { action?: unknown } | null;
+        const lifecycle = await import("../delegate/lifecycle.js");
+        if (body?.action === "status") result = lifecycle.delegateBridgeControlStatus();
+        else if (body?.action === "start") result = await lifecycle.startDelegateBridgeExplicit();
+        else if (body?.action === "stop") result = await lifecycle.stopDelegateBridgeExplicit();
+        else throw new Error("DELEGATE_LIFECYCLE_INVALID_ACTION");
       }
       if (!result) { res.writeHead(404); res.end(); return; }
       res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });

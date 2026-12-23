@@ -2391,7 +2391,8 @@ pub fn handle_request(req) {
             return resp(403, "{\"success\":false,\"error\":\"Remote ingress rejected\"}");
         }
         // Full lifecycle console contract lives in desktop_api.rs
-        // (read-only profile/dashboard/health/logs; mutations fail closed).
+        // (reads locally; owner-bound mutations execute locally or
+        // forward to the supervisor control channel).
         let d_res = sa_desktop_api_dispatch(method, path, jget(req, "query"), js(jget(req, "body")));
         if jget(d_res, "matched") == "true" {
             let status_code = parse_leading_int(jget(d_res, "status"));
